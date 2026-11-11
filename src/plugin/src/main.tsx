@@ -1,61 +1,194 @@
-import { ItemView, Plugin, WorkspaceLeaf } from "obsidian";
+import path from "node:path";
+import type { EditorView } from "@codemirror/view";
+import {
+  FileSystemAdapter,
+  ItemView,
+  Notice,
+  Plugin,
+  TFile,
+  type Editor,
+  type MarkdownFileInfo,
+  MarkdownView,
+  type WorkspaceLeaf,
+} from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
+import { ParleyDaemonClient } from "./daemon/client";
+import { ParleyEventSocket } from "./daemon/events";
+import type {
+  CommentThread,
+  DomainEventEnvelopeDto,
+  MarkdownTextAnchor,
+  PtySessionInfoDto,
+} from "./protocol";
+import {
+  BUILTIN_AGENT_PRESETS,
+  DEFAULT_PARLEY_SETTINGS,
+  ParleySettingTab,
+  mergeParleySettings,
+  resolveDaemonBinaryPath,
+  type AgentPreset,
+  type ParleyPluginSettings,
+} from "./settings";
 import { createParleyStore, type ParleyStore } from "./state/store";
+import {
+  acceptThreadSuggestion,
+  rejectThreadSuggestion,
+  SuggestionConflictError,
+  type OpenEditorHandle,
+} from "./anchors/acceptSuggestion";
+import { buildMarkdownAnchorFromDoc } from "./anchors/utf16Offsets";
+import { createParleyCm6Extension, setParleyEditorThreads } from "./anchors/cm6Extension";
+import {
+  AgentPresetSuggestModal,
+  PARLEY_TERMINAL_VIEW_TYPE,
+  ParleyTerminalView,
+  type ParleyTerminalController,
+} from "./terminal/TerminalView";
+import {
+  ThreadsSidebar,
+  type BatchTarget,
+  type ParleyThreadsController,
+} from "./ui/ThreadsSidebar";
+import { CommentComposerModal } from "./ui/CommentComposerModal";
 
 export const PARLEY_THREADS_VIEW_TYPE = "parley-threads-view";
+export { PARLEY_TERMINAL_VIEW_TYPE };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 class ParleyThreadsView extends ItemView {
   private reactRoot: Root | null = null;
-  private readonly store: ParleyStore;
+  private readonly controller: ParleyThreadsController;
 
-  constructor(leaf: WorkspaceLeaf, store: ParleyStore) {
+  constructor(leaf: WorkspaceLeaf, controller: ParleyThreadsController) {
     super(leaf);
-    this.store = store;
+    this.controller = controller;
   }
 
-  getViewType(): string {
+  override getViewType(): string {
     return PARLEY_THREADS_VIEW_TYPE;
   }
 
-  getDisplayText(): string {
+  override getDisplayText(): string {
     return "Parley Threads";
   }
 
-  getIcon(): string {
+  override getIcon(): string {
     return "message-square";
   }
 
-  async onOpen(): Promise<void> {
-    const container = this.containerEl.children[1] as HTMLElement;
+  override async onOpen(): Promise<void> {
+    const container = this.contentEl;
     container.empty();
     const mountEl = container.createDiv({ cls: "parley-sidebar-root" });
     this.reactRoot = createRoot(mountEl);
-    const { connected, vaultId } = this.store.getState();
-    this.reactRoot.render(
-      <div className="parley-status-pill">
-        <span>Parley</span>
-        <span>{connected ? `Connected (${vaultId ?? "vault"})` : "Daemon offline"}</span>
-      </div>,
-    );
+    this.reactRoot.render(<ThreadsSidebar controller={this.controller} />);
   }
 
-  async onClose(): Promise<void> {
+  override async onClose(): Promise<void> {
     this.reactRoot?.unmount();
     this.reactRoot = null;
   }
 }
 
-export default class ParleyPlugin extends Plugin {
-  private readonly store = createParleyStore();
+export default class ParleyPlugin extends Plugin implements ParleyTerminalController, ParleyThreadsController {
+  readonly store: ParleyStore = createParleyStore();
 
-  async onload(): Promise<void> {
+  private currentSettings: ParleyPluginSettings = DEFAULT_PARLEY_SETTINGS;
+  private daemonClient: ParleyDaemonClient | null = null;
+  private eventSocket: ParleyEventSocket | null = null;
+  private readonly controllerListeners = new Set<() => void>();
+  private bootPromise: Promise<void> | null = null;
+  private connectionGeneration = 0;
+  private sessionRevision = 0;
+  private refreshPromise: Promise<void> | null = null;
+  private unloaded = false;
+  /** Live CM6 EditorViews per vault file path (split views may hold several). */
+  private readonly cm6Views = new Map<string, EditorView[]>();
+  /** Last markdown file the user had open; survives sidebar focus stealing. */
+  private lastMarkdownFilePath: string | null = null;
+
+  getClient(): ParleyDaemonClient | null {
+    return this.daemonClient;
+  }
+
+  getPresets(): readonly AgentPreset[] {
+    return this.currentSettings.agentPresets;
+  }
+
+  getDefaultPreset(): AgentPreset {
+    const match = this.currentSettings.agentPresets.find(
+      (p) => p.id === this.currentSettings.defaultPresetId,
+    );
+    return match ?? this.currentSettings.agentPresets[0] ?? BUILTIN_AGENT_PRESETS[0]!;
+  }
+
+  subscribeControllerChanges(listener: () => void): () => void {
+    this.controllerListeners.add(listener);
+    return () => {
+      this.controllerListeners.delete(listener);
+    };
+  }
+
+  override async onload(): Promise<void> {
+    this.unloaded = false;
+    await this.loadPluginSettings();
+
     this.registerView(
       PARLEY_THREADS_VIEW_TYPE,
-      (leaf) => new ParleyThreadsView(leaf, this.store),
+      (leaf) => new ParleyThreadsView(leaf, this),
+    );
+    this.registerView(
+      PARLEY_TERMINAL_VIEW_TYPE,
+      (leaf) => new ParleyTerminalView(leaf, this),
+    );
+
+    this.addSettingTab(
+      new ParleySettingTab(this.app, this, {
+        getSettings: () => this.currentSettings,
+        updateSettings: async (next) => {
+          this.currentSettings = next;
+          await this.saveData(next);
+          this.notifyControllerListeners();
+        },
+        reconnectDaemon: async () => {
+          await this.reconnectDaemonAndSync();
+        },
+        detectDaemonBinaryPath: () => this.detectDaemonBinaryPath(),
+        getSkillStatus: async () => {
+          const client = this.daemonClient;
+          if (!client) {
+            return null;
+          }
+          return client.getSkillStatus();
+        },
+        installSkills: async () => {
+          await this.ensureConnectedAndSynced();
+          const client = this.daemonClient;
+          if (!client) {
+            throw new Error("Parley daemon is not connected.");
+          }
+          return client.installSkills();
+        },
+        removeSkills: async () => {
+          await this.ensureConnectedAndSynced();
+          const client = this.daemonClient;
+          if (!client) {
+            throw new Error("Parley daemon is not connected.");
+          }
+          return client.removeSkills();
+        },
+      }),
     );
 
     this.addRibbonIcon("message-square", "Open Parley Threads", () => {
       void this.activateThreadsView();
+    });
+
+    this.addRibbonIcon("terminal", "Open Parley Terminal", () => {
+      void this.activateTerminalView();
     });
 
     this.addCommand({
@@ -65,10 +198,1048 @@ export default class ParleyPlugin extends Plugin {
         void this.activateThreadsView();
       },
     });
+
+    this.addCommand({
+      id: "open-terminal",
+      name: "Open terminal",
+      callback: () => {
+        void this.activateTerminalView();
+      },
+    });
+
+    this.addCommand({
+      id: "new-agent-terminal",
+      name: "New agent terminal...",
+      callback: () => {
+        new AgentPresetSuggestModal(this.app, this.getPresets(), (preset) => {
+          void this.openAndSpawnPreset(preset);
+        }).open();
+      },
+    });
+
+    this.addCommand({
+      id: "send-selection-to-terminal",
+      name: "Send selection to active terminal",
+      editorCallback: (editor: Editor, ctx: MarkdownView | MarkdownFileInfo) => {
+        void this.sendSelectionToActiveTerminal(editor, ctx);
+      },
+    });
+
+    const cm6 = createParleyCm6Extension({
+      onSelectThread: (threadId) => {
+        this.store.getState().setSelectedThread(threadId);
+      },
+      onAcceptSuggestion: (filePath, thread) => {
+        void this.acceptSuggestion(filePath, thread).catch((err) => {
+          new Notice(`Accept failed: ${this.errorMessage(err)}`);
+        });
+      },
+      onRejectSuggestion: (filePath, thread) => {
+        void this.rejectSuggestion(filePath, thread).catch((err) => {
+          new Notice(`Reject failed: ${this.errorMessage(err)}`);
+        });
+      },
+      onBufferChanged: (filePath, docText) => {
+        void this.reconcileBufferFromEditor(filePath, docText);
+      },
+      onEditorAttached: (filePath, cm6View) => {
+        if (filePath === null) {
+          return;
+        }
+        const views = this.cm6Views.get(filePath) ?? [];
+        if (!views.includes(cm6View)) {
+          views.push(cm6View);
+        }
+        this.cm6Views.set(filePath, views);
+      },
+      onEditorDetached: (filePath, cm6View) => {
+        if (filePath === null) {
+          return;
+        }
+        const views = this.cm6Views.get(filePath);
+        if (!views) {
+          return;
+        }
+        const idx = views.indexOf(cm6View);
+        if (idx >= 0) {
+          views.splice(idx, 1);
+        }
+        if (views.length === 0) {
+          this.cm6Views.delete(filePath);
+        } else {
+          this.cm6Views.set(filePath, views);
+        }
+      },
+    });
+    this.registerEditorExtension(cm6.extension);
+
+    this.addCommand({
+      id: "add-comment-on-selection",
+      name: "Add comment on selection",
+      editorCallback: (editor, ctx) => {
+        void this.openCommentForActiveSelection(editor, ctx);
+      },
+    });
+
+    this.addCommand({
+      id: "add-file-comment",
+      name: "Add file comment",
+      editorCallback: (_editor, ctx) => {
+        void this.openFileCommentForActiveNote(ctx);
+      },
+    });
+
+    this.addCommand({
+      id: "send-review-batch",
+      name: "Send review batch to agent",
+      callback: () => {
+        void this.activateThreadsView();
+      },
+    });
+
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu) => {
+        menu.addItem((item) =>
+          item
+            .setTitle("Add Parley comment")
+            .setIcon("message-square")
+            .onClick(() => void this.openCommentForActiveSelection()),
+        );
+      }),
+    );
+
+    const handleActiveFileChanged = () => {
+      void this.onActiveFileChanged();
+    };
+    this.registerEvent(this.app.workspace.on("file-open", handleActiveFileChanged));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", handleActiveFileChanged));
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        void this.onFileRenamed(file.path, oldPath);
+      }),
+    );
+
+    void this.ensureConnectedAndSynced().catch(() => {
+      // Connection failure is surfaced in store.connectionStatus / connectionError banner.
+    });
   }
 
-  onunload(): void {
-    // Intentionally does NOT terminate `parley serve` so running PTY sessions survive reloads.
+  override onunload(): void {
+    this.unloaded = true;
+    this.connectionGeneration += 1;
+    // Cleanly detach WebSockets WITHOUT terminating `parley serve` so running PTY sessions survive reloads.
+    this.eventSocket?.stop();
+    this.eventSocket = null;
+    this.daemonClient = null;
+    this.controllerListeners.clear();
+  }
+
+  async spawnSession(preset?: AgentPreset): Promise<PtySessionInfoDto> {
+    await this.ensureConnectedAndSynced();
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      throw new Error("Parley daemon is not connected.");
+    }
+
+    const chosen = preset ?? this.getDefaultPreset();
+    try {
+      const created = await client.createPtySession({
+        vault_id: vaultId,
+        command: chosen.command,
+        label: chosen.label,
+        columns: 80,
+        rows: 24,
+      });
+      if (!this.unloaded && this.daemonClient === client) {
+        this.sessionRevision += 1;
+        this.store.getState().upsertPtySession(created, true);
+      }
+      return created;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(`Failed to start terminal '${chosen.label}': ${msg}`);
+      throw err;
+    }
+  }
+
+  async terminateSession(sessionId: string): Promise<void> {
+    const client = this.daemonClient;
+    if (client) {
+      try {
+        await client.terminatePtySession(sessionId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.includes("(404)")) {
+          new Notice(`Failed to terminate terminal session: ${msg}`);
+          return;
+        }
+      }
+    }
+    if (!this.unloaded && this.daemonClient === client) {
+      this.sessionRevision += 1;
+      this.store.getState().removePtySession(sessionId);
+    }
+  }
+
+  async reconnectDaemonAndSync(): Promise<void> {
+    this.connectionGeneration += 1;
+    this.eventSocket?.stop();
+    this.eventSocket = null;
+    this.daemonClient = null;
+    this.bootPromise = null;
+    this.refreshPromise = null;
+    this.store.getState().setConnectionStatus("connecting");
+    this.notifyControllerListeners();
+    await this.ensureConnectedAndSynced();
+  }
+
+  detectDaemonBinaryPath(): string {
+    const vaultBasePath = this.getVaultBasePath();
+    const pluginDir =
+      vaultBasePath && this.manifest.dir
+        ? path.join(vaultBasePath, this.manifest.dir)
+        : null;
+    return resolveDaemonBinaryPath({
+      configuredPath: this.currentSettings.daemonBinaryPath,
+      pluginDir,
+      vaultBasePath,
+    });
+  }
+
+  private async ensureConnectedAndSynced(): Promise<void> {
+    if (this.bootPromise) {
+      const generation = this.connectionGeneration;
+      await this.bootPromise;
+      if (!this.unloaded && generation !== this.connectionGeneration) {
+        await this.ensureConnectedAndSynced();
+      }
+      return;
+    }
+    if (this.daemonClient && this.store.getState().connected) {
+      return;
+    }
+    const generation = ++this.connectionGeneration;
+    this.refreshPromise = null;
+    const task = this.connectDaemonInternal(generation);
+    this.bootPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.bootPromise === task) {
+        this.bootPromise = null;
+      }
+    }
+    if (!this.unloaded && generation !== this.connectionGeneration) {
+      await this.ensureConnectedAndSynced();
+    }
+  }
+
+  private async connectDaemonInternal(generation: number): Promise<void> {
+    const isCurrent = () => !this.unloaded && generation === this.connectionGeneration;
+    const vaultBasePath = this.getVaultBasePath();
+    if (!vaultBasePath) {
+      this.store.getState().setConnectionStatus("error", "Vault does not use local filesystem.");
+      return;
+    }
+
+    this.store.getState().setConnectionStatus("connecting");
+
+    try {
+      const binaryPath = this.detectDaemonBinaryPath();
+      const client = await ParleyDaemonClient.ensureRunning({ binaryPath });
+      if (!isCurrent()) {
+        return;
+      }
+
+      const registration = await client.registerVault(vaultBasePath);
+      if (!isCurrent()) {
+        return;
+      }
+
+      const vaultId = registration.vault_id;
+      const sessions = await client.listPtySessions(vaultId);
+      if (!isCurrent()) {
+        return;
+      }
+
+      this.store.getState().setPtySessions(sessions);
+      this.daemonClient = client;
+      this.store.getState().setConnection(true, vaultId);
+      this.startEventStream(client, vaultId, generation);
+      this.notifyControllerListeners();
+    } catch (err) {
+      if (!isCurrent()) {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.getState().setConnectionStatus("error", msg);
+      this.notifyControllerListeners();
+      throw err;
+    }
+  }
+
+  private startEventStream(client: ParleyDaemonClient, vaultId: string, generation: number): void {
+    this.eventSocket?.stop();
+    const isCurrent = () =>
+      !this.unloaded && generation === this.connectionGeneration && this.daemonClient === client;
+    const socket = new ParleyEventSocket({
+      initialSinceSeq: this.store.getState().lastEventSeq,
+      buildUrl: (sinceSeq) => client.buildEventsWsUrl(vaultId, sinceSeq),
+      getProtocols: () => client.wsProtocols,
+      onConnectionChange: (connected) => {
+        if (!isCurrent()) {
+          return;
+        }
+        if (connected) {
+          this.store.getState().setConnection(true, vaultId);
+          void this.refreshPtySessions(client, vaultId, generation);
+        } else {
+          this.store.getState().setConnectionStatus("disconnected");
+        }
+      },
+      onEvent: (envelope) => {
+        if (!isCurrent()) {
+          return;
+        }
+        void this.handleDomainEvent(client, vaultId, generation, envelope);
+      },
+      onCursorChange: (seq) => {
+        if (isCurrent()) {
+          this.store.getState().setLastEventSeq(seq);
+        }
+      },
+      onPtySessionChanged: (payload) => {
+        if (!isCurrent()) {
+          return;
+        }
+        this.sessionRevision += 1;
+        const updatedKnown = this.store.getState().applyPtySessionChanged(payload);
+        if (!updatedKnown) {
+          void this.refreshPtySessions(client, vaultId, generation);
+        }
+      },
+    });
+    this.eventSocket = socket;
+    socket.start();
+  }
+
+  private async refreshPtySessions(
+    client: ParleyDaemonClient,
+    vaultId: string,
+    generation: number,
+  ): Promise<void> {
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
+    const task = (async () => {
+      try {
+        while (true) {
+          const revision = this.sessionRevision;
+          const previousSessions = this.store.getState().ptySessions;
+          const sessions = await client.listPtySessions(vaultId);
+          if (this.unloaded || generation !== this.connectionGeneration || this.daemonClient !== client) {
+            return;
+          }
+          if (revision !== this.sessionRevision || previousSessions !== this.store.getState().ptySessions) {
+            continue;
+          }
+          this.store.getState().setPtySessions(sessions);
+          return;
+        }
+      } catch {
+        // A later event or reconnect can request another sync.
+      }
+    })();
+    this.refreshPromise = task;
+    try {
+      await task;
+    } finally {
+      if (this.refreshPromise === task) {
+        this.refreshPromise = null;
+      }
+    }
+  }
+
+  private async openAndSpawnPreset(preset: AgentPreset): Promise<void> {
+    await this.activateTerminalView();
+    try {
+      await this.spawnSession(preset);
+    } catch {
+      // Notice already displayed by spawnSession.
+    }
+  }
+
+  private async sendSelectionToActiveTerminal(
+    editor: Editor,
+    ctx: MarkdownView | MarkdownFileInfo,
+  ): Promise<void> {
+    const selection = editor.getSelection();
+    if (!selection || selection.trim().length === 0) {
+      new Notice("Select text in the editor first.");
+      return;
+    }
+
+    await this.activateTerminalView();
+    await this.ensureConnectedAndSynced();
+
+    const client = this.daemonClient;
+    let activeId = this.store.getState().activePtySessionId;
+    const activeSession = this.store
+      .getState()
+      .ptySessions.find((s) => s.session_id === activeId && s.is_running);
+
+    if (!activeSession) {
+      const spawned = await this.spawnSession();
+      activeId = spawned.session_id;
+    }
+
+    if (!client || !activeId) {
+      return;
+    }
+
+    const filePrefix = ctx.file ? `[${ctx.file.path}]\n` : "";
+    await client.injectPtyPrompt(
+      activeId,
+      `${filePrefix}${selection}`,
+      this.currentSettings.autoSubmitBatch,
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // ParleyThreadsController implementation (S7/S8)
+  // ------------------------------------------------------------------
+
+  getDefaultAutoSubmit(): boolean {
+    return this.currentSettings.autoSubmitBatch;
+  }
+
+  async openCommentForActiveSelection(
+    editor?: Editor,
+    ctx?: MarkdownView | MarkdownFileInfo,
+  ): Promise<void> {
+    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+    let ed = editor ?? activeView?.editor;
+    let file = (ctx && "file" in ctx ? ctx.file : null) ?? activeView?.file;
+
+    // Clicking a sidebar button moves the active leaf off the editor, so fall
+    // back to the last markdown file's still-open view.
+    if ((!ed || !file) && this.lastMarkdownFilePath !== null) {
+      const fallbackPath = this.lastMarkdownFilePath;
+      for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+        const view = leaf.view;
+        if (view instanceof MarkdownView && view.file?.path === fallbackPath) {
+          ed ??= view.editor;
+          file ??= view.file;
+          break;
+        }
+      }
+    }
+
+    if (!ed || !file) {
+      new Notice("Open a markdown note first.");
+      return;
+    }
+    const selectionText = ed.getSelection();
+    if (selectionText.trim().length === 0) {
+      new Notice("Select text in the editor first.");
+      return;
+    }
+
+    const anchor = this.buildAnchorFromEditor(ed);
+    if (!anchor) {
+      return;
+    }
+
+    new CommentComposerModal(this.app, {
+      filePath: file.path,
+      quotedText: selectionText,
+      onSave: (body, sendNow) => this.createThread(file.path, anchor, body, sendNow),
+    }).open();
+  }
+
+  async openFileCommentForActiveNote(ctx?: MarkdownView | MarkdownFileInfo): Promise<void> {
+    const file = (ctx && "file" in ctx ? ctx.file : null) ?? this.app.workspace.getActiveFile();
+    if (!file || !file.path.endsWith(".md")) {
+      new Notice("Open a markdown note first.");
+      return;
+    }
+
+    new CommentComposerModal(this.app, {
+      filePath: file.path,
+      quotedText: null,
+      onSave: (body, sendNow) => this.createThread(file.path, undefined, body, sendNow),
+    }).open();
+  }
+
+  async jumpToThread(filePath: string, thread: CommentThread): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(file instanceof TFile)) {
+      new Notice(`File not found: ${filePath}`);
+      return;
+    }
+
+    await this.app.workspace.getLeaf(false).openFile(file);
+    this.store.getState().setSelectedThread(thread.id);
+
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (view && thread.anchor.kind === "markdown_text") {
+      const line = Math.max(0, thread.anchor.start_line - 1);
+      view.editor.setCursor({ line, ch: 0 });
+      view.editor.focus();
+    }
+  }
+
+  async replyToThread(filePath: string, threadId: string, body: string, sendNow: boolean): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const summary = await client.addComment(this.requireVaultId(), threadId, {
+        author_role: "user",
+        body,
+        pending_state: sendNow ? "pending_agent" : "draft",
+      });
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+      if (sendNow) {
+        await this.dispatchSingleThreadToAgent(threadId);
+      }
+    } catch (err) {
+      new Notice(`Reply failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  async acceptSuggestion(filePath: string, thread: CommentThread): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const summary = await acceptThreadSuggestion({
+        vaultId: this.store.getState().vaultId ?? "",
+        filePath,
+        thread,
+        client,
+        findOpenEditor: (p) => this.getOpenEditorHandle(p),
+      });
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+      new Notice("Suggestion applied.");
+    } catch (err) {
+      if (err instanceof SuggestionConflictError) {
+        new Notice(`Accept blocked: ${err.message}`);
+      } else {
+        new Notice(`Accept failed: ${this.errorMessage(err)}`);
+      }
+    }
+  }
+
+  async rejectSuggestion(filePath: string, thread: CommentThread): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const summary = await rejectThreadSuggestion({
+        vaultId: this.store.getState().vaultId ?? "",
+        thread,
+        client,
+      });
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+    } catch (err) {
+      new Notice(`Reject failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  async setResolved(filePath: string, threadId: string, resolved: boolean): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const summary = await client.resolveThread(this.requireVaultId(), threadId, {
+        resolved,
+      });
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+    } catch (err) {
+      new Notice(`Update failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  async reanchorToSelection(filePath: string, threadId: string): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view || view.file?.path !== filePath) {
+      new Notice("Open the file and select the new target text.");
+      return;
+    }
+    const anchor = this.buildAnchorFromEditor(view.editor);
+    if (!anchor) {
+      return;
+    }
+
+    try {
+      const summary = await client.reanchorThread(this.requireVaultId(), threadId, {
+        anchor,
+      });
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+    } catch (err) {
+      new Notice(`Re-anchor failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  async deleteThread(filePath: string, threadId: string): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.deleteThread(this.requireVaultId(), threadId);
+      this.store.getState().removeThreadById(threadId, filePath);
+      this.pushEditorThreadsForFile(filePath);
+    } catch (err) {
+      new Notice(`Delete failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  async markThreadRead(filePath: string, threadId: string): Promise<void> {
+    const state = this.store.getState();
+    const summary = state.vaultThreadSummaries.find(
+      (s) => s.file_path === filePath && s.thread.id === threadId,
+    );
+    if (!summary || !summary.thread.unread) {
+      return;
+    }
+
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const updated = await client.setThreadUnread(this.requireVaultId(), threadId, false);
+      this.store.getState().upsertThread(updated.file_path, updated.thread);
+      this.pushEditorThreadsForFile(updated.file_path);
+    } catch {
+      // Non-fatal: the unread flag will clear on the next refresh.
+    }
+  }
+
+  // Serializes every agent dispatch (batch bar + per-thread "Send Now") so concurrent
+  // sends cannot interleave PTY prompt injection or double-spawn a session.
+  private dispatchQueue: Promise<unknown> = Promise.resolve();
+
+  private enqueueAgentDispatch<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.dispatchQueue.then(work);
+    this.dispatchQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async dispatchBatch(
+    threadIds: readonly string[],
+    target: BatchTarget,
+    autoSubmit: boolean,
+  ): Promise<void> {
+    return this.enqueueAgentDispatch(() => this.runDispatchBatch(threadIds, target, autoSubmit));
+  }
+
+  private async runDispatchBatch(
+    threadIds: readonly string[],
+    target: BatchTarget,
+    autoSubmit: boolean,
+  ): Promise<void> {
+    await this.ensureConnectedAndSynced();
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      throw new Error("Parley daemon is not connected.");
+    }
+
+    let sessionId: string | null = null;
+    if (target.kind === "spawn") {
+      const preset =
+        this.getPresets().find((p) => p.id === target.presetId) ?? this.getDefaultPreset();
+      await this.activateTerminalView();
+      const created = await this.spawnSession(preset);
+      sessionId = created.session_id;
+
+      // Wait for the fresh PTY to report running (bounded 1.5 s settle).
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        const session = this.store
+          .getState()
+          .ptySessions.find((s) => s.session_id === sessionId);
+        if (!session || session.is_running) {
+          break;
+        }
+        await sleep(100);
+      }
+    } else {
+      sessionId = target.sessionId;
+      await this.activateTerminalView();
+    }
+
+    await client.createBatch(vaultId, threadIds, sessionId ?? undefined, autoSubmit);
+    this.store.getState().clearExcludeOnDispatch(threadIds);
+    new Notice(`Review batch of ${threadIds.length} thread${threadIds.length === 1 ? "" : "s"} sent.`);
+  }
+
+  /**
+   * Send a single thread to an agent session (composer/reply "Send Now").
+   * Reuses a running PTY session when one exists, otherwise spawns the
+   * default preset — then stages the thread through the same batch path
+   * that injects the handoff prompt.
+   */
+  private async dispatchSingleThreadToAgent(threadId: string): Promise<void> {
+    return this.enqueueAgentDispatch(() => this.runSingleThreadDispatch(threadId));
+  }
+
+  private async runSingleThreadDispatch(threadId: string): Promise<void> {
+    await this.ensureConnectedAndSynced();
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      throw new Error("Parley daemon is not connected.");
+    }
+
+    let sessionId: string | null = null;
+    const running = this.store.getState().ptySessions.find((s) => s.is_running);
+    if (running) {
+      sessionId = running.session_id;
+    } else {
+      await this.activateTerminalView();
+      const created = await this.spawnSession(this.getDefaultPreset());
+      sessionId = created.session_id;
+
+      // Wait for the fresh PTY to report running (bounded 1.5 s settle).
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        const session = this.store
+          .getState()
+          .ptySessions.find((s) => s.session_id === sessionId);
+        if (!session || session.is_running) {
+          break;
+        }
+        await sleep(100);
+      }
+    }
+
+    await client.createBatch(vaultId, [threadId], sessionId, this.currentSettings.autoSubmitBatch);
+    this.store.getState().clearExcludeOnDispatch([threadId]);
+  }
+
+  // ------------------------------------------------------------------
+  // CM6 / workspace helpers
+  // ------------------------------------------------------------------
+
+  private getOpenCm6View(filePath: string): EditorView | null {
+    return this.cm6Views.get(filePath)?.[0] ?? null;
+  }
+
+  private getOpenEditorHandle(filePath: string): OpenEditorHandle | null {
+    const cm6View = this.getOpenCm6View(filePath);
+    if (!cm6View) {
+      return null;
+    }
+    return {
+      getDocText: () => cm6View.state.doc.toString(),
+      replaceRange: (from, to, insertText) => {
+        cm6View.dispatch({ changes: { from, to, insert: insertText } });
+      },
+    };
+  }
+
+  private pushEditorThreadsForFile(filePath: string): void {
+    const state = this.store.getState();
+    const fileThreads = state.threadsByFile[filePath];
+    const threads: readonly CommentThread[] =
+      fileThreads ??
+      state.vaultThreadSummaries
+        .filter((s) => s.file_path === filePath)
+        .map((s) => s.thread);
+
+    const views = this.cm6Views.get(filePath);
+    if (!views || views.length === 0) {
+      return;
+    }
+    for (const cm6View of views) {
+      cm6View.dispatch({
+        effects: setParleyEditorThreads.of({
+          filePath,
+          threads,
+          selectedThreadId: state.selectedThreadId,
+        }),
+      });
+    }
+  }
+
+  private buildAnchorFromEditor(editor: Editor): MarkdownTextAnchor | null {
+    const from = editor.posToOffset(editor.getCursor("from"));
+    const to = editor.posToOffset(editor.getCursor("to"));
+    try {
+      return buildMarkdownAnchorFromDoc(editor.getValue(), from, to);
+    } catch (err) {
+      new Notice(`Cannot anchor selection: ${this.errorMessage(err)}`);
+      return null;
+    }
+  }
+
+  private async createThread(
+    filePath: string,
+    anchor: MarkdownTextAnchor | undefined,
+    body: string,
+    sendNow: boolean,
+  ): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const summary = await client.createThreadSummary(this.requireVaultId(), {
+        file_path: filePath,
+        anchor,
+        body,
+        pending_state: sendNow ? "pending_agent" : "draft",
+      });
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+      if (sendNow) {
+        await this.dispatchSingleThreadToAgent(summary.thread.id);
+      }
+      new Notice(sendNow ? "Comment sent to agent." : "Draft saved.");
+    } catch (err) {
+      new Notice(`Create thread failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  private async onActiveFileChanged(): Promise<void> {
+    const file = this.app.workspace.getActiveFile();
+    const filePath = file?.path ?? null;
+    if (filePath !== null && filePath.endsWith(".md")) {
+      this.lastMarkdownFilePath = filePath;
+    }
+    if (this.store.getState().activeFilePath !== filePath) {
+      this.store.getState().setActiveFilePath(filePath);
+    }
+
+    if (filePath === null || !filePath.endsWith(".md")) {
+      return;
+    }
+
+    try {
+      await this.ensureConnectedAndSynced();
+    } catch {
+      return;
+    }
+
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      return;
+    }
+
+    try {
+      const doc = await client.getFileThreadsDocument(vaultId, filePath);
+      for (const thread of doc.threads) {
+        this.store.getState().upsertThread(filePath, thread);
+      }
+    } catch {
+      // File is not tracked yet — nothing to load.
+    }
+
+    if (this.store.getState().activeFilePath === filePath) {
+      this.pushEditorThreadsForFile(filePath);
+    }
+  }
+
+  private async onFileRenamed(newPath: string, oldPath: string): Promise<void> {
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (client && vaultId) {
+      try {
+        await client.renameVaultPath(vaultId, oldPath, newPath);
+      } catch {
+        // Daemon may not track this file yet.
+      }
+    }
+
+    const state = this.store.getState();
+    const movedThreads = state.threadsByFile[oldPath] ?? [];
+    for (const thread of movedThreads) {
+      state.upsertThread(newPath, thread);
+      state.removeThreadById(thread.id, oldPath);
+    }
+    if (state.activeFilePath === oldPath) {
+      state.setActiveFilePath(newPath);
+    }
+
+    this.pushEditorThreadsForFile(newPath);
+  }
+
+  private async reconcileBufferFromEditor(filePath: string, docText: string): Promise<void> {
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      return;
+    }
+
+    try {
+      const doc = await client.reconcileBuffer(vaultId, {
+        file_path: filePath,
+        document_text: docText,
+      });
+      for (const thread of doc.threads) {
+        this.store.getState().upsertThread(filePath, thread);
+      }
+      if (this.store.getState().activeFilePath === filePath) {
+        this.pushEditorThreadsForFile(filePath);
+      }
+    } catch {
+      // Non-fatal: the next event or file open re-syncs.
+    }
+  }
+
+  private async handleDomainEvent(
+    client: ParleyDaemonClient,
+    vaultId: string,
+    generation: number,
+    envelope: DomainEventEnvelopeDto,
+  ): Promise<void> {
+    const isCurrent = () =>
+      !this.unloaded && generation === this.connectionGeneration && this.daemonClient === client;
+
+    switch (envelope.event) {
+      case "thread.created":
+      case "thread.updated":
+      case "suggestion.added":
+      case "suggestion.decided":
+      case "anchors.reconciled": {
+        if (envelope.event === "anchors.reconciled" && !envelope.thread_id) {
+          // File-level reconcile from the vault watcher: refresh every thread of the file.
+          if (!envelope.file_path) {
+            return;
+          }
+          try {
+            const doc = await client.getFileThreadsDocument(vaultId, envelope.file_path);
+            if (!isCurrent()) {
+              return;
+            }
+            for (const thread of doc.threads) {
+              this.store.getState().upsertThread(envelope.file_path, thread);
+            }
+            this.pushEditorThreadsForFile(envelope.file_path);
+          } catch {
+            // File may have been deleted concurrently.
+          }
+          return;
+        }
+        if (!envelope.thread_id) {
+          return;
+        }
+        try {
+          const summary = await client.getThread(vaultId, envelope.thread_id);
+          if (!isCurrent()) {
+            return;
+          }
+          this.store.getState().upsertThread(summary.file_path, summary.thread);
+          this.pushEditorThreadsForFile(summary.file_path);
+        } catch {
+          // Thread may have been deleted concurrently.
+        }
+        return;
+      }
+
+      case "thread.deleted": {
+        if (!envelope.thread_id) {
+          return;
+        }
+        this.store.getState().removeThreadById(envelope.thread_id, envelope.file_path ?? undefined);
+        if (envelope.file_path) {
+          this.pushEditorThreadsForFile(envelope.file_path);
+        }
+        return;
+      }
+
+      case "file.renamed": {
+        try {
+          const summaries = await client.listThreads(vaultId, { status: "all" });
+          if (!isCurrent()) {
+            return;
+          }
+          this.store.getState().setVaultThreadSummaries(summaries);
+        } catch {
+          // A reconnect will resync.
+        }
+        const activeFilePath = this.store.getState().activeFilePath;
+        if (activeFilePath) {
+          this.pushEditorThreadsForFile(activeFilePath);
+        }
+        return;
+      }
+
+      default:
+        return;
+    }
+  }
+
+  private async requireClient(): Promise<ParleyDaemonClient | null> {
+    try {
+      await this.ensureConnectedAndSynced();
+    } catch {
+      new Notice("Parley daemon is not connected.");
+      return null;
+    }
+    const client = this.daemonClient;
+    if (!client || !this.store.getState().vaultId) {
+      new Notice("Parley daemon is not connected.");
+      return null;
+    }
+    return client;
+  }
+
+  private requireVaultId(): string {
+    return this.store.getState().vaultId ?? "";
+  }
+
+  private errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  private async loadPluginSettings(): Promise<void> {
+    const raw: unknown = await this.loadData();
+    this.currentSettings = mergeParleySettings(raw);
+  }
+
+  private getVaultBasePath(): string | null {
+    const adapter = this.app.vault.adapter;
+    if (adapter instanceof FileSystemAdapter) {
+      return adapter.getBasePath();
+    }
+    return null;
+  }
+
+  private notifyControllerListeners(): void {
+    for (const listener of this.controllerListeners) {
+      listener();
+    }
   }
 
   private async activateThreadsView(): Promise<void> {
@@ -78,6 +1249,20 @@ export default class ParleyPlugin extends Plugin {
       leaf = workspace.getRightLeaf(false);
       if (leaf) {
         await leaf.setViewState({ type: PARLEY_THREADS_VIEW_TYPE, active: true });
+      }
+    }
+    if (leaf) {
+      await workspace.revealLeaf(leaf);
+    }
+  }
+
+  private async activateTerminalView(): Promise<void> {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(PARLEY_TERMINAL_VIEW_TYPE)[0] ?? null;
+    if (!leaf) {
+      leaf = workspace.getRightLeaf(false);
+      if (leaf) {
+        await leaf.setViewState({ type: PARLEY_TERMINAL_VIEW_TYPE, active: true });
       }
     }
     if (leaf) {

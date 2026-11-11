@@ -1,22 +1,95 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { CommentThread } from "../protocol";
+import type {
+  CommentThread,
+  PtySessionChangedPayloadDto,
+  PtySessionInfoDto,
+  SkillInstallStatusDto,
+  ThreadSummaryDto,
+} from "../protocol";
+
+export type DaemonConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
+export type SidebarScope = "active_file" | "vault";
+export type StatusFilter = "open" | "drafts" | "pending_agent" | "unread" | "all";
+
+export interface StagedDrafts {
+  readonly items: readonly ThreadSummaryDto[];
+  readonly fileCount: number;
+}
 
 export interface ParleyClientState {
   readonly connected: boolean;
+  readonly connectionStatus: DaemonConnectionStatus;
+  readonly connectionError: string | null;
   readonly vaultId: string | null;
+  readonly lastEventSeq: number | null;
+  readonly ptySessions: readonly PtySessionInfoDto[];
+  readonly activePtySessionId: string | null;
   readonly threadsByFile: Readonly<Record<string, readonly CommentThread[]>>;
+  readonly vaultThreadSummaries: readonly ThreadSummaryDto[];
+  readonly activeFilePath: string | null;
+  readonly selectedThreadId: string | null;
+  readonly sidebarScope: SidebarScope;
+  readonly statusFilter: StatusFilter;
+  readonly showResolved: boolean;
+  readonly excludedDraftIds: Readonly<Record<string, true>>;
+  readonly skillStatus: SkillInstallStatusDto | null;
   setConnection(connected: boolean, vaultId: string | null): void;
+  setConnectionStatus(status: DaemonConnectionStatus, errorMessage?: string | null): void;
+  setLastEventSeq(seq: number): void;
   setFileThreads(filePath: string, threads: readonly CommentThread[]): void;
+  setPtySessions(sessions: readonly PtySessionInfoDto[]): void;
+  upsertPtySession(session: PtySessionInfoDto, activate?: boolean): void;
+  applyPtySessionChanged(change: PtySessionChangedPayloadDto): boolean;
+  markPtySessionExited(sessionId: string, exitCode: number | null): void;
+  removePtySession(sessionId: string): void;
+  setActivePtySession(sessionId: string | null): void;
+  setActiveFilePath(filePath: string | null): void;
+  setSelectedThread(threadId: string | null): void;
+  setSidebarScope(scope: SidebarScope): void;
+  setStatusFilter(filter: StatusFilter): void;
+  setShowResolved(show: boolean): void;
+  toggleDraftStaged(threadId: string, staged?: boolean): void;
+  setVaultThreadSummaries(summaries: readonly ThreadSummaryDto[]): void;
+  upsertThread(filePath: string, thread: CommentThread): void;
+  removeThreadById(threadId: string, filePath?: string): void;
+  clearExcludeOnDispatch(threadIds: readonly string[]): void;
+  setSkillStatus(status: SkillInstallStatusDto | null): void;
 }
 
 export type ParleyStore = StoreApi<ParleyClientState>;
 
 export function createParleyStore(): ParleyStore {
-  return createStore<ParleyClientState>((set) => ({
+  return createStore<ParleyClientState>((set, get) => ({
     connected: false,
+    connectionStatus: "disconnected",
+    connectionError: null,
     vaultId: null,
+    lastEventSeq: null,
+    ptySessions: [],
+    activePtySessionId: null,
     threadsByFile: {},
-    setConnection: (connected, vaultId) => set({ connected, vaultId }),
+    vaultThreadSummaries: [],
+    activeFilePath: null,
+    selectedThreadId: null,
+    sidebarScope: "active_file",
+    statusFilter: "open",
+    showResolved: false,
+    excludedDraftIds: {},
+    skillStatus: null,
+    setConnection: (connected, vaultId) =>
+      set({
+        connected,
+        vaultId,
+        connectionStatus: connected ? "connected" : "disconnected",
+        connectionError: connected ? null : get().connectionError,
+      }),
+    setConnectionStatus: (status, errorMessage = null) =>
+      set({
+        connectionStatus: status,
+        connected: status === "connected",
+        connectionError: errorMessage,
+      }),
+    setLastEventSeq: (seq) => set({ lastEventSeq: seq }),
     setFileThreads: (filePath, threads) =>
       set((prev) => ({
         threadsByFile: {
@@ -24,5 +97,269 @@ export function createParleyStore(): ParleyStore {
           [filePath]: threads,
         },
       })),
+    setPtySessions: (sessions) =>
+      set((prev) => {
+        const ordered = [...sessions].sort((a, b) =>
+          a.created_at_utc.localeCompare(b.created_at_utc),
+        );
+        const activeStillPresent =
+          prev.activePtySessionId !== null &&
+          ordered.some((s) => s.session_id === prev.activePtySessionId);
+        const fallbackRunning = ordered.find((s) => s.is_running)?.session_id ?? null;
+        const fallbackAny = ordered[0]?.session_id ?? null;
+        return {
+          ptySessions: ordered,
+          activePtySessionId: activeStillPresent
+            ? prev.activePtySessionId
+            : (fallbackRunning ?? fallbackAny),
+        };
+      }),
+    upsertPtySession: (session, activate = false) =>
+      set((prev) => {
+        const existingIndex = prev.ptySessions.findIndex(
+          (s) => s.session_id === session.session_id,
+        );
+        const nextList =
+          existingIndex >= 0
+            ? prev.ptySessions.map((item, idx) => (idx === existingIndex ? session : item))
+            : [...prev.ptySessions, session];
+        return {
+          ptySessions: nextList,
+          activePtySessionId: activate
+            ? session.session_id
+            : (prev.activePtySessionId ?? session.session_id),
+        };
+      }),
+    applyPtySessionChanged: (change) => {
+      const prev = get();
+      const idx = prev.ptySessions.findIndex((s) => s.session_id === change.session_id);
+      if (idx < 0) {
+        return false;
+      }
+      const existing = prev.ptySessions[idx];
+      if (!existing) {
+        return false;
+      }
+      const updated: PtySessionInfoDto =
+        change.state === "exited"
+          ? {
+              ...existing,
+              is_running: false,
+              exit_code: change.exit_code ?? existing.exit_code ?? null,
+            }
+          : {
+              ...existing,
+              is_running: true,
+              exit_code: null,
+            };
+      const nextList = prev.ptySessions.map((item, i) => (i === idx ? updated : item));
+      set({ ptySessions: nextList });
+      return true;
+    },
+    markPtySessionExited: (sessionId, exitCode) => {
+      set((prev) => {
+        const idx = prev.ptySessions.findIndex((s) => s.session_id === sessionId);
+        if (idx < 0) {
+          return prev;
+        }
+        const existing = prev.ptySessions[idx];
+        if (!existing) {
+          return prev;
+        }
+        const updated: PtySessionInfoDto = {
+          ...existing,
+          is_running: false,
+          exit_code: exitCode,
+        };
+        return {
+          ptySessions: prev.ptySessions.map((item, i) => (i === idx ? updated : item)),
+        };
+      });
+    },
+    removePtySession: (sessionId) =>
+      set((prev) => {
+        const idx = prev.ptySessions.findIndex((s) => s.session_id === sessionId);
+        if (idx < 0) {
+          return prev;
+        }
+        const remaining = prev.ptySessions.filter((s) => s.session_id !== sessionId);
+        let nextActive = prev.activePtySessionId;
+        if (prev.activePtySessionId === sessionId) {
+          const neighbor = remaining[Math.min(idx, remaining.length - 1)];
+          nextActive = neighbor?.session_id ?? null;
+        }
+        return {
+          ptySessions: remaining,
+          activePtySessionId: nextActive,
+        };
+      }),
+    setActivePtySession: (sessionId) => set({ activePtySessionId: sessionId }),
+    setActiveFilePath: (filePath) => set({ activeFilePath: filePath }),
+    setSelectedThread: (threadId) => set({ selectedThreadId: threadId }),
+    setSidebarScope: (scope) => set({ sidebarScope: scope }),
+    setStatusFilter: (filter) => set({ statusFilter: filter }),
+    setShowResolved: (show) => set({ showResolved: show }),
+    toggleDraftStaged: (threadId, staged) =>
+      set((prev) => {
+        const excluded = { ...prev.excludedDraftIds };
+        const isStaged = staged === undefined ? threadId in excluded : staged;
+        if (isStaged) {
+          delete excluded[threadId];
+        } else {
+          excluded[threadId] = true;
+        }
+        return { excludedDraftIds: excluded };
+      }),
+    setVaultThreadSummaries: (summaries) => set({ vaultThreadSummaries: summaries }),
+    upsertThread: (filePath, thread) =>
+      set((prev) => {
+        const currentFileThreads = prev.threadsByFile[filePath] ?? [];
+        const idx = currentFileThreads.findIndex((t) => t.id === thread.id);
+        const nextFileThreads =
+          idx >= 0
+            ? currentFileThreads.map((t, i) => (i === idx ? thread : t))
+            : [...currentFileThreads, thread];
+
+        const existingSummary = prev.vaultThreadSummaries.find(
+          (s) => s.file_path === filePath && s.thread.id === thread.id,
+        );
+        const nextSummaries = existingSummary
+          ? prev.vaultThreadSummaries.map((s) =>
+              s === existingSummary ? { ...s, thread } : s,
+            )
+          : [
+              ...prev.vaultThreadSummaries,
+              {
+                file_path: filePath,
+                thread,
+                surrounding_context: null,
+                context_start_line: null,
+                context_end_line: null,
+              },
+            ];
+
+        return {
+          threadsByFile: { ...prev.threadsByFile, [filePath]: nextFileThreads },
+          vaultThreadSummaries: nextSummaries,
+        };
+      }),
+    removeThreadById: (threadId, filePath) =>
+      set((prev) => {
+        const fileMap = { ...prev.threadsByFile };
+        if (filePath !== undefined && fileMap[filePath]) {
+          fileMap[filePath] = fileMap[filePath].filter((t) => t.id !== threadId);
+        }
+        return {
+          threadsByFile: fileMap,
+          vaultThreadSummaries: prev.vaultThreadSummaries.filter(
+            (s) =>
+              s.thread.id !== threadId ||
+              (filePath !== undefined && s.file_path !== filePath),
+          ),
+          selectedThreadId:
+            prev.selectedThreadId === threadId ? null : prev.selectedThreadId,
+        };
+      }),
+    clearExcludeOnDispatch: (threadIds) =>
+      set((prev) => {
+        const excluded = { ...prev.excludedDraftIds };
+        for (const id of threadIds) {
+          delete excluded[id];
+        }
+        return { excludedDraftIds: excluded };
+      }),
+    setSkillStatus: (status) => set({ skillStatus: status }),
   }));
+}
+
+export interface StagedDraftsInput {
+  readonly summaries: readonly ThreadSummaryDto[];
+  readonly excludedDraftIds: Readonly<Record<string, true>>;
+}
+
+/** Pure form so React components can memoize over stable state slices. */
+export function stageDrafts(input: StagedDraftsInput): StagedDrafts {
+  const items = input.summaries.filter(
+    (s) =>
+      s.thread.pending_state === "draft" &&
+      s.thread.status === "open" &&
+      input.excludedDraftIds[s.thread.id] !== true,
+  );
+  const fileSet = new Set(items.map((s) => s.file_path));
+  return { items, fileCount: fileSet.size };
+}
+
+export function selectStagedDrafts(state: ParleyClientState): StagedDrafts {
+  return stageDrafts({
+    summaries: state.vaultThreadSummaries,
+    excludedDraftIds: state.excludedDraftIds,
+  });
+}
+
+export interface FilteredThreadsInput {
+  readonly summaries: readonly ThreadSummaryDto[];
+  readonly sidebarScope: SidebarScope;
+  readonly activeFilePath: string | null;
+  readonly statusFilter: StatusFilter;
+  readonly showResolved: boolean;
+}
+
+/** Pure form so React components can memoize over stable state slices. */
+export function filterSummaries(input: FilteredThreadsInput): readonly ThreadSummaryDto[] {
+  const source =
+    input.sidebarScope === "active_file" && input.activeFilePath !== null
+      ? input.summaries.filter((s) => s.file_path === input.activeFilePath)
+      : input.summaries;
+
+  return source.filter((s) => {
+    if (!input.showResolved && s.thread.status === "resolved") {
+      return false;
+    }
+    switch (input.statusFilter) {
+      case "open":
+        return s.thread.status === "open";
+      case "drafts":
+        return s.thread.pending_state === "draft" && s.thread.status === "open";
+      case "pending_agent":
+        return s.thread.pending_state === "pending_agent" && s.thread.status === "open";
+      case "unread":
+        return s.thread.unread && s.thread.status === "open";
+      case "all":
+        return true;
+    }
+  });
+}
+
+export function selectFilteredThreads(state: ParleyClientState): readonly ThreadSummaryDto[] {
+  return filterSummaries({
+    summaries: state.vaultThreadSummaries,
+    sidebarScope: state.sidebarScope,
+    activeFilePath: state.activeFilePath,
+    statusFilter: state.statusFilter,
+    showResolved: state.showResolved,
+  });
+}
+
+/**
+ * Document order: group by file path, then place text-anchored threads by
+ * their offset in the document. Threads without a concrete offset (file-level
+ * and future image/excalidraw anchors) sort last; ties break on creation time.
+ */
+export function sortByDocumentOrder(
+  summaries: readonly ThreadSummaryDto[],
+): readonly ThreadSummaryDto[] {
+  const noOffset = Number.MAX_SAFE_INTEGER;
+  return [...summaries].sort((a, b) => {
+    if (a.file_path !== b.file_path) {
+      return a.file_path < b.file_path ? -1 : 1;
+    }
+    const offsetOf = (s: ThreadSummaryDto): number =>
+      s.thread.anchor.kind === "markdown_text" ? s.thread.anchor.start_offset : noOffset;
+    const aOffset = offsetOf(a);
+    const bOffset = offsetOf(b);
+    if (aOffset !== bOffset) {
+      return aOffset - bOffset;
+    }
+    return a.thread.created_at.localeCompare(b.thread.created_at);
+  });
 }

@@ -1,0 +1,152 @@
+import { useMemo } from "react";
+import { useStore } from "zustand";
+import type { CommentThread } from "../protocol";
+import type { AgentPreset } from "../settings";
+import {
+  filterSummaries,
+  sortByDocumentOrder,
+  type ParleyStore,
+  type SidebarScope,
+  type StatusFilter,
+} from "../state/store";
+import { ReviewBatchBar } from "./ReviewBatchBar";
+import { ThreadCard } from "./ThreadCard";
+
+export type BatchTarget =
+  | { kind: "existing"; sessionId: string }
+  | { kind: "spawn"; presetId: string };
+
+/**
+ * Host capabilities the sidebar needs. Implemented by the plugin in
+ * `main.tsx` (S8); mirrors the `ParleyTerminalController` pattern so UI
+ * components stay free of Obsidian/daemon imports.
+ */
+export interface ParleyThreadsController {
+  readonly store: ParleyStore;
+  getPresets(): readonly AgentPreset[];
+  getDefaultAutoSubmit(): boolean;
+  openCommentForActiveSelection(): void;
+  openFileCommentForActiveNote(): void;
+  jumpToThread(filePath: string, thread: CommentThread): Promise<void>;
+  replyToThread(filePath: string, threadId: string, body: string, sendNow: boolean): Promise<void>;
+  acceptSuggestion(filePath: string, thread: CommentThread): Promise<void>;
+  rejectSuggestion(filePath: string, thread: CommentThread): Promise<void>;
+  setResolved(filePath: string, threadId: string, resolved: boolean): Promise<void>;
+  reanchorToSelection(filePath: string, threadId: string): Promise<void>;
+  deleteThread(filePath: string, threadId: string): Promise<void>;
+  markThreadRead(filePath: string, threadId: string): Promise<void>;
+  dispatchBatch(
+    threadIds: readonly string[],
+    target: BatchTarget,
+    autoSubmit: boolean,
+  ): Promise<void>;
+}
+
+export interface ThreadsSidebarProps {
+  readonly controller: ParleyThreadsController;
+}
+
+const SCOPE_OPTIONS: ReadonlyArray<{ value: SidebarScope; label: string }> = [
+  { value: "active_file", label: "Active File" },
+  { value: "vault", label: "Vault" },
+];
+
+const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
+  { value: "open", label: "Open" },
+  { value: "drafts", label: "Drafts" },
+  { value: "pending_agent", label: "Pending" },
+  { value: "unread", label: "Unread" },
+  { value: "all", label: "All" },
+];
+
+export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
+  // Subscribe only to stable slices; zustand v5 re-renders on every store
+  // change when a selector returns a fresh reference (React error #185).
+  const summaries = useStore(controller.store, (s) => s.vaultThreadSummaries);
+  const sidebarScope = useStore(controller.store, (s) => s.sidebarScope);
+  const statusFilter = useStore(controller.store, (s) => s.statusFilter);
+  const showResolved = useStore(controller.store, (s) => s.showResolved);
+  const activeFilePath = useStore(controller.store, (s) => s.activeFilePath);
+  const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
+
+  const filtered = useMemo(
+    () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, showResolved }),
+    [summaries, sidebarScope, activeFilePath, statusFilter, showResolved],
+  );
+  const sorted = useMemo(() => sortByDocumentOrder(filtered), [filtered]);
+
+  return (
+    <div className="parley-threads-sidebar">
+      <div className="parley-sidebar-toolbar">
+        <div className="parley-scope-toggle">
+          {SCOPE_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={`parley-btn${sidebarScope === option.value ? " is-active" : ""}`}
+              onClick={() => controller.store.getState().setSidebarScope(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="parley-filter-pills">
+          {STATUS_FILTERS.map((filter) => (
+            <button
+              key={filter.value}
+              type="button"
+              className={`parley-pill${statusFilter === filter.value ? " is-active" : ""}`}
+              onClick={() => controller.store.getState().setStatusFilter(filter.value)}
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+
+        <label className="parley-show-resolved">
+          <input
+            type="checkbox"
+            checked={showResolved}
+            onChange={(event) => controller.store.getState().setShowResolved(event.target.checked)}
+          />
+          Show Resolved
+        </label>
+      </div>
+
+      <div className="parley-sidebar-actions">
+        <button
+          type="button"
+          className="parley-btn"
+          onClick={() => controller.openCommentForActiveSelection()}
+        >
+          + Selection
+        </button>
+        <button
+          type="button"
+          className="parley-btn"
+          onClick={() => controller.openFileCommentForActiveNote()}
+        >
+          + File Note
+        </button>
+      </div>
+
+      <ReviewBatchBar controller={controller} />
+
+      <div className="parley-thread-list">
+        {sorted.length === 0 ? (
+          <div className="parley-threads-empty">No threads match the current filter.</div>
+        ) : (
+          sorted.map((summary) => (
+            <ThreadCard
+              key={summary.thread.id}
+              summary={summary}
+              isSelected={summary.thread.id === selectedThreadId}
+              controller={controller}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

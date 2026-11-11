@@ -138,6 +138,61 @@ export interface FileThreadsDocumentDto {
   readonly threads: readonly CommentThread[];
 }
 
+export interface ThreadSummaryDto {
+  readonly file_path: string;
+  readonly thread: CommentThread;
+  readonly surrounding_context: string | null;
+  readonly context_start_line: number | null;
+  readonly context_end_line: number | null;
+}
+
+export interface AddCommentRequestDto {
+  readonly author_role?: AuthorRole;
+  readonly author_name?: string;
+  readonly body: string;
+  readonly pending_state?: PendingState | null;
+}
+
+export interface SuggestionDecisionRequestDto {
+  readonly action: "accept" | "reject";
+  readonly already_applied_in_editor?: boolean;
+  readonly applied_start_offset?: number | null;
+  readonly document_text?: string | null;
+}
+
+export interface ResolveThreadRequestDto {
+  readonly resolved: boolean;
+  readonly author_role?: AuthorRole;
+  readonly author_name?: string | null;
+  readonly closing_body?: string | null;
+}
+
+export interface ReanchorThreadRequestDto {
+  readonly anchor: ThreadAnchor;
+}
+
+export interface ReconcileBufferRequestDto {
+  readonly file_path: string;
+  readonly document_text: string;
+}
+
+export interface SetThreadUnreadRequestDto {
+  readonly unread: boolean;
+}
+
+export interface SkillTargetStatusDto {
+  readonly agent: string;
+  readonly path: string;
+  readonly installed: boolean;
+  readonly installed_version: string | null;
+  readonly up_to_date: boolean;
+}
+
+export interface SkillInstallStatusDto {
+  readonly binary_version: string;
+  readonly targets: readonly SkillTargetStatusDto[];
+}
+
 export interface ReviewBatchItemDto {
   readonly thread_id: string;
   readonly file_path: string;
@@ -159,14 +214,51 @@ export interface ReviewBatchManifestDto {
   readonly items: readonly ReviewBatchItemDto[];
 }
 
+export interface PtySessionInfoDto {
+  readonly session_id: string;
+  readonly vault_id: string;
+  readonly label: string;
+  readonly working_directory: string;
+  readonly columns: number;
+  readonly rows: number;
+  readonly is_running: boolean;
+  readonly exit_code: number | null;
+  readonly created_at_utc: string;
+}
+
+export interface CreatePtySessionRequestDto {
+  readonly vault_id: string;
+  readonly working_directory?: string | null;
+  readonly command?: string | null;
+  readonly label?: string | null;
+  readonly columns?: number;
+  readonly rows?: number;
+}
+
+export interface InjectPtyPromptRequestDto {
+  readonly prompt_text: string;
+  readonly auto_submit?: boolean;
+}
+
+export interface OkStatusResponseDto {
+  readonly ok: boolean;
+}
+
+export interface PtySessionChangedPayloadDto {
+  readonly session_id: string;
+  readonly state: "started" | "exited";
+  readonly exit_code?: number | null;
+}
+
 export interface DomainEventEnvelopeDto {
   readonly seq: number;
   readonly timestamp_utc: string;
   readonly vault_id: string;
   readonly event: string;
-  readonly file_path: string | null;
-  readonly thread_id: string | null;
-  readonly batch_id: string | null;
+  readonly file_path?: string | null;
+  readonly thread_id?: string | null;
+  readonly batch_id?: string | null;
+  readonly payload?: unknown;
 }
 
 export function normalizeVaultPath(rawPath: string): string {

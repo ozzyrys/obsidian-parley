@@ -3,13 +3,25 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import path from "node:path";
+import { requestUrl } from "obsidian";
 import {
+  type AddCommentRequestDto,
   type CommentThread,
+  type CreatePtySessionRequestDto,
   type CreateThreadPayload,
+  type FileThreadsDocumentDto,
   type HealthResponseDto,
+  type OkStatusResponseDto,
+  type PtySessionInfoDto,
+  type ReanchorThreadRequestDto,
+  type ReconcileBufferRequestDto,
   type RegisterVaultResponseDto,
+  type ResolveThreadRequestDto,
   type ReviewBatchManifestDto,
   type RuntimeLockInfo,
+  type SkillInstallStatusDto,
+  type SuggestionDecisionRequestDto,
+  type ThreadSummaryDto,
 } from "../protocol";
 
 export function resolveAppDataRoot(overrideDir?: string): string {
@@ -45,12 +57,37 @@ export async function readRuntimeLock(appDataRoot?: string): Promise<RuntimeLock
 }
 
 export class ParleyDaemonClient {
+  private readonly wsBaseUrl: string;
   private readonly baseUrl: string;
   private readonly token: string;
+  private readonly lockInfo: RuntimeLockInfo;
 
   constructor(lockInfo: RuntimeLockInfo) {
+    this.lockInfo = lockInfo;
     this.baseUrl = `http://${lockInfo.host}:${lockInfo.port}`;
+    this.wsBaseUrl = `ws://${lockInfo.host}:${lockInfo.port}`;
     this.token = lockInfo.token;
+  }
+
+  get runtimeInfo(): RuntimeLockInfo {
+    return this.lockInfo;
+  }
+
+  get wsProtocols(): string[] {
+    return ["parley.v1", `bearer.${this.token}`];
+  }
+
+  buildEventsWsUrl(vaultId: string, sinceSeq?: number | null): string {
+    const params = new URLSearchParams({ vault_id: vaultId });
+    if (sinceSeq !== undefined && sinceSeq !== null && sinceSeq >= 0) {
+      params.set("since_seq", String(sinceSeq));
+    }
+    return `${this.wsBaseUrl}/v1/events?${params.toString()}`;
+  }
+
+  buildPtyStreamWsUrl(sessionId: string, replay: boolean): string {
+    const params = new URLSearchParams({ replay: replay ? "true" : "false" });
+    return `${this.wsBaseUrl}/v1/pty/${encodeURIComponent(sessionId)}/stream?${params.toString()}`;
   }
 
   static async ensureRunning(options: {
@@ -71,15 +108,24 @@ export class ParleyDaemonClient {
       args.push("--app-data", options.appDataRoot);
     }
 
+    let spawnFailureMessage: string | null = null;
     const child = spawn(options.binaryPath, args, {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
     });
+    child.on("error", (err) => {
+      spawnFailureMessage = err.message;
+    });
     child.unref();
 
     const deadline = Date.now() + (options.startupTimeoutMs ?? 3000);
     while (Date.now() < deadline) {
+      if (spawnFailureMessage !== null) {
+        throw new Error(
+          `Failed to spawn parley daemon ('${options.binaryPath}'): ${spawnFailureMessage}`,
+        );
+      }
       await delay(50);
       const lock = await readRuntimeLock(options.appDataRoot);
       if (lock) {
@@ -127,10 +173,176 @@ export class ParleyDaemonClient {
     return summary.thread;
   }
 
+  async listThreads(
+    vaultId: string,
+    opts?: {
+      readonly file?: string;
+      readonly status?: "open" | "resolved" | "pending_agent" | "all";
+      readonly pending?: boolean;
+    },
+  ): Promise<readonly ThreadSummaryDto[]> {
+    const params = new URLSearchParams();
+    if (opts?.file) {
+      params.set("file", opts.file);
+    }
+    if (opts?.status) {
+      params.set("status", opts.status);
+    }
+    if (opts?.pending !== undefined) {
+      params.set("pending", opts.pending ? "true" : "false");
+    }
+    const query = params.toString();
+    return this.requestJson<readonly ThreadSummaryDto[]>(
+      "GET",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads${query.length > 0 ? `?${query}` : ""}`,
+    );
+  }
+
+  async getThread(
+    vaultId: string,
+    threadId: string,
+    contextLines?: number,
+  ): Promise<ThreadSummaryDto> {
+    const query =
+      contextLines !== undefined
+        ? `?context_lines=${encodeURIComponent(String(contextLines))}`
+        : "";
+    return this.requestJson<ThreadSummaryDto>(
+      "GET",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}${query}`,
+    );
+  }
+
+  async getFileThreadsDocument(
+    vaultId: string,
+    relativePath: string,
+  ): Promise<FileThreadsDocumentDto> {
+    const encoded = relativePath.split("/").map(encodeURIComponent).join("/");
+    return this.requestJson<FileThreadsDocumentDto>(
+      "GET",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/files/${encoded}`,
+    );
+  }
+
+  async createThreadSummary(
+    vaultId: string,
+    payload: CreateThreadPayload,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads`,
+      payload,
+    );
+  }
+
+  async addComment(
+    vaultId: string,
+    threadId: string,
+    payload: AddCommentRequestDto,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/comments`,
+      payload,
+    );
+  }
+
+  async decideSuggestion(
+    vaultId: string,
+    threadId: string,
+    suggestionId: string,
+    payload: SuggestionDecisionRequestDto,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/suggestions/${encodeURIComponent(suggestionId)}/decision`,
+      payload,
+    );
+  }
+
+  async resolveThread(
+    vaultId: string,
+    threadId: string,
+    payload: ResolveThreadRequestDto,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/resolve`,
+      payload,
+    );
+  }
+
+  async reanchorThread(
+    vaultId: string,
+    threadId: string,
+    payload: ReanchorThreadRequestDto,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/reanchor`,
+      payload,
+    );
+  }
+
+  async reconcileBuffer(
+    vaultId: string,
+    payload: ReconcileBufferRequestDto,
+  ): Promise<FileThreadsDocumentDto> {
+    return this.requestJson<FileThreadsDocumentDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/anchors/reconcile`,
+      payload,
+    );
+  }
+
+  async renameVaultPath(
+    vaultId: string,
+    oldPath: string,
+    newPath: string,
+  ): Promise<OkStatusResponseDto> {
+    return this.requestJson<OkStatusResponseDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/files/rename`,
+      { old_path: oldPath, new_path: newPath },
+    );
+  }
+
+  async deleteThread(vaultId: string, threadId: string): Promise<OkStatusResponseDto> {
+    return this.requestJson<OkStatusResponseDto>(
+      "DELETE",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}`,
+    );
+  }
+
+  async setThreadUnread(
+    vaultId: string,
+    threadId: string,
+    unread: boolean,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/read`,
+      { unread },
+    );
+  }
+
+  async getSkillStatus(): Promise<SkillInstallStatusDto> {
+    return this.requestJson<SkillInstallStatusDto>("GET", "/v1/skills/status");
+  }
+
+  async installSkills(): Promise<SkillInstallStatusDto> {
+    return this.requestJson<SkillInstallStatusDto>("POST", "/v1/skills/install");
+  }
+
+  async removeSkills(): Promise<SkillInstallStatusDto> {
+    return this.requestJson<SkillInstallStatusDto>("DELETE", "/v1/skills");
+  }
+
   async createBatch(
     vaultId: string,
     threadIds: readonly string[],
     targetPtySessionId?: string,
+    autoSubmit = true,
   ): Promise<ReviewBatchManifestDto> {
     return this.requestJson<ReviewBatchManifestDto>(
       "POST",
@@ -138,7 +350,48 @@ export class ParleyDaemonClient {
       {
         thread_ids: threadIds,
         target_pty_session_id: targetPtySessionId ?? null,
-        auto_submit: true,
+        auto_submit: autoSubmit,
+      },
+    );
+  }
+
+  async listPtySessions(vaultId?: string): Promise<readonly PtySessionInfoDto[]> {
+    const query =
+      vaultId && vaultId.trim().length > 0
+        ? `?vault_id=${encodeURIComponent(vaultId)}`
+        : "";
+    return this.requestJson<readonly PtySessionInfoDto[]>("GET", `/v1/pty/sessions${query}`);
+  }
+
+  async createPtySession(request: CreatePtySessionRequestDto): Promise<PtySessionInfoDto> {
+    return this.requestJson<PtySessionInfoDto>("POST", "/v1/pty/sessions", {
+      vault_id: request.vault_id,
+      working_directory: request.working_directory ?? null,
+      command: request.command ?? null,
+      label: request.label ?? null,
+      columns: request.columns ?? 80,
+      rows: request.rows ?? 24,
+    });
+  }
+
+  async terminatePtySession(sessionId: string): Promise<OkStatusResponseDto> {
+    return this.requestJson<OkStatusResponseDto>(
+      "DELETE",
+      `/v1/pty/sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+
+  async injectPtyPrompt(
+    sessionId: string,
+    promptText: string,
+    autoSubmit = false,
+  ): Promise<OkStatusResponseDto> {
+    return this.requestJson<OkStatusResponseDto>(
+      "POST",
+      `/v1/pty/sessions/${encodeURIComponent(sessionId)}/inject`,
+      {
+        prompt_text: promptText,
+        auto_submit: autoSubmit,
       },
     );
   }
@@ -153,17 +406,18 @@ export class ParleyDaemonClient {
       serializedBody = JSON.stringify(body);
     }
 
-    const resp = await fetch(`${this.baseUrl}${route}`, {
+    const resp = await requestUrl({
+      url: `${this.baseUrl}${route}`,
       method,
       headers,
       body: serializedBody,
+      throw: false,
     });
 
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Parley daemon ${method} ${route} failed (${resp.status}): ${errText}`);
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`Parley daemon ${method} ${route} failed (${resp.status}): ${resp.text}`);
     }
 
-    return (await resp.json()) as T;
+    return resp.json as T;
   }
 }

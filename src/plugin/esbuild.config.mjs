@@ -5,7 +5,10 @@ import process from "node:process";
 const prod = process.argv[2] === "production";
 
 const context = await esbuild.context({
-  entryPoints: ["src/main.tsx"],
+  entryPoints: {
+    main: "src/main.tsx",
+    styles: "src/styles.css",
+  },
   bundle: true,
   external: [
     "obsidian",
@@ -29,7 +32,7 @@ const context = await esbuild.context({
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,
-  outfile: "main.js",
+  outdir: ".",
   minify: prod,
 });
 

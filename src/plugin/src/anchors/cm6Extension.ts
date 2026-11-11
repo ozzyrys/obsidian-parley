@@ -1,0 +1,328 @@
+import {
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Range,
+} from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
+import { editorInfoField } from "obsidian";
+import type { CommentThread, MarkdownTextAnchor } from "../protocol";
+
+export interface ParleyCm6Callbacks {
+  onSelectThread(threadId: string): void;
+  onAcceptSuggestion(filePath: string, thread: CommentThread): void;
+  onRejectSuggestion(filePath: string, thread: CommentThread): void;
+  onBufferChanged(filePath: string, docText: string): void;
+  /** Obsidian core fields are absent in bare test editors; optional by design. */
+  onEditorAttached?(filePath: string | null, cm6View: EditorView): void;
+  onEditorDetached?(filePath: string | null, cm6View: EditorView): void;
+}
+
+export interface ParleyEditorThreadsPayload {
+  readonly filePath: string;
+  readonly threads: readonly CommentThread[];
+  readonly selectedThreadId: string | null;
+}
+
+/** Pushes the thread set for one editor (replaces all previous mappings). */
+export const setParleyEditorThreads = StateEffect.define<ParleyEditorThreadsPayload>();
+
+interface MappedThreadSpan {
+  readonly thread: CommentThread;
+  readonly from: number;
+  readonly to: number;
+}
+
+export interface ParleyFieldData {
+  readonly filePath: string | null;
+  readonly selectedThreadId: string | null;
+  readonly items: readonly MappedThreadSpan[];
+  readonly deco: DecorationSet;
+}
+
+const BUFFER_CHANGE_DEBOUNCE_MS = 400;
+
+function isMarkdownTextAnchor(anchor: CommentThread["anchor"]): anchor is MarkdownTextAnchor {
+  return anchor.kind === "markdown_text";
+}
+
+class InlineSuggestionWidget extends WidgetType {
+  constructor(
+    private readonly thread: CommentThread,
+    private readonly filePath: string,
+    private readonly callbacks: ParleyCm6Callbacks,
+  ) {
+    super();
+  }
+
+  eq(other: InlineSuggestionWidget): boolean {
+    return (
+      other.thread.id === this.thread.id &&
+      other.thread.updated_at === this.thread.updated_at
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const root = document.createElement("div");
+    root.className = "parley-inline-suggestion-widget";
+    root.setAttribute("data-parley-thread-id", this.thread.id);
+
+    const suggestion = this.thread.suggestion;
+    if (suggestion) {
+      const diff = document.createElement("span");
+      diff.className = "parley-cm-suggest-diff";
+
+      if (suggestion.diff_spans && suggestion.diff_spans.length > 0) {
+        for (const span of suggestion.diff_spans) {
+          const part = document.createElement("span");
+          part.className = `parley-cm-suggest-${span.kind}`;
+          part.textContent = span.text;
+          diff.appendChild(part);
+        }
+      } else {
+        const insert = document.createElement("span");
+        insert.className = "parley-cm-suggest-insert";
+        insert.textContent = suggestion.replacement_text;
+        diff.appendChild(insert);
+      }
+
+      root.appendChild(diff);
+
+      const actions = document.createElement("span");
+      actions.className = "parley-inline-suggestion-actions";
+      const buttonDefs: ReadonlyArray<readonly [string, string, () => void]> = [
+        ["Accept", "parley-btn-accept", () => this.callbacks.onAcceptSuggestion(this.filePath, this.thread)],
+        ["Reject", "parley-btn-reject", () => this.callbacks.onRejectSuggestion(this.filePath, this.thread)],
+        ["Thread", "parley-btn-thread", () => this.callbacks.onSelectThread(this.thread.id)],
+      ];
+
+      for (const [label, className, onClick] of buttonDefs) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = className;
+        button.textContent = label;
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          onClick();
+        });
+        actions.appendChild(button);
+      }
+
+      root.appendChild(actions);
+    }
+
+    return root;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+function buildItems(payload: ParleyEditorThreadsPayload, state: EditorState): readonly MappedThreadSpan[] {
+  const docLength = state.doc.length;
+  const items: MappedThreadSpan[] = [];
+
+  for (const thread of payload.threads) {
+    if (
+      !isMarkdownTextAnchor(thread.anchor) ||
+      thread.anchor.status === "orphaned" ||
+      thread.status !== "open"
+    ) {
+      continue;
+    }
+
+    const from = Math.min(Math.max(0, thread.anchor.start_offset), docLength);
+    const to = Math.min(Math.max(from, thread.anchor.end_offset), docLength);
+
+    if (from < to) {
+      items.push({ thread, from, to });
+    }
+  }
+
+  return items;
+}
+
+function buildDecorationSet(
+  state: EditorState,
+  data: ParleyFieldData,
+  callbacks: ParleyCm6Callbacks,
+): DecorationSet {
+  const decorations: Range<Decoration>[] = [];
+
+  for (const item of data.items) {
+    const drifted = item.thread.anchor.status === "drifted";
+    const classes = [drifted ? "parley-cm-anchor-drifted" : "parley-cm-anchor-attached"];
+
+    if (data.selectedThreadId !== null && item.thread.id === data.selectedThreadId) {
+      classes.push("parley-cm-anchor-selected");
+    }
+
+    decorations.push(Decoration.mark({ class: classes.join(" ") }).range(item.from, item.to));
+
+    if (item.thread.suggestion?.status === "pending") {
+      decorations.push(
+        Decoration.mark({ class: "parley-cm-suggest-del" }).range(item.from, item.to),
+      );
+      decorations.push(
+        Decoration.widget({
+          widget: new InlineSuggestionWidget(item.thread, data.filePath ?? "", callbacks),
+          side: 1,
+        }).range(item.to),
+      );
+    }
+  }
+
+  // sort = true: CM6 requires a sorted set and throws on overlapping ranges otherwise.
+  return Decoration.set(decorations, true);
+}
+
+export interface ParleyCm6Extension {
+  readonly extension: Extension;
+  readonly anchorField: StateField<ParleyFieldData>;
+}
+
+export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyCm6Extension {
+  const anchorField = StateField.define<ParleyFieldData>({
+    create(state) {
+      const data: ParleyFieldData = {
+        filePath: null,
+        selectedThreadId: null,
+        items: [],
+        deco: Decoration.none,
+      };
+      return data;
+    },
+    update(data, tr) {
+      let next = data;
+      let gotNewThreads = false;
+
+      for (const effect of tr.effects) {
+        if (effect.is(setParleyEditorThreads)) {
+          const payload = effect.value;
+          const items = buildItems(payload, tr.state);
+          next = {
+            filePath: payload.filePath,
+            selectedThreadId: payload.selectedThreadId,
+            items,
+            deco: Decoration.none,
+          };
+          gotNewThreads = true;
+        }
+      }
+
+      if (!gotNewThreads && !tr.docChanged) {
+        return data;
+      }
+
+      if (!gotNewThreads && tr.docChanged) {
+        const mapped: MappedThreadSpan[] = [];
+        for (const item of next.items) {
+          const from = tr.changes.mapPos(item.from, 1);
+          const to = tr.changes.mapPos(item.to, -1);
+          if (from < to) {
+            mapped.push({ ...item, from, to });
+          }
+        }
+        next = { ...next, items: mapped };
+      }
+
+      next = { ...next, deco: buildDecorationSet(tr.state, next, callbacks) };
+      return next;
+    },
+  });
+
+  function readEditorFilePath(state: EditorState): string | null {
+    try {
+      return state.field(editorInfoField)?.file?.path ?? null;
+    } catch {
+      // Bare test editors without Obsidian's core fields.
+      return null;
+    }
+  }
+
+  class ParleyInteractionValue {
+    private debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    private alive = true;
+    private currentPath: string | null;
+
+    constructor(
+      private readonly parleyCallbacks: ParleyCm6Callbacks,
+      private readonly parleyAnchorField: StateField<ParleyFieldData>,
+      private readonly cm6View: EditorView,
+    ) {
+      this.currentPath = readEditorFilePath(cm6View.state);
+      parleyCallbacks.onEditorAttached?.(this.currentPath, cm6View);
+    }
+
+    update(update: ViewUpdate): void {
+      if (!this.alive) {
+        return;
+      }
+
+      const path = readEditorFilePath(update.state);
+      if (path !== this.currentPath) {
+        this.parleyCallbacks.onEditorDetached?.(this.currentPath, this.cm6View);
+        this.currentPath = path;
+        this.parleyCallbacks.onEditorAttached?.(path, this.cm6View);
+      }
+
+      if (!update.docChanged) {
+        return;
+      }
+
+      clearTimeout(this.debounceTimer);
+
+      const filePath = update.state.field(this.parleyAnchorField).filePath;
+      this.debounceTimer = setTimeout(() => {
+        this.debounceTimer = undefined;
+        if (this.alive && filePath !== null) {
+          this.parleyCallbacks.onBufferChanged(filePath, update.view.state.doc.toString());
+        }
+      }, BUFFER_CHANGE_DEBOUNCE_MS);
+    }
+
+    destroy(): void {
+      this.alive = false;
+      clearTimeout(this.debounceTimer);
+      this.parleyCallbacks.onEditorDetached?.(this.currentPath, this.cm6View);
+    }
+  }
+
+  const interaction = ViewPlugin.define(
+    (view) => new ParleyInteractionValue(callbacks, anchorField, view),
+    {
+      eventHandlers: {
+        click(event) {
+          const target = event.target as HTMLElement | null;
+          const anchored = target?.closest?.("[data-parley-thread-id]");
+          if (!anchored) {
+            return false;
+          }
+          const threadId = anchored.getAttribute("data-parley-thread-id");
+          if (threadId) {
+            callbacks.onSelectThread(threadId);
+          }
+          return false;
+        },
+      },
+    },
+  );
+
+  // The view only renders range decorations published on this facet;
+  // the field alone is invisible to the render loop.
+  const decorations = EditorView.decorations.from(anchorField, (data) => data.deco);
+
+  return {
+    extension: [anchorField, decorations, interaction],
+    anchorField,
+  };
+}
