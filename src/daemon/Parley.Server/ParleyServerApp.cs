@@ -60,30 +60,30 @@ public sealed class ParleyServerApp(
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        string resolvedAppData = ParleyPaths.ResolveAppDataRoot(options.AppDataRoot);
-        ParleyServerOptions normalizedOptions = options with { AppDataRoot = resolvedAppData };
+        var resolvedAppData = ParleyPaths.ResolveAppDataRoot(options.AppDataRoot);
+        var normalizedOptions = options with { AppDataRoot = resolvedAppData };
 
         RuntimeLockManager lockManager = new(resolvedAppData);
         lockManager.AcquireLock();
 
         try
         {
-            DomainEventHub hub = eventHub ?? new DomainEventHub();
-            bool ownsWorkspace = workspaceService is null;
-            IParleyWorkspaceService workspace = workspaceService ?? new ParleyWorkspaceService(resolvedAppData, hub);
+            var hub = eventHub ?? new DomainEventHub();
+            var ownsWorkspace = workspaceService is null;
+            var workspace = workspaceService ?? new ParleyWorkspaceService(resolvedAppData, hub);
 
-            string token = string.IsNullOrWhiteSpace(normalizedOptions.FixedToken) ? RuntimeLockManager.GenerateBearerToken() : normalizedOptions.FixedToken;
+            var token = string.IsNullOrWhiteSpace(normalizedOptions.FixedToken) ? RuntimeLockManager.GenerateBearerToken() : normalizedOptions.FixedToken;
 
             ParleyServerApp? serverRef = null;
-            bool ownsPty = ptyManager is null;
-            IPtyManager pty = ptyManager ?? new PtyManager(() => serverRef?.BaseUri.ToString() ?? "http://127.0.0.1", token);
+            var ownsPty = ptyManager is null;
+            var pty = ptyManager ?? new PtyManager(() => serverRef?.BaseUri.ToString() ?? "http://127.0.0.1", token);
 
             pty.SessionStateChanged += session =>
             {
                 hub.Publish(session.VaultId, "pty.session_changed", payload: BuildPtySessionChangedPayload(session));
             };
 
-            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
+            var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
 
             builder.WebHost.ConfigureKestrel(kestrel =>
@@ -106,9 +106,9 @@ public sealed class ParleyServerApp(
             builder.Services.AddSingleton<IdleMonitorService>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<IdleMonitorService>());
 
-            WebApplication app = builder.Build();
+            var app = builder.Build();
 
-            app.UseWebSockets(new WebSocketOptions
+            app.UseWebSockets(new()
             {
                 KeepAliveInterval = TimeSpan.FromSeconds(25)
             });
@@ -127,7 +127,7 @@ public sealed class ParleyServerApp(
                 {
                     if (!context.Response.HasStarted)
                     {
-                        (int statusCode, ErrorResponse error) = MapException(ex);
+                        var (statusCode, error) = MapException(ex);
                         context.Response.StatusCode = statusCode;
                         context.Response.ContentType = "application/json; charset=utf-8";
                         await JsonSerializer.SerializeAsync(
@@ -141,7 +141,7 @@ public sealed class ParleyServerApp(
 
             app.UseMiddleware<LoopbackAuthMiddleware>(token);
 
-            IdleMonitorService idleMonitor = app.Services.GetRequiredService<IdleMonitorService>();
+            var idleMonitor = app.Services.GetRequiredService<IdleMonitorService>();
             app.Use(async (context, next) =>
             {
                 idleMonitor.BeginRequest();
@@ -235,9 +235,9 @@ public sealed class ParleyServerApp(
         await StartAsync(cancellationToken).ConfigureAwait(false);
 
         TaskCompletionSource stoppedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        using CancellationTokenRegistration appStopReg =
+        using var appStopReg =
             app.Lifetime.ApplicationStopping.Register(() => stoppedTcs.TrySetResult());
-        using CancellationTokenRegistration callerReg =
+        using var callerReg =
             cancellationToken.Register(() => app.Lifetime.StopApplication());
 
         await stoppedTcs.Task.ConfigureAwait(false);
@@ -296,14 +296,14 @@ public sealed class ParleyServerApp(
 
     private void MapRoutes(WebApplication app)
     {
-        RouteGroupBuilder v1 = app.MapGroup("/v1");
+        var v1 = app.MapGroup("/v1");
 
         v1.MapGet("/health", () =>
         {
-            int runningPtys = 0;
-            IReadOnlyList<IPtySession> sessions = ptyManager.ListSessions();
+            var runningPtys = 0;
+            var sessions = ptyManager.ListSessions();
 
-            for (int i = 0; i < sessions.Count; i++)
+            for (var i = 0; i < sessions.Count; i++)
             {
                 if (sessions[i].IsRunning)
                 {
@@ -336,11 +336,11 @@ public sealed class ParleyServerApp(
 
         v1.MapPost("/vaults/register", async Task<IResult> (HttpContext ctx) =>
         {
-            RegisterVaultRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.RegisterVaultRequest).ConfigureAwait(false);
 
-            VaultRegistrationEntry entry = await workspaceService.RegisterVaultAsync(request, ctx.RequestAborted).ConfigureAwait(false);
+            var entry = await workspaceService.RegisterVaultAsync(request, ctx.RequestAborted).ConfigureAwait(false);
             watcherManager.EnsureWatching(entry.VaultId, entry.CanonicalPath);
 
             return Results.Json(entry, ParleyJsonContext.Default.VaultRegistrationEntry);
@@ -350,11 +350,11 @@ public sealed class ParleyServerApp(
             string vaultId,
             HttpContext ctx) =>
         {
-            string? file = ctx.Request.Query["file"].FirstOrDefault();
-            string? statusRaw = ctx.Request.Query["status"].FirstOrDefault();
-            string? pendingRaw = ctx.Request.Query["pending"].FirstOrDefault();
+            var file = ctx.Request.Query["file"].FirstOrDefault();
+            var statusRaw = ctx.Request.Query["status"].FirstOrDefault();
+            var pendingRaw = ctx.Request.Query["pending"].FirstOrDefault();
 
-            bool pendingOnly = ParseBoolQuery(pendingRaw);
+            var pendingOnly = ParseBoolQuery(pendingRaw);
             ThreadStatus? statusFilter = null;
 
             if (!string.IsNullOrWhiteSpace(statusRaw))
@@ -381,7 +381,7 @@ public sealed class ParleyServerApp(
                 }
             }
 
-            IReadOnlyList<ThreadSummaryDto> threads = await workspaceService.ListThreadsAsync(vaultId, file, statusFilter, pendingOnly, ctx.RequestAborted).ConfigureAwait(false);
+            var threads = await workspaceService.ListThreadsAsync(vaultId, file, statusFilter, pendingOnly, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(threads, ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto);
         });
@@ -392,11 +392,11 @@ public sealed class ParleyServerApp(
             HttpContext ctx) =>
         {
             int? contextLines = null;
-            string? contextRaw = ctx.Request.Query["context_lines"].FirstOrDefault();
+            var contextRaw = ctx.Request.Query["context_lines"].FirstOrDefault();
 
             if (!string.IsNullOrWhiteSpace(contextRaw))
             {
-                if (!int.TryParse(contextRaw, out int parsedLines) || parsedLines < 0 || parsedLines > 200)
+                if (!int.TryParse(contextRaw, out var parsedLines) || parsedLines < 0 || parsedLines > 200)
                 {
                     throw new ParleyValidationException("Query parameter 'context_lines' must be an integer between 0 and 200.");
                 }
@@ -404,7 +404,7 @@ public sealed class ParleyServerApp(
                 contextLines = parsedLines;
             }
 
-            ThreadSummaryDto? summary = await workspaceService.GetThreadByIdAsync(vaultId, threadId, contextLines, ctx.RequestAborted).ConfigureAwait(false);
+            var summary = await workspaceService.GetThreadByIdAsync(vaultId, threadId, contextLines, ctx.RequestAborted).ConfigureAwait(false);
 
             if (summary is null)
             {
@@ -419,7 +419,7 @@ public sealed class ParleyServerApp(
             string relpath,
             HttpContext ctx) =>
         {
-            FileThreadsDocument doc = await workspaceService.GetFileThreadsAsync(vaultId, relpath, ctx.RequestAborted).ConfigureAwait(false);
+            var doc = await workspaceService.GetFileThreadsAsync(vaultId, relpath, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(doc, ParleyJsonContext.Default.FileThreadsDocument);
         });
@@ -428,11 +428,11 @@ public sealed class ParleyServerApp(
             string vaultId,
             HttpContext ctx) =>
         {
-            CreateThreadRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.CreateThreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto created = await workspaceService.CreateThreadAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var created = await workspaceService.CreateThreadAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(created, ParleyJsonContext.Default.ThreadSummaryDto, statusCode: StatusCodes.Status201Created);
         });
@@ -442,11 +442,11 @@ public sealed class ParleyServerApp(
             string threadId,
             HttpContext ctx) =>
         {
-            AddCommentRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.AddCommentRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await workspaceService.AddCommentAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var updated = await workspaceService.AddCommentAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -456,11 +456,11 @@ public sealed class ParleyServerApp(
             string threadId,
             HttpContext ctx) =>
         {
-            AddSuggestionRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.AddSuggestionRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await workspaceService.AddSuggestionAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var updated = await workspaceService.AddSuggestionAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -471,11 +471,11 @@ public sealed class ParleyServerApp(
             string suggestionId,
             HttpContext ctx) =>
         {
-            SuggestionDecisionRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.SuggestionDecisionRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await workspaceService.DecideSuggestionAsync(vaultId, threadId, suggestionId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var updated = await workspaceService.DecideSuggestionAsync(vaultId, threadId, suggestionId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -485,11 +485,11 @@ public sealed class ParleyServerApp(
             string threadId,
             HttpContext ctx) =>
         {
-            ResolveThreadRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.ResolveThreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await workspaceService.ResolveThreadAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var updated = await workspaceService.ResolveThreadAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -499,32 +499,32 @@ public sealed class ParleyServerApp(
             string threadId,
             HttpContext ctx) =>
         {
-            ReanchorThreadRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.ReanchorThreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await workspaceService.ReanchorThreadAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var updated = await workspaceService.ReanchorThreadAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
 
         v1.MapDelete("/vaults/{vaultId}/threads/{threadId}", async (string vaultId, string threadId, HttpContext ctx) =>
         {
-            bool deleted = await workspaceService.DeleteThreadAsync(vaultId, threadId, ctx.RequestAborted).ConfigureAwait(false);
+            var deleted = await workspaceService.DeleteThreadAsync(vaultId, threadId, ctx.RequestAborted).ConfigureAwait(false);
 
             if (!deleted)
             {
                 throw new ParleyNotFoundException($"Thread '{threadId}' not found.", "thread_not_found");
             }
 
-            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+            return Results.Json(new() { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
         });
 
         v1.MapPost("/vaults/{vaultId}/threads/{threadId}/read", async (string vaultId, string threadId, HttpContext ctx) =>
         {
-            SetThreadUnreadRequest request = await ReadJsonBodyAsync(ctx, ParleyJsonContext.Default.SetThreadUnreadRequest).ConfigureAwait(false);
+            var request = await ReadJsonBodyAsync(ctx, ParleyJsonContext.Default.SetThreadUnreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await workspaceService.SetThreadUnreadAsync(vaultId, threadId, request.Unread, ctx.RequestAborted).ConfigureAwait(false);
+            var updated = await workspaceService.SetThreadUnreadAsync(vaultId, threadId, request.Unread, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -533,11 +533,11 @@ public sealed class ParleyServerApp(
             string vaultId,
             HttpContext ctx) =>
         {
-            ReconcileBufferRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.ReconcileBufferRequest).ConfigureAwait(false);
 
-            FileThreadsDocument doc = await workspaceService.ReconcileBufferAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var doc = await workspaceService.ReconcileBufferAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(doc, ParleyJsonContext.Default.FileThreadsDocument);
         });
@@ -546,20 +546,20 @@ public sealed class ParleyServerApp(
             string vaultId,
             HttpContext ctx) =>
         {
-            RenameFileRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.RenameFileRequest).ConfigureAwait(false);
 
             await workspaceService.RenamePathAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
-            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+            return Results.Json(new() { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
         });
 
         v1.MapPost("/vaults/{vaultId}/batches", async (
             string vaultId,
             HttpContext ctx) =>
         {
-            CreateBatchRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.CreateBatchRequest).ConfigureAwait(false);
 
@@ -576,7 +576,7 @@ public sealed class ParleyServerApp(
                 }
             }
 
-            ReviewBatchManifest manifest = await workspaceService.CreateBatchAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
+            var manifest = await workspaceService.CreateBatchAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             if (targetSession is not null)
             {
@@ -591,8 +591,8 @@ public sealed class ParleyServerApp(
             string batchId,
             HttpContext ctx) =>
         {
-            int contextLines = 8;
-            string? contextRaw = ctx.Request.Query["context_lines"].FirstOrDefault();
+            var contextLines = 8;
+            var contextRaw = ctx.Request.Query["context_lines"].FirstOrDefault();
 
             if (!string.IsNullOrWhiteSpace(contextRaw))
             {
@@ -602,7 +602,7 @@ public sealed class ParleyServerApp(
                 }
             }
 
-            ReviewBatchManifest? manifest = await workspaceService.GetBatchAsync(vaultId, batchId, contextLines, ctx.RequestAborted).ConfigureAwait(false);
+            var manifest = await workspaceService.GetBatchAsync(vaultId, batchId, contextLines, ctx.RequestAborted).ConfigureAwait(false);
 
             if (manifest is null)
             {
@@ -614,16 +614,16 @@ public sealed class ParleyServerApp(
 
         v1.MapGet("/pty/sessions", IResult (HttpContext ctx) =>
         {
-            string? vaultId = ctx.Request.Query["vault_id"].FirstOrDefault();
-            IReadOnlyList<IPtySession> sessions = ptyManager.ListSessions(
+            var vaultId = ctx.Request.Query["vault_id"].FirstOrDefault();
+            var sessions = ptyManager.ListSessions(
                 string.IsNullOrWhiteSpace(vaultId) ? null : vaultId);
 
-            PtySessionInfoDto[] dtos = new PtySessionInfoDto[sessions.Count];
+            var dtos = new PtySessionInfoDto[sessions.Count];
 
-            for (int i = 0; i < sessions.Count; i++)
+            for (var i = 0; i < sessions.Count; i++)
             {
-                IPtySession s = sessions[i];
-                dtos[i] = new PtySessionInfoDto
+                var s = sessions[i];
+                dtos[i] = new()
                 {
                     SessionId = s.SessionId,
                     VaultId = s.VaultId,
@@ -644,7 +644,7 @@ public sealed class ParleyServerApp(
 
         v1.MapPost("/pty/sessions", async Task<IResult> (HttpContext ctx) =>
         {
-            CreatePtySessionRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyServerJsonContext.Default.CreatePtySessionRequest).ConfigureAwait(false);
 
@@ -655,24 +655,24 @@ public sealed class ParleyServerApp(
 
             ParleyPaths.ValidateIdentifier(request.VaultId, "vault_id");
 
-            VaultRegistrationEntry? vault = await workspaceService.GetVaultAsync(request.VaultId, ctx.RequestAborted).ConfigureAwait(false);
+            var vault = await workspaceService.GetVaultAsync(request.VaultId, ctx.RequestAborted).ConfigureAwait(false);
 
             if (vault is null)
             {
                 throw new ParleyNotFoundException($"Vault '{request.VaultId}' is not registered.", "vault_not_found");
             }
 
-            string vaultRoot = Path.GetFullPath(vault.CanonicalPath);
-            string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
+            var vaultRoot = Path.GetFullPath(vault.CanonicalPath);
+            var workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
                 ? vaultRoot
                 : Path.GetFullPath(Path.Combine(vaultRoot, request.WorkingDirectory));
-            StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!string.Equals(Path.TrimEndingDirectorySeparator(workingDirectory), Path.TrimEndingDirectorySeparator(vaultRoot), pathComparison))
             {
                 workingDirectory = ParleyPaths.EnsureInsideRoot(vaultRoot, workingDirectory);
             }
 
-            IPtySession session = await ptyManager.CreateSessionAsync(
+            var session = await ptyManager.CreateSessionAsync(
                 request.VaultId,
                 vault.CanonicalPath,
                 workingDirectory,
@@ -701,23 +701,23 @@ public sealed class ParleyServerApp(
 
         v1.MapDelete("/pty/sessions/{sessionId}", async Task<IResult> (string sessionId, HttpContext ctx) =>
         {
-            bool terminated = await ptyManager.TerminateSessionAsync(sessionId, ctx.RequestAborted).ConfigureAwait(false);
+            var terminated = await ptyManager.TerminateSessionAsync(sessionId, ctx.RequestAborted).ConfigureAwait(false);
 
             if (!terminated)
             {
                 throw new ParleyNotFoundException($"PTY session '{sessionId}' was not found.", "pty_session_not_found");
             }
 
-            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+            return Results.Json(new() { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
         });
 
         v1.MapPost("/pty/sessions/{sessionId}/inject", async Task<IResult> (string sessionId, HttpContext ctx) =>
         {
-            InjectPtyPromptRequest request = await ReadJsonBodyAsync(
+            var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyServerJsonContext.Default.InjectPtyPromptRequest).ConfigureAwait(false);
 
-            IPtySession? session = ptyManager.GetSession(sessionId);
+            var session = ptyManager.GetSession(sessionId);
 
             if (session is null)
             {
@@ -731,7 +731,7 @@ public sealed class ParleyServerApp(
 
             await session.InjectPromptAsync(request.PromptText, request.AutoSubmit, ctx.RequestAborted).ConfigureAwait(false);
 
-            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+            return Results.Json(new() { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
         });
 
         v1.Map("/pty/{sessionId}/stream", async (string sessionId, HttpContext ctx) =>
@@ -741,20 +741,20 @@ public sealed class ParleyServerApp(
                 throw new ParleyValidationException("Endpoint '/v1/pty/{sessionId}/stream' requires a WebSocket upgrade request.");
             }
 
-            IPtySession? session = ptyManager.GetSession(sessionId);
+            var session = ptyManager.GetSession(sessionId);
 
             if (session is null)
             {
                 throw new ParleyNotFoundException($"PTY session '{sessionId}' was not found.", "pty_session_not_found");
             }
 
-            bool replay = ParseBoolQuery(ctx.Request.Query["replay"].FirstOrDefault());
+            var replay = ParseBoolQuery(ctx.Request.Query["replay"].FirstOrDefault());
 
-            string? subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out object? selectedObj) ? selectedObj as string : null;
+            var subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out var selectedObj) ? selectedObj as string : null;
 
-            using WebSocket ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+            using var ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
 
-            using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 ctx.RequestAborted,
                 app.Lifetime.ApplicationStopping);
 
@@ -768,7 +768,7 @@ public sealed class ParleyServerApp(
                 throw new ParleyValidationException("Endpoint '/v1/events' requires a WebSocket upgrade request.");
             }
 
-            string? vaultId = ctx.Request.Query["vault_id"].FirstOrDefault();
+            var vaultId = ctx.Request.Query["vault_id"].FirstOrDefault();
 
             if (string.IsNullOrWhiteSpace(vaultId))
             {
@@ -776,7 +776,7 @@ public sealed class ParleyServerApp(
             }
 
             ParleyPaths.ValidateIdentifier(vaultId, "vault_id");
-            VaultRegistrationEntry? registeredVault = await workspaceService.GetVaultAsync(vaultId, ctx.RequestAborted).ConfigureAwait(false);
+            var registeredVault = await workspaceService.GetVaultAsync(vaultId, ctx.RequestAborted).ConfigureAwait(false);
 
             if (registeredVault is null)
             {
@@ -784,11 +784,11 @@ public sealed class ParleyServerApp(
             }
 
             long? sinceSeq = null;
-            string? sinceRaw = ctx.Request.Query["since_seq"].FirstOrDefault();
+            var sinceRaw = ctx.Request.Query["since_seq"].FirstOrDefault();
 
             if (!string.IsNullOrWhiteSpace(sinceRaw))
             {
-                if (!long.TryParse(sinceRaw, out long parsedSeq) || parsedSeq < 0)
+                if (!long.TryParse(sinceRaw, out var parsedSeq) || parsedSeq < 0)
                 {
                     throw new ParleyValidationException("Query parameter 'since_seq' must be a non-negative integer.");
                 }
@@ -796,11 +796,11 @@ public sealed class ParleyServerApp(
                 sinceSeq = parsedSeq;
             }
 
-            string? subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out object? selectedObj) ? selectedObj as string : null;
+            var subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out var selectedObj) ? selectedObj as string : null;
 
-            using WebSocket ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+            using var ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
 
-            using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 ctx.RequestAborted,
                 app.Lifetime.ApplicationStopping);
 
@@ -814,7 +814,7 @@ public sealed class ParleyServerApp(
     {
         try
         {
-            T? payload = await JsonSerializer.DeserializeAsync(context.Request.Body, typeInfo, context.RequestAborted).ConfigureAwait(false);
+            var payload = await JsonSerializer.DeserializeAsync(context.Request.Body, typeInfo, context.RequestAborted).ConfigureAwait(false);
 
             if (payload is null)
             {
@@ -875,15 +875,15 @@ public sealed class ParleyServerApp(
     {
         return ex switch
         {
-            ParleyValidationException pve => (StatusCodes.Status400BadRequest, new ErrorResponse { Error = pve.Message, Code = pve.Code }),
-            ParleyNotFoundException pnfe => (StatusCodes.Status404NotFound, new ErrorResponse { Error = pnfe.Message, Code = pnfe.Code }),
-            ParleyConflictException pce => (StatusCodes.Status409Conflict, new ErrorResponse { Error = pce.Message, Code = pce.Code }),
-            ParleyException pe => (StatusCodes.Status400BadRequest, new ErrorResponse { Error = pe.Message, Code = pe.Code }),
-            ArgumentException ae => (StatusCodes.Status400BadRequest, new ErrorResponse { Error = ae.Message, Code = "validation_error" }),
-            FormatException fe => (StatusCodes.Status400BadRequest, new ErrorResponse { Error = fe.Message, Code = "validation_error" }),
-            KeyNotFoundException knf => (StatusCodes.Status404NotFound, new ErrorResponse { Error = knf.Message, Code = "not_found" }),
-            FileNotFoundException fnf => (StatusCodes.Status404NotFound, new ErrorResponse { Error = fnf.Message, Code = "not_found" }),
-            DirectoryNotFoundException dnf => (StatusCodes.Status404NotFound, new ErrorResponse { Error = dnf.Message, Code = "not_found" }),
+            ParleyValidationException pve => (StatusCodes.Status400BadRequest, new() { Error = pve.Message, Code = pve.Code }),
+            ParleyNotFoundException pnfe => (StatusCodes.Status404NotFound, new() { Error = pnfe.Message, Code = pnfe.Code }),
+            ParleyConflictException pce => (StatusCodes.Status409Conflict, new() { Error = pce.Message, Code = pce.Code }),
+            ParleyException pe => (StatusCodes.Status400BadRequest, new() { Error = pe.Message, Code = pe.Code }),
+            ArgumentException ae => (StatusCodes.Status400BadRequest, new() { Error = ae.Message, Code = "validation_error" }),
+            FormatException fe => (StatusCodes.Status400BadRequest, new() { Error = fe.Message, Code = "validation_error" }),
+            KeyNotFoundException knf => (StatusCodes.Status404NotFound, new() { Error = knf.Message, Code = "not_found" }),
+            FileNotFoundException fnf => (StatusCodes.Status404NotFound, new() { Error = fnf.Message, Code = "not_found" }),
+            DirectoryNotFoundException dnf => (StatusCodes.Status404NotFound, new() { Error = dnf.Message, Code = "not_found" }),
             InvalidOperationException ioe => (StatusCodes.Status409Conflict, new ErrorResponse { Error = ioe.Message, Code = "conflict" }),
             _ => (StatusCodes.Status500InternalServerError, new ErrorResponse { Error = ex.Message, Code = "internal_error" })
         };
@@ -891,14 +891,14 @@ public sealed class ParleyServerApp(
 
     private static int ResolveBoundPort(WebApplication app)
     {
-        IServer server = app.Services.GetRequiredService<IServer>();
-        IServerAddressesFeature? addresses = server.Features.Get<IServerAddressesFeature>();
+        var server = app.Services.GetRequiredService<IServer>();
+        var addresses = server.Features.Get<IServerAddressesFeature>();
 
         if (addresses is not null)
         {
-            foreach (string address in addresses.Addresses)
+            foreach (var address in addresses.Addresses)
             {
-                if (Uri.TryCreate(address, UriKind.Absolute, out Uri? uri) && uri.Port > 0)
+                if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Port > 0)
                 {
                     return uri.Port;
                 }
@@ -910,12 +910,12 @@ public sealed class ParleyServerApp(
 
     public static string GetBinaryVersion()
     {
-        Assembly asm = typeof(ParleyServerApp).Assembly;
-        string? infoVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var asm = typeof(ParleyServerApp).Assembly;
+        var infoVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 
         if (!string.IsNullOrWhiteSpace(infoVersion))
         {
-            int plusIdx = infoVersion.IndexOf('+');
+            var plusIdx = infoVersion.IndexOf('+');
 
             return plusIdx > 0 ? infoVersion[..plusIdx] : infoVersion;
         }

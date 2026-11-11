@@ -18,7 +18,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
-        FileSystemWatcher? existing = watchersByVault.GetValueOrDefault(vaultId);
+        var existing = watchersByVault.GetValueOrDefault(vaultId);
         if (existing is not null)
         {
             if (string.Equals(existing.Path, canonicalVaultPath, PathComparison))
@@ -40,8 +40,6 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
         };
 
-        void HandleFileEvent(object sender, FileSystemEventArgs e) => ScheduleReconcileAsync(vaultId, canonicalVaultPath, e.FullPath);
-
         watcher.Changed += HandleFileEvent;
         watcher.Created += HandleFileEvent;
         watcher.EnableRaisingEvents = true;
@@ -52,6 +50,10 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
             watcher.EnableRaisingEvents = false;
             watcher.Dispose();
         }
+
+        return;
+
+        void HandleFileEvent(object sender, FileSystemEventArgs e) => ScheduleReconcileAsync(vaultId, canonicalVaultPath, e.FullPath);
     }
 
     public void Dispose()
@@ -63,7 +65,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
 
         disposed = true;
 
-        foreach (CancellationTokenSource cts in pendingDebounces.Values)
+        foreach (var cts in pendingDebounces.Values)
         {
             try
             {
@@ -77,7 +79,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
 
         pendingDebounces.Clear();
 
-        foreach (FileSystemWatcher watcher in watchersByVault.Values)
+        foreach (var watcher in watchersByVault.Values)
         {
             watcher.EnableRaisingEvents = false;
             watcher.Dispose();
@@ -93,19 +95,19 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
             return;
         }
 
-        string? relative = ToRelativePath(canonicalVaultPath, fullPath);
+        var relative = ToRelativePath(canonicalVaultPath, fullPath);
 
         if (relative is null || IsIgnored(relative))
         {
             return;
         }
 
-        string key = vaultId + "|" + relative;
+        var key = vaultId + "|" + relative;
         CancellationTokenSource cts;
 
         lock (pendingDebounces)
         {
-            if (pendingDebounces.TryGetValue(key, out CancellationTokenSource? existing))
+            if (pendingDebounces.TryGetValue(key, out var existing))
             {
                 try
                 {
@@ -117,7 +119,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
                 }
             }
 
-            cts = new CancellationTokenSource();
+            cts = new();
             pendingDebounces[key] = cts;
         }
 
@@ -142,7 +144,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
             }
             finally
             {
-                pendingDebounces.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
+                pendingDebounces.TryRemove(new(key, cts));
                 cts.Dispose();
             }
         });
@@ -150,8 +152,8 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
 
     private static string? ToRelativePath(string canonicalVaultPath, string fullPath)
     {
-        string normalizedFull = fullPath.Replace('\\', '/');
-        string prefix = canonicalVaultPath.TrimEnd('/') + "/";
+        var normalizedFull = fullPath.Replace('\\', '/');
+        var prefix = canonicalVaultPath.TrimEnd('/') + "/";
 
         if (!normalizedFull.StartsWith(prefix, PathComparison))
         {
@@ -176,9 +178,9 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
             return true;
         }
 
-        foreach (string segment in normalizedRelativePath.Split('/'))
+        foreach (var segment in normalizedRelativePath.Split('/'))
         {
-            foreach (string ignored in IgnoredSegments)
+            foreach (var ignored in IgnoredSegments)
             {
                 if (string.Equals(segment, ignored, PathComparison))
                 {

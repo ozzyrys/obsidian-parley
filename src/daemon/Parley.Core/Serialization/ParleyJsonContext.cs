@@ -36,7 +36,7 @@ namespace Parley.Core.Serialization;
 [JsonSerializable(typeof(ErrorResponse))]
 public partial class ParleyJsonContext : JsonSerializerContext
 {
-    public static ParleyJsonContext Compact { get; } = new(new JsonSerializerOptions
+    public static ParleyJsonContext Compact { get; } = new(new()
     {
         WriteIndented = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never

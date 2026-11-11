@@ -47,7 +47,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         server = ParleyServerApp.Create(options);
         await server.StartAsync();
 
-        httpClient = new HttpClient
+        httpClient = new()
         {
             BaseAddress = server.BaseUri,
             Timeout = TimeSpan.FromSeconds(20)
@@ -75,16 +75,16 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtySession_SpawnsRealShell_InjectsEnvStreamsAndTerminates()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string sessionId = await CreatePtySessionAsync(vault.VaultId);
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
 
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: false);
+        using var ws = ConnectPtyStream(sessionId, replay: false);
         using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
-        CancellationToken ct = cts.Token;
+        var ct = cts.Token;
 
         // The shell echoes the resolved PARLEY_VAULT_ID back once we query it.
         await SendPtyInputAsync(ws, "$env:PARLEY_VAULT_ID\r", ct);
-        string output = await ReadUntilContainsAsync(ws, vault.VaultId, 4000, ct);
+        var output = await ReadUntilContainsAsync(ws, vault.VaultId, 4000, ct);
         Assert.Contains(vault.VaultId, output);
 
         // Verify the actual terminal dimensions, not merely acceptance of the control JSON.
@@ -95,14 +95,14 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         // DELETE terminates the session; the stream then emits an exited control frame.
         using (HttpRequestMessage del = new(HttpMethod.Delete, $"/v1/pty/sessions/{sessionId}"))
         {
-            del.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+            del.Headers.Authorization = new("Bearer", server.BearerToken);
             del.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
-            using HttpResponseMessage resp = await httpClient.SendAsync(del, ct);
+            using var resp = await httpClient.SendAsync(del, ct);
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
         }
 
-        string control = await ReadUntilControlAsync(ws, "exited", 4000, ct);
-        using JsonDocument exited = JsonDocument.Parse(control);
+        var control = await ReadUntilControlAsync(ws, "exited", 4000, ct);
+        using var exited = JsonDocument.Parse(control);
         Assert.Equal(JsonValueKind.Number, exited.RootElement.GetProperty("exit_code").ValueKind);
         await CompleteCloseHandshakeAsync(ws, ct);
     }
@@ -112,19 +112,19 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [InlineData(".bat")]
     public async Task PtySession_QuotedWindowsWrapper_PreservesArgumentsAndCanonicalVaultRoot(string extension)
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string toolsDirectory = Path.Combine(tempRoot, "wrapper tools");
-        string workingDirectory = Path.Combine(vaultRoot, "nested working directory");
+        var vault = await RegisterVaultAsync();
+        var toolsDirectory = Path.Combine(tempRoot, "wrapper tools");
+        var workingDirectory = Path.Combine(vaultRoot, "nested working directory");
         Directory.CreateDirectory(toolsDirectory);
         Directory.CreateDirectory(workingDirectory);
-        string wrapper = Path.Combine(toolsDirectory, "parley wrapper" + extension);
+        var wrapper = Path.Combine(toolsDirectory, "parley wrapper" + extension);
         await File.WriteAllTextAsync(wrapper,
             "@echo off\r\necho ARG1=[%~1]\r\necho ARG2=[%2]\r\necho ROOT=[%PARLEY_VAULT_ROOT%]\r\necho CWD=[%CD%]\r\necho VAULT=[%PARLEY_VAULT_ID%]\r\nexit /b 23\r\n");
 
-        string sessionId = await CreatePtySessionAsync(vault.VaultId, $"\"{wrapper}\" \"argument with spaces\" \"a&b\"", workingDirectory);
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: true);
+        var sessionId = await CreatePtySessionAsync(vault.VaultId, $"\"{wrapper}\" \"argument with spaces\" \"a&b\"", workingDirectory);
+        using var ws = ConnectPtyStream(sessionId, replay: true);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        string output = await ReadTranscriptUntilExitAsync(ws, 23, cts.Token);
+        var output = await ReadTranscriptUntilExitAsync(ws, 23, cts.Token);
         Assert.Contains("ARG1=[argument with spaces]", output);
         Assert.Contains("ARG2=[\"a&b\"]", output);
         Assert.Contains($"ROOT=[{vault.CanonicalPath}]", output);
@@ -138,18 +138,18 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [InlineData(".CMD;.BAT", "cmd")]
     public async Task PtySession_WindowsPathAndPathExt_ResolveWrapperWithoutChangingArguments(string pathExt, string expected)
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string toolsDirectory = Path.Combine(tempRoot, "path tools");
+        var vault = await RegisterVaultAsync();
+        var toolsDirectory = Path.Combine(tempRoot, "path tools");
         Directory.CreateDirectory(toolsDirectory);
         await File.WriteAllTextAsync(Path.Combine(toolsDirectory, "parley-wrapper.bat"), "@echo off\r\necho bat:[%~1]:[%2]\r\nexit /b 24\r\n");
         await File.WriteAllTextAsync(Path.Combine(toolsDirectory, "parley-wrapper.cmd"), "@echo off\r\necho cmd:[%~1]:[%2]\r\nexit /b 24\r\n");
-        IPtySession session = await server.PtyManager.CreateSessionAsync(
+        var session = await server.PtyManager.CreateSessionAsync(
             vault.VaultId, vault.CanonicalPath, vaultRoot,
             "parley-wrapper \"argument with spaces\" \"a&b\"", null, 120, 30,
             new Dictionary<string, string> { ["PATH"] = toolsDirectory, ["PATHEXT"] = pathExt });
-        using ClientWebSocket ws = ConnectPtyStream(session.SessionId, replay: true);
+        using var ws = ConnectPtyStream(session.SessionId, replay: true);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        string output = await ReadTranscriptUntilExitAsync(ws, 24, cts.Token);
+        var output = await ReadTranscriptUntilExitAsync(ws, 24, cts.Token);
         Assert.Contains($"{expected}:[argument with spaces]:[\"a&b\"]", output);
         await DeleteSessionAsync(session.SessionId);
     }
@@ -157,13 +157,13 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtySession_QuotedNativeExecutablePath_PreservesNativeCommandArguments()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string toolsDirectory = Path.Combine(tempRoot, "native tools");
+        var vault = await RegisterVaultAsync();
+        var toolsDirectory = Path.Combine(tempRoot, "native tools");
         Directory.CreateDirectory(toolsDirectory);
-        string executable = Path.Combine(toolsDirectory, "shell copy.exe");
+        var executable = Path.Combine(toolsDirectory, "shell copy.exe");
         File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"), executable);
-        string sessionId = await CreatePtySessionAsync(vault.VaultId, $"\"{executable}\" /d /c \"echo NATIVE_QUOTED_PATH_OK & exit /b 19\"");
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: true);
+        var sessionId = await CreatePtySessionAsync(vault.VaultId, $"\"{executable}\" /d /c \"echo NATIVE_QUOTED_PATH_OK & exit /b 19\"");
+        using var ws = ConnectPtyStream(sessionId, replay: true);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         Assert.Contains("NATIVE_QUOTED_PATH_OK", await ReadTranscriptUntilExitAsync(ws, 19, cts.Token));
         await DeleteSessionAsync(sessionId);
@@ -174,12 +174,12 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [InlineData("nested working directory")]
     public async Task PtySession_DefaultAndRelativeWorkingDirectory_UseNativeVaultPaths(string relativeDirectory)
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string expectedDirectory = Path.Combine(vaultRoot, relativeDirectory);
+        var vault = await RegisterVaultAsync();
+        var expectedDirectory = Path.Combine(vaultRoot, relativeDirectory);
         Directory.CreateDirectory(expectedDirectory);
-        string command = "pwsh.exe -NoLogo -NoProfile -Command \"[Console]::Out.WriteLine('CWD=[' + [Environment]::CurrentDirectory + ']'); exit 21\"";
-        string sessionId = await CreatePtySessionAsync(vault.VaultId, command, relativeDirectory);
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: true);
+        var command = "pwsh.exe -NoLogo -NoProfile -Command \"[Console]::Out.WriteLine('CWD=[' + [Environment]::CurrentDirectory + ']'); exit 21\"";
+        var sessionId = await CreatePtySessionAsync(vault.VaultId, command, relativeDirectory);
+        using var ws = ConnectPtyStream(sessionId, replay: true);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         Assert.Contains($"CWD=[{expectedDirectory}]", await ReadTranscriptUntilExitAsync(ws, 21, cts.Token));
         Assert.Equal(expectedDirectory, server.PtyManager.GetSession(sessionId)!.WorkingDirectory);
@@ -189,9 +189,9 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtySession_WorkingDirectory_RejectsTraversalAbsoluteOutsideAndJunctionEscape()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string outsideDirectory = Path.Combine(tempRoot, "vault-outside");
-        string junction = Path.Combine(vaultRoot, "outside-junction");
+        var vault = await RegisterVaultAsync();
+        var outsideDirectory = Path.Combine(tempRoot, "vault-outside");
+        var junction = Path.Combine(vaultRoot, "outside-junction");
         Directory.CreateDirectory(outsideDirectory);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var startInfo = new ProcessStartInfo("pwsh.exe") { UseShellExecute = false };
@@ -200,21 +200,21 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-Command");
         startInfo.ArgumentList.Add($"$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path '{junction.Replace("'", "''")}' -Target '{outsideDirectory.Replace("'", "''")}' | Out-Null");
-        using Process process = Process.Start(startInfo)!;
+        using var process = Process.Start(startInfo)!;
         await process.WaitForExitAsync(cts.Token);
         Assert.Equal(0, process.ExitCode);
 
-        foreach (string workingDirectory in new[] { "../vault-outside", outsideDirectory, "outside-junction", Path.Combine(junction, "nested") })
+        foreach (var workingDirectory in new[] { "../vault-outside", outsideDirectory, "outside-junction", Path.Combine(junction, "nested") })
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/pty/sessions")
             {
                 Content = new StringContent($"{{\"vault_id\":\"{EscapeJson(vault.VaultId)}\",\"working_directory\":\"{EscapeJson(workingDirectory)}\",\"command\":\"{ShellCommand}\"}}", Encoding.UTF8, "application/json")
             };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+            request.Headers.Authorization = new("Bearer", server.BearerToken);
             request.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
-            using HttpResponseMessage response = await httpClient.SendAsync(request, cts.Token);
+            using var response = await httpClient.SendAsync(request, cts.Token);
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            using JsonDocument error = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token));
+            using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token));
             Assert.Equal("path_traversal", error.RootElement.GetProperty("code").GetString());
         }
 
@@ -224,17 +224,17 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtySession_QueuedWindowsInput_PreservesByteOrder()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string sessionId = await CreatePtySessionAsync(vault.VaultId);
-        IPtySession session = server.PtyManager.GetSession(sessionId)!;
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: false);
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
+        var session = server.PtyManager.GetSession(sessionId)!;
+        using var ws = ConnectPtyStream(sessionId, replay: false);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await SendPtyInputAsync(ws, "Write-Output ('INPUT_' + 'READY')\r", cts.Token);
         await ReadUntilContainsAsync(ws, "INPUT_READY", 4000, cts.Token);
 
         // Hold the real input gate to queue both calls before native pool work can run.
         // This forces the overlap without a sleep or a production-only testing hook.
-        SemaphoreSlim gate = GetWindowsInputGate(session);
+        var gate = GetWindowsInputGate(session);
         await gate.WaitAsync(cts.Token);
         Task first;
         Task second;
@@ -258,13 +258,13 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtySession_WindowsTermination_RemovesBeforeInputCleanupAndAllowsLateAttach()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string sessionId = await CreatePtySessionAsync(vault.VaultId);
-        IPtySession session = server.PtyManager.GetSession(sessionId)!;
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
+        var session = server.PtyManager.GetSession(sessionId)!;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using IDisposable subscription = session.SubscribeOutput(_ => { }, code => exited.TrySetResult(code), out _);
-        SemaphoreSlim gate = GetWindowsInputGate(session);
+        using var subscription = session.SubscribeOutput(_ => { }, code => exited.TrySetResult(code), out _);
+        var gate = GetWindowsInputGate(session);
         await gate.WaitAsync(cts.Token);
         Task<bool> termination;
         Task queuedInput;
@@ -295,20 +295,20 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         await Task.WhenAll(queuedInput, queuedPaste).WaitAsync(cts.Token);
         Assert.False(await server.PtyManager.TerminateSessionAsync(sessionId, cts.Token));
         Assert.True(session.Stopping.IsCancellationRequested);
-        int exitCode = await exited.Task;
+        var exitCode = await exited.Task;
         Assert.Equal(exitCode, session.ExitCode);
 
         using var socket = new StreamWebSocket();
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: true, cts.Token);
-        SocketFrame start = await socket.ReadSentAsync(cts.Token);
-        using (JsonDocument replay = JsonDocument.Parse(start.Payload.AsMemory(1)))
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: true, cts.Token);
+        var start = await socket.ReadSentAsync(cts.Token);
+        using (var replay = JsonDocument.Parse(start.Payload.AsMemory(1)))
         {
             Assert.Equal("replay_start", replay.RootElement.GetProperty("type").GetString());
             Assert.Equal(0, replay.RootElement.GetProperty("buffered_bytes").GetInt32());
         }
 
-        SocketFrame end = await socket.ReadSentAsync(cts.Token);
-        using (JsonDocument replay = JsonDocument.Parse(end.Payload.AsMemory(1)))
+        var end = await socket.ReadSentAsync(cts.Token);
+        using (var replay = JsonDocument.Parse(end.Payload.AsMemory(1)))
         {
             Assert.Equal("replay_end", replay.RootElement.GetProperty("type").GetString());
         }
@@ -323,11 +323,11 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtyStream_ReconnectWithReplay_ReturnsScrollback()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string sessionId = await CreatePtySessionAsync(vault.VaultId);
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
 
         // First connection: drive some output into the scrollback ring.
-        using (ClientWebSocket ws = ConnectPtyStream(sessionId, replay: false))
+        using (var ws = ConnectPtyStream(sessionId, replay: false))
         using (CancellationTokenSource cts = new(TimeSpan.FromSeconds(30)))
         {
             await SendPtyInputAsync(ws, "Write-Output ('PARLEY_' + 'SCROLLBACK_MARKER')\r", cts.Token);
@@ -335,9 +335,9 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         }
 
         // Reconnect with replay=true: the marker must come back through the replay chunks.
-        using ClientWebSocket ws2 = ConnectPtyStream(sessionId, replay: true);
+        using var ws2 = ConnectPtyStream(sessionId, replay: true);
         using CancellationTokenSource cts2 = new(TimeSpan.FromSeconds(30));
-        string replayed = await ReadReplayUntilContainsAsync(ws2, "PARLEY_SCROLLBACK_MARKER", 4000, cts2.Token);
+        var replayed = await ReadReplayUntilContainsAsync(ws2, "PARLEY_SCROLLBACK_MARKER", 4000, cts2.Token);
         Assert.Contains("PARLEY_SCROLLBACK_MARKER", replayed);
 
         await DeleteSessionAsync(sessionId);
@@ -346,27 +346,27 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtyInject_WritesBracketedPasteAndAutoSubmits()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string sessionId = await CreatePtySessionAsync(vault.VaultId);
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
 
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: false);
+        using var ws = ConnectPtyStream(sessionId, replay: false);
         using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
         await SendPtyInputAsync(ws, "Write-Output ('PASTE_' + 'READY')\r", cts.Token);
         await ReadUntilContainsAsync(ws, "PASTE_READY", 4000, cts.Token);
 
         using (HttpRequestMessage inject = new(HttpMethod.Post, $"/v1/pty/sessions/{sessionId}/inject"))
         {
-            inject.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+            inject.Headers.Authorization = new("Bearer", server.BearerToken);
             inject.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
             inject.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(
                 $"{{\"prompt_text\":\"{EscapeJson("Write-Output ('PARLEY_' + 'INJECT_OK')")}\",\"auto_submit\":true}}"));
-            inject.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+            inject.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
 
-            using HttpResponseMessage resp = await httpClient.SendAsync(inject);
+            using var resp = await httpClient.SendAsync(inject);
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
         }
 
-        string output = await ReadUntilContainsAsync(ws, "PARLEY_INJECT_OK", 4000, cts.Token);
+        var output = await ReadUntilContainsAsync(ws, "PARLEY_INJECT_OK", 4000, cts.Token);
         Assert.Contains("PARLEY_INJECT_OK", output);
 
         await DeleteSessionAsync(sessionId);
@@ -375,17 +375,17 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PtySession_NaturalExit_DrainsLargeOutputBeforeExitCodeAndClose()
     {
-        VaultRegistrationEntry vault = await RegisterVaultAsync();
-        string command = "pwsh.exe -NoLogo -NoProfile -Command \"[Console]::Out.Write(('N' * 700000)); [Console]::Out.Write('FINAL_OUTPUT_MARKER'); exit 17\"";
-        string sessionId = await CreatePtySessionAsync(vault.VaultId, command);
-        using ClientWebSocket ws = ConnectPtyStream(sessionId, replay: true);
+        var vault = await RegisterVaultAsync();
+        var command = "pwsh.exe -NoLogo -NoProfile -Command \"[Console]::Out.Write(('N' * 700000)); [Console]::Out.Write('FINAL_OUTPUT_MARKER'); exit 17\"";
+        var sessionId = await CreatePtySessionAsync(vault.VaultId, command);
+        using var ws = ConnectPtyStream(sessionId, replay: true);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var output = new StringBuilder();
-        bool sawReplayStart = false;
-        bool sawReplayEnd = false;
+        var sawReplayStart = false;
+        var sawReplayEnd = false;
         while (true)
         {
-            (byte type, byte[] payload) = await ReadPtyFrameAsync(ws, cts.Token);
+            var (type, payload) = await ReadPtyFrameAsync(ws, cts.Token);
             if (type == 0x00)
             {
                 Assert.True(sawReplayStart);
@@ -394,8 +394,8 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
             }
 
             Assert.Equal(0x01, type);
-            using JsonDocument control = JsonDocument.Parse(payload);
-            string? controlType = control.RootElement.GetProperty("type").GetString();
+            using var control = JsonDocument.Parse(payload);
+            var controlType = control.RootElement.GetProperty("type").GetString();
             if (controlType == "replay_start")
             {
                 Assert.False(sawReplayStart);
@@ -416,8 +416,8 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
             }
         }
 
-        string transcript = output.ToString();
-        int finalOutputIndex = transcript.LastIndexOf("FINAL_OUTPUT_MARKER", StringComparison.Ordinal);
+        var transcript = output.ToString();
+        var finalOutputIndex = transcript.LastIndexOf("FINAL_OUTPUT_MARKER", StringComparison.Ordinal);
         Assert.True(finalOutputIndex >= 0, "The final output marker must arrive before exited.");
         // ConPTY emits VT screen updates and can redraw N-filled rows. Keep the
         // large-output drain check while allowing those repeated presentation bytes.
@@ -432,7 +432,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var session = new StreamSession();
         using var socket = new StreamWebSocket();
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
         session.Emit(new byte[PtyWebSocketHandler.HighWatermark]);
         await ReadRawBytesAsync(socket, PtyWebSocketHandler.HighWatermark, cts.Token);
         session.Emit(Encoding.ASCII.GetBytes("tail"));
@@ -443,7 +443,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         await AssertNoSentFrameAsync(socket);
 
         socket.FeedControl($"{{\"type\":\"ack\",\"bytes\":{PtyWebSocketHandler.HighWatermark / 2 + 1}}}");
-        SocketFrame tail = await socket.ReadSentAsync(cts.Token);
+        var tail = await socket.ReadSentAsync(cts.Token);
         Assert.Equal("tail", Encoding.ASCII.GetString(tail.Payload.AsSpan(1)));
         session.Exit(7);
         await ReadExitAndCloseAsync(socket, handler, 7, cts.Token);
@@ -454,12 +454,12 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var session = new StreamSession();
-        byte[] replay = Enumerable.Repeat((byte)'R', PtyWebSocketHandler.HighWatermark + 100).ToArray();
+        var replay = Enumerable.Repeat((byte)'R', PtyWebSocketHandler.HighWatermark + 100).ToArray();
         session.Emit(replay);
         using var socket = new StreamWebSocket();
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: true, cts.Token);
-        SocketFrame start = await socket.ReadSentAsync(cts.Token);
-        using (JsonDocument control = JsonDocument.Parse(start.Payload.AsMemory(1)))
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: true, cts.Token);
+        var start = await socket.ReadSentAsync(cts.Token);
+        using (var control = JsonDocument.Parse(start.Payload.AsMemory(1)))
         {
             Assert.Equal(0x01, start.Payload[0]);
             Assert.Equal("replay_start", control.RootElement.GetProperty("type").GetString());
@@ -469,10 +469,10 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         session.Emit(Encoding.ASCII.GetBytes("LIVE"));
         // Replay chunks need not divide the window evenly; acknowledge each received
         // chunk cumulatively so a non-empty replay can finish before live delivery.
-        int received = 0;
+        var received = 0;
         while (received < replay.Length)
         {
-            SocketFrame frame = await socket.ReadSentAsync(cts.Token);
+            var frame = await socket.ReadSentAsync(cts.Token);
             Assert.Equal(0x00, frame.Payload[0]);
             Assert.True(frame.Payload.AsSpan(1).SequenceEqual(replay.AsSpan(received, frame.Payload.Length - 1)));
             received += frame.Payload.Length - 1;
@@ -480,14 +480,14 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         }
 
         Assert.Equal(replay.Length, received);
-        SocketFrame end = await socket.ReadSentAsync(cts.Token);
+        var end = await socket.ReadSentAsync(cts.Token);
         Assert.Equal(0x01, end.Payload[0]);
-        using (JsonDocument control = JsonDocument.Parse(end.Payload.AsMemory(1)))
+        using (var control = JsonDocument.Parse(end.Payload.AsMemory(1)))
         {
             Assert.Equal("replay_end", control.RootElement.GetProperty("type").GetString());
         }
 
-        SocketFrame live = await socket.ReadSentAsync(cts.Token);
+        var live = await socket.ReadSentAsync(cts.Token);
         Assert.Equal(0x00, live.Payload[0]);
         Assert.Equal("LIVE", Encoding.ASCII.GetString(live.Payload.AsSpan(1)));
         session.Exit(0);
@@ -500,14 +500,14 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var session = new StreamSession();
         using var socket = new StreamWebSocket();
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
         session.Emit(new byte[PtyWebSocketHandler.HighWatermark]);
         await ReadRawBytesAsync(socket, PtyWebSocketHandler.HighWatermark, cts.Token);
         session.Emit(Encoding.ASCII.GetBytes("FINAL"));
         await AssertNoSentFrameAsync(socket);
 
         session.Exit(17);
-        SocketFrame final = await socket.ReadSentAsync(cts.Token);
+        var final = await socket.ReadSentAsync(cts.Token);
         Assert.Equal("FINAL", Encoding.ASCII.GetString(final.Payload.AsSpan(1)));
         await ReadExitAndCloseAsync(socket, handler, 17, cts.Token);
     }
@@ -518,10 +518,10 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var session = new StreamSession();
         using var socket = new StreamWebSocket { BlockSends = true };
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
         session.Emit(new byte[16 * 1024]);
         await socket.SendBlocked.Task.WaitAsync(cts.Token);
-        Task producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
+        var producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
         await Assert.ThrowsAsync<TimeoutException>(() => producer.WaitAsync(TimeSpan.FromMilliseconds(150)));
         socket.FeedClose();
         await Task.WhenAll(handler, producer).WaitAsync(cts.Token);
@@ -534,10 +534,10 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var session = new StreamSession();
         using var socket = new StreamWebSocket { BlockSends = true };
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
         session.Emit(new byte[16 * 1024]);
         await socket.SendBlocked.Task.WaitAsync(cts.Token);
-        Task producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
+        var producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
         await Assert.ThrowsAsync<TimeoutException>(() => producer.WaitAsync(TimeSpan.FromMilliseconds(150)));
         session.BeginStopping();
         await Task.WhenAll(handler, producer).WaitAsync(cts.Token);
@@ -552,29 +552,29 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         var failure = new InvalidOperationException("input failed");
         await using var session = new StreamSession { InputFailure = failure };
         using var socket = new StreamWebSocket();
-        Task handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
         socket.FeedInput("input");
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => handler.WaitAsync(cts.Token)));
     }
 
     private async Task<VaultRegistrationEntry> RegisterVaultAsync()
     {
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(
-            new RegisterVaultRequest { VaultPath = vaultRoot },
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(
+            new() { VaultPath = vaultRoot },
             ParleyJsonContext.Compact.RegisterVaultRequest);
         using HttpRequestMessage req = new(HttpMethod.Post, "/v1/vaults/register")
         {
             Content = new ByteArrayContent(utf8)
         };
-        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+        req.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+        req.Headers.Authorization = new("Bearer", server.BearerToken);
         req.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
 
-        using HttpResponseMessage resp = await httpClient.SendAsync(req);
-        string rawBody = await resp.Content.ReadAsStringAsync();
+        using var resp = await httpClient.SendAsync(req);
+        var rawBody = await resp.Content.ReadAsStringAsync();
         Assert.True(resp.IsSuccessStatusCode, $"Vault register failed: {(int)resp.StatusCode} {rawBody}");
 
-        VaultRegistrationEntry? parsed = JsonSerializer.Deserialize(rawBody, ParleyJsonContext.Default.VaultRegistrationEntry);
+        var parsed = JsonSerializer.Deserialize(rawBody, ParleyJsonContext.Default.VaultRegistrationEntry);
         Assert.NotNull(parsed);
 
         return parsed;
@@ -582,20 +582,20 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private async Task<string> CreatePtySessionAsync(string vaultId, string command = ShellCommand, string? workingDirectory = null)
     {
-        string body = $"{{\"vault_id\":\"{EscapeJson(vaultId)}\",\"working_directory\":\"{EscapeJson(workingDirectory ?? vaultRoot)}\",\"command\":\"{EscapeJson(command)}\",\"columns\":120,\"rows\":30}}";
+        var body = $"{{\"vault_id\":\"{EscapeJson(vaultId)}\",\"working_directory\":\"{EscapeJson(workingDirectory ?? vaultRoot)}\",\"command\":\"{EscapeJson(command)}\",\"columns\":120,\"rows\":30}}";
         using HttpRequestMessage req = new(HttpMethod.Post, "/v1/pty/sessions")
         {
             Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body))
         };
-        req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+        req.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+        req.Headers.Authorization = new("Bearer", server.BearerToken);
         req.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
 
-        using HttpResponseMessage resp = await httpClient.SendAsync(req);
-        string rawBody = await resp.Content.ReadAsStringAsync();
+        using var resp = await httpClient.SendAsync(req);
+        var rawBody = await resp.Content.ReadAsStringAsync();
         Assert.True(resp.StatusCode == HttpStatusCode.Created, $"Create PTY session failed: {(int)resp.StatusCode} {rawBody}");
 
-        using JsonDocument doc = JsonDocument.Parse(rawBody);
+        using var doc = JsonDocument.Parse(rawBody);
 
         return doc.RootElement.GetProperty("session_id").GetString()!;
     }
@@ -603,9 +603,9 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     private async Task DeleteSessionAsync(string sessionId)
     {
         using HttpRequestMessage del = new(HttpMethod.Delete, $"/v1/pty/sessions/{sessionId}");
-        del.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+        del.Headers.Authorization = new("Bearer", server.BearerToken);
         del.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
-        using HttpResponseMessage resp = await httpClient.SendAsync(del);
+        using var resp = await httpClient.SendAsync(del);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
     }
 
@@ -629,8 +629,8 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task SendPtyInputAsync(ClientWebSocket ws, string text, CancellationToken ct)
     {
-        byte[] payload = Encoding.UTF8.GetBytes(text);
-        byte[] frame = new byte[payload.Length + 1];
+        var payload = Encoding.UTF8.GetBytes(text);
+        var frame = new byte[payload.Length + 1];
         frame[0] = 0x00;
         payload.CopyTo(frame, 1);
         await ws.SendAsync(frame, WebSocketMessageType.Binary, endOfMessage: true, ct);
@@ -638,8 +638,8 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task SendPtyResizeAsync(ClientWebSocket ws, int cols, int rows, CancellationToken ct)
     {
-        byte[] json = Encoding.UTF8.GetBytes($"{{\"type\":\"resize\",\"cols\":{cols},\"rows\":{rows}}}");
-        byte[] frame = new byte[json.Length + 1];
+        var json = Encoding.UTF8.GetBytes($"{{\"type\":\"resize\",\"cols\":{cols},\"rows\":{rows}}}");
+        var frame = new byte[json.Length + 1];
         frame[0] = 0x01;
         json.CopyTo(frame, 1);
         await ws.SendAsync(frame, WebSocketMessageType.Binary, endOfMessage: true, ct);
@@ -648,12 +648,12 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     private static async Task<(byte Type, byte[] Payload)> ReadPtyFrameAsync(ClientWebSocket ws, CancellationToken ct)
     {
         ArrayBufferWriter<byte> writer = new(512);
-        byte[] chunk = ArrayPool<byte>.Shared.Rent(4096);
+        var chunk = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             while (true)
             {
-                ValueWebSocketReceiveResult res = await ws.ReceiveAsync(chunk.AsMemory(), ct);
+                var res = await ws.ReceiveAsync(chunk.AsMemory(), ct);
 
                 if (res.MessageType == WebSocketMessageType.Close)
                 {
@@ -670,14 +670,14 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
                 }
             }
 
-            byte[] data = writer.WrittenSpan.ToArray();
+            var data = writer.WrittenSpan.ToArray();
             Assert.True(data.Length >= 1, "PTY frame was empty.");
 
             if (data[0] == 0x00)
             {
-                ReadState state = ReadStates.GetValue(ws, _ => new ReadState());
+                var state = ReadStates.GetValue(ws, _ => new());
                 state.received += data.Length - 1;
-                byte[] ack = Encoding.UTF8.GetBytes($"\u0001{{\"type\":\"ack\",\"bytes\":{state.received}}}");
+                var ack = Encoding.UTF8.GetBytes($"\u0001{{\"type\":\"ack\",\"bytes\":{state.received}}}");
                 await ws.SendAsync(ack, WebSocketMessageType.Binary, true, ct);
             }
             return (data[0], data[1..]);
@@ -692,9 +692,9 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     {
         StringBuilder sb = new();
 
-        for (int i = 0; i < maxFrames; i++)
+        for (var i = 0; i < maxFrames; i++)
         {
-            (byte type, byte[] payload) = await ReadPtyFrameAsync(ws, ct);
+            var (type, payload) = await ReadPtyFrameAsync(ws, ct);
 
             if (type == 0x00)
             {
@@ -715,7 +715,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         var output = new StringBuilder();
         while (true)
         {
-            (byte type, byte[] payload) = await ReadPtyFrameAsync(ws, ct);
+            var (type, payload) = await ReadPtyFrameAsync(ws, ct);
             if (type == 0x00)
             {
                 output.Append(Encoding.UTF8.GetString(payload));
@@ -723,7 +723,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
             }
 
             Assert.Equal(0x01, type);
-            using JsonDocument control = JsonDocument.Parse(payload);
+            using var control = JsonDocument.Parse(payload);
             if (control.RootElement.GetProperty("type").GetString() == "exited")
             {
                 Assert.Equal(expectedExitCode, control.RootElement.GetProperty("exit_code").GetInt32());
@@ -735,14 +735,14 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task<string> ReadUntilControlAsync(ClientWebSocket ws, string controlType, int maxFrames, CancellationToken ct)
     {
-        for (int i = 0; i < maxFrames; i++)
+        for (var i = 0; i < maxFrames; i++)
         {
-            (byte type, byte[] payload) = await ReadPtyFrameAsync(ws, ct);
+            var (type, payload) = await ReadPtyFrameAsync(ws, ct);
 
             if (type == 0x01)
             {
-                string json = Encoding.UTF8.GetString(payload);
-                using JsonDocument control = JsonDocument.Parse(json);
+                var json = Encoding.UTF8.GetString(payload);
+                using var control = JsonDocument.Parse(json);
                 if (control.RootElement.GetProperty("type").GetString() == controlType)
                 {
                     return json;
@@ -755,15 +755,15 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task<string> ReadReplayUntilContainsAsync(ClientWebSocket ws, string needle, int maxFrames, CancellationToken ct)
     {
-        (byte startType, byte[] startPayload) = await ReadPtyFrameAsync(ws, ct);
+        var (startType, startPayload) = await ReadPtyFrameAsync(ws, ct);
         Assert.Equal(0x01, startType);
-        using JsonDocument start = JsonDocument.Parse(startPayload);
+        using var start = JsonDocument.Parse(startPayload);
         Assert.Equal("replay_start", start.RootElement.GetProperty("type").GetString());
-        int expectedBytes = start.RootElement.GetProperty("buffered_bytes").GetInt32();
+        var expectedBytes = start.RootElement.GetProperty("buffered_bytes").GetInt32();
         var output = new ArrayBufferWriter<byte>();
-        for (int i = 0; i < maxFrames; i++)
+        for (var i = 0; i < maxFrames; i++)
         {
-            (byte type, byte[] payload) = await ReadPtyFrameAsync(ws, ct);
+            var (type, payload) = await ReadPtyFrameAsync(ws, ct);
             if (type == 0x00)
             {
                 output.Write(payload);
@@ -771,10 +771,10 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
             }
 
             Assert.Equal(0x01, type);
-            using JsonDocument control = JsonDocument.Parse(payload);
+            using var control = JsonDocument.Parse(payload);
             Assert.Equal("replay_end", control.RootElement.GetProperty("type").GetString());
             Assert.Equal(expectedBytes, output.WrittenCount);
-            string text = Encoding.UTF8.GetString(output.WrittenSpan);
+            var text = Encoding.UTF8.GetString(output.WrittenSpan);
             Assert.Contains(needle, text);
             return text;
         }
@@ -786,7 +786,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task CompleteCloseHandshakeAsync(ClientWebSocket ws, CancellationToken ct)
     {
-        WebSocketReceiveResult close = await ws.ReceiveAsync(new ArraySegment<byte>(new byte[128]), ct);
+        var close = await ws.ReceiveAsync(new(new byte[128]), ct);
         Assert.Equal(WebSocketMessageType.Close, close.MessageType);
         Assert.Equal(WebSocketCloseStatus.NormalClosure, close.CloseStatus);
         await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "acknowledged", ct);
@@ -794,10 +794,10 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task ReadRawBytesAsync(StreamWebSocket socket, int expected, CancellationToken ct)
     {
-        int received = 0;
+        var received = 0;
         while (received < expected)
         {
-            SocketFrame frame = await socket.ReadSentAsync(ct);
+            var frame = await socket.ReadSentAsync(ct);
             Assert.Equal(WebSocketMessageType.Binary, frame.Type);
             Assert.Equal(0x00, frame.Payload[0]);
             received += frame.Payload.Length - 1;
@@ -814,9 +814,9 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private static async Task ReadExitAndCloseAsync(StreamWebSocket socket, Task handler, int expectedCode, CancellationToken ct)
     {
-        SocketFrame exited = await socket.ReadSentAsync(ct);
+        var exited = await socket.ReadSentAsync(ct);
         Assert.Equal(0x01, exited.Payload[0]);
-        using JsonDocument control = JsonDocument.Parse(exited.Payload.AsMemory(1));
+        using var control = JsonDocument.Parse(exited.Payload.AsMemory(1));
         Assert.Equal("exited", control.RootElement.GetProperty("type").GetString());
         Assert.Equal(expectedCode, control.RootElement.GetProperty("exit_code").GetInt32());
         Assert.Equal(WebSocketMessageType.Close, (await socket.ReadSentAsync(ct)).Type);
@@ -902,21 +902,21 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
         public void FeedControl(string json) => FeedInputFrame(Encoding.UTF8.GetBytes($"\u0001{json}"));
         public void FeedInput(string input) => FeedInputFrame(Encoding.UTF8.GetBytes($"\u0000{input}"));
-        private void FeedInputFrame(byte[] payload) => incoming.Writer.TryWrite(new SocketFrame(WebSocketMessageType.Binary, payload));
-        public void FeedClose() => incoming.Writer.TryWrite(new SocketFrame(WebSocketMessageType.Close, []));
+        private void FeedInputFrame(byte[] payload) => incoming.Writer.TryWrite(new(WebSocketMessageType.Binary, payload));
+        public void FeedClose() => incoming.Writer.TryWrite(new(WebSocketMessageType.Close, []));
         public Task<SocketFrame> ReadSentAsync(CancellationToken ct) => outgoing.Reader.ReadAsync(ct).AsTask();
         public bool TryReadSent(out SocketFrame frame) => outgoing.Reader.TryRead(out frame);
 
         public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
         {
-            SocketFrame frame = await incoming.Reader.ReadAsync(cancellationToken);
+            var frame = await incoming.Reader.ReadAsync(cancellationToken);
             frame.Payload.AsSpan().CopyTo(buffer.AsSpan());
             if (frame.Type == WebSocketMessageType.Close)
             {
                 state = state == WebSocketState.CloseSent ? WebSocketState.Closed : WebSocketState.CloseReceived;
             }
 
-            return new WebSocketReceiveResult(frame.Payload.Length, frame.Type, true);
+            return new(frame.Payload.Length, frame.Type, true);
         }
 
         public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken)
@@ -927,13 +927,13 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
                 await Task.Delay(Timeout.Infinite, cancellationToken);
             }
 
-            await outgoing.Writer.WriteAsync(new SocketFrame(messageType, buffer.AsSpan().ToArray()), cancellationToken);
+            await outgoing.Writer.WriteAsync(new(messageType, buffer.AsSpan().ToArray()), cancellationToken);
         }
 
         public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken)
         {
             state = state == WebSocketState.CloseReceived ? WebSocketState.Closed : WebSocketState.CloseSent;
-            return outgoing.Writer.WriteAsync(new SocketFrame(WebSocketMessageType.Close, []), cancellationToken).AsTask();
+            return outgoing.Writer.WriteAsync(new(WebSocketMessageType.Close, []), cancellationToken).AsTask();
         }
 
         public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) =>

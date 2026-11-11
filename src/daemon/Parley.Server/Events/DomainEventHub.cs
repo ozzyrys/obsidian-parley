@@ -32,7 +32,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
             return;
         }
 
-        VaultEventStream stream = streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
+        var stream = streams.GetOrAdd(vaultId, static id => new(id));
         stream.Publish(eventName, filePath, threadId, batchId, payload);
     }
 
@@ -43,20 +43,20 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref activeWsCount);
-        VaultEventStream stream = streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
+        var stream = streams.GetOrAdd(vaultId, static id => new(id));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Channel<byte[]> outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(RingCapacity)
+        var outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(RingCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.DropOldest
         });
 
-        Guid subscriberId = Guid.NewGuid();
+        var subscriberId = Guid.NewGuid();
         try
         {
-            (long currentSeq, List<byte[]> replayFrames) = stream.SubscribeWithReplay(subscriberId, outbound.Writer, sinceSeq);
+            var (currentSeq, replayFrames) = stream.SubscribeWithReplay(subscriberId, outbound.Writer, sinceSeq);
 
             DomainEventEnvelope hello = new()
             {
@@ -65,7 +65,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                 VaultId = vaultId,
                 Event = "hello"
             };
-            byte[] helloBytes = JsonSerializer.SerializeToUtf8Bytes(hello, ParleyJsonContext.Compact.DomainEventEnvelope);
+            var helloBytes = JsonSerializer.SerializeToUtf8Bytes(hello, ParleyJsonContext.Compact.DomainEventEnvelope);
 
             await webSocket.SendAsync(
                 helloBytes,
@@ -73,17 +73,17 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                 endOfMessage: true,
                 linkedCts.Token).ConfigureAwait(false);
 
-            for (int i = 0; i < replayFrames.Count; i++)
+            foreach(var frame in replayFrames)
             {
                 await webSocket.SendAsync(
-                    replayFrames[i],
+                    frame,
                     WebSocketMessageType.Text,
                     endOfMessage: true,
                     linkedCts.Token).ConfigureAwait(false);
             }
 
-            Task writerTask = PumpOutboundAsync(webSocket, outbound.Reader, linkedCts.Token);
-            Task readerTask = DrainInboundAsync(webSocket, linkedCts.Token);
+            var writerTask = PumpOutboundAsync(webSocket, outbound.Reader, linkedCts.Token);
+            var readerTask = DrainInboundAsync(webSocket, linkedCts.Token);
 
             await Task.WhenAny(writerTask, readerTask).ConfigureAwait(false);
             await linkedCts.CancelAsync().ConfigureAwait(false);
@@ -125,12 +125,9 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         }
     }
 
-    private static async Task PumpOutboundAsync(
-        WebSocket webSocket,
-        ChannelReader<byte[]> reader,
-        CancellationToken cancellationToken)
+    private static async Task PumpOutboundAsync(WebSocket webSocket, ChannelReader<byte[]> reader, CancellationToken cancellationToken)
     {
-        await foreach (byte[] payload in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var payload in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
             if (webSocket.State != WebSocketState.Open)
             {
@@ -145,16 +142,14 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         }
     }
 
-    private static async Task DrainInboundAsync(
-        WebSocket webSocket,
-        CancellationToken cancellationToken)
+    private static async Task DrainInboundAsync(WebSocket webSocket, CancellationToken cancellationToken)
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(4096);
+        var buffer = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             while (webSocket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
             {
-                ValueWebSocketReceiveResult result = await webSocket.ReceiveAsync(
+                var result = await webSocket.ReceiveAsync(
                     buffer.AsMemory(),
                     cancellationToken).ConfigureAwait(false);
 
@@ -174,7 +169,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
     {
         disposed = true;
 
-        foreach (VaultEventStream stream in streams.Values)
+        foreach (var stream in streams.Values)
         {
             stream.CompleteAll();
         }
@@ -200,7 +195,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
 
             lock (gate)
             {
-                long nextSeq = ++seq;
+                var nextSeq = ++seq;
                 DomainEventEnvelope envelope = new()
                 {
                     Seq = nextSeq,
@@ -213,11 +208,9 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                     Payload = payload is not null ? JsonDocument.Parse(payload).RootElement.Clone() : null
                 };
 
-                utf8Payload = JsonSerializer.SerializeToUtf8Bytes(
-                    envelope,
-                    ParleyJsonContext.Compact.DomainEventEnvelope);
+                utf8Payload = JsonSerializer.SerializeToUtf8Bytes(envelope, ParleyJsonContext.Compact.DomainEventEnvelope);
 
-                ring[writeIndex] = new RingEntry(nextSeq, utf8Payload);
+                ring[writeIndex] = new(nextSeq, utf8Payload);
                 writeIndex = (writeIndex + 1) % RingCapacity;
 
                 if (count < RingCapacity)
@@ -234,9 +227,9 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                 subscribers.Values.CopyTo(targets, 0);
             }
 
-            for (int i = 0; i < targets.Length; i++)
+            foreach(var target in targets)
             {
-                targets[i].TryWrite(utf8Payload);
+                target.TryWrite(utf8Payload);
             }
         }
 
@@ -250,18 +243,20 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                 subscribers[subscriberId] = writer;
                 List<byte[]> replay = [];
 
-                if (sinceSeq is { } threshold && count > 0)
+                if(sinceSeq is not { } threshold || count <= 0)
                 {
-                    int start = (writeIndex - count + RingCapacity) % RingCapacity;
+                    return (seq, replay);
+                }
 
-                    for (int i = 0; i < count; i++)
+                var start = (writeIndex - count + RingCapacity) % RingCapacity;
+
+                for (var i = 0; i < count; i++)
+                {
+                    var entry = ring[(start + i) % RingCapacity];
+
+                    if (entry.Seq > threshold)
                     {
-                        RingEntry entry = ring[(start + i) % RingCapacity];
-
-                        if (entry.Seq > threshold)
-                        {
-                            replay.Add(entry.Payload);
-                        }
+                        replay.Add(entry.Payload);
                     }
                 }
 
@@ -288,9 +283,9 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                 subscribers.Clear();
             }
 
-            for (int i = 0; i < writers.Length; i++)
+            foreach(var writer in writers)
             {
-                writers[i].TryComplete();
+                writer.TryComplete();
             }
         }
 

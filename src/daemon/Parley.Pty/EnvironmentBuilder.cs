@@ -34,8 +34,8 @@ public static class EnvironmentBuilder
         environment[VaultRootVariable] = vaultRoot;
         environment[SessionIdVariable] = sessionId;
 
-        string basePath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-        string? existingPath = environment.TryGetValue("PATH", out string? pathValue) ? pathValue : null;
+        var basePath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+        var existingPath = environment.TryGetValue("PATH", out var pathValue) ? pathValue : null;
         environment["PATH"] = string.IsNullOrEmpty(existingPath)
             ? basePath
             : string.Concat(basePath, Path.PathSeparator, existingPath);
@@ -48,7 +48,7 @@ public static class EnvironmentBuilder
     {
         var builder = new System.Text.StringBuilder();
 
-        foreach ((string key, string value) in environment)
+        foreach (var (key, value) in environment)
         {
             builder.Append(key).Append('=').Append(value).Append('\0');
         }

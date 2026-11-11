@@ -83,17 +83,17 @@ public sealed class FileSystemCommentStore : ICommentStore
 
     public async Task<VaultRegistryDocument> ReadVaultRegistryAsync(CancellationToken cancellationToken = default)
     {
-        string path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
+        var path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
         await registryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (!File.Exists(path))
             {
-                return new VaultRegistryDocument { Vaults = [] };
+                return new() { Vaults = [] };
             }
 
-            byte[] bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-            VaultRegistryDocument? parsed = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.VaultRegistryDocument);
+            var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            var parsed = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.VaultRegistryDocument);
             return parsed ?? new VaultRegistryDocument { Vaults = [] };
         }
         finally
@@ -105,7 +105,7 @@ public sealed class FileSystemCommentStore : ICommentStore
     public async Task WriteVaultRegistryAsync(VaultRegistryDocument document, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
-        string path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
+        var path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
 
         await registryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -123,7 +123,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(mutator);
-        string path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
+        var path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
 
         await registryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -132,16 +132,16 @@ public sealed class FileSystemCommentStore : ICommentStore
 
             if (!File.Exists(path))
             {
-                current = new VaultRegistryDocument { Vaults = [] };
+                current = new() { Vaults = [] };
             }
             else
             {
-                byte[] bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
                 current = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.VaultRegistryDocument)
                     ?? new VaultRegistryDocument { Vaults = [] };
             }
 
-            (VaultRegistryDocument updated, TResult result) = mutator(current);
+            var (updated, result) = mutator(current);
             await AtomicWriteJsonAsync(path, updated, ParleyJsonContext.Default.VaultRegistryDocument, cancellationToken).ConfigureAwait(false);
 
             return result;
@@ -157,8 +157,8 @@ public sealed class FileSystemCommentStore : ICommentStore
         string normalizedRelativePath,
         CancellationToken cancellationToken = default)
     {
-        string sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
-        SemaphoreSlim gate = fileGates.GetOrAdd(sidecarPath, static _ => new SemaphoreSlim(1, 1));
+        var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
+        var gate = fileGates.GetOrAdd(sidecarPath, static _ => new(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         return gate;
@@ -169,14 +169,14 @@ public sealed class FileSystemCommentStore : ICommentStore
         string normalizedRelativePath,
         CancellationToken cancellationToken = default)
     {
-        string sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
+        var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
 
         if (!File.Exists(sidecarPath))
         {
             return null;
         }
 
-        byte[] bytes = await File.ReadAllBytesAsync(sidecarPath, cancellationToken).ConfigureAwait(false);
+        var bytes = await File.ReadAllBytesAsync(sidecarPath, cancellationToken).ConfigureAwait(false);
 
         return JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.FileThreadsDocument);
     }
@@ -188,7 +188,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
-        string sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
+        var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
         await AtomicWriteJsonAsync(sidecarPath, document, ParleyJsonContext.Default.FileThreadsDocument, cancellationToken).ConfigureAwait(false);
     }
 
@@ -198,7 +198,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
+        var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
 
         if (File.Exists(sidecarPath))
         {
@@ -212,7 +212,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         VaultRegistrationEntry vault,
         CancellationToken cancellationToken = default)
     {
-        string rootDir = ResolveThreadsRootDirectory(vault);
+        var rootDir = ResolveThreadsRootDirectory(vault);
 
         if (!Directory.Exists(rootDir))
         {
@@ -221,7 +221,7 @@ public sealed class FileSystemCommentStore : ICommentStore
 
         var documents = new List<FileThreadsDocument>();
 
-        foreach (string file in Directory.EnumerateFiles(rootDir, "*" + SidecarSuffix, SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(rootDir, "*" + SidecarSuffix, SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -230,7 +230,7 @@ public sealed class FileSystemCommentStore : ICommentStore
                 continue;
             }
 
-            SemaphoreSlim gate = fileGates.GetOrAdd(Path.GetFullPath(file), static _ => new SemaphoreSlim(1, 1));
+            var gate = fileGates.GetOrAdd(Path.GetFullPath(file), static _ => new(1, 1));
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -239,8 +239,8 @@ public sealed class FileSystemCommentStore : ICommentStore
                     continue;
                 }
 
-                byte[] bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
-                FileThreadsDocument? doc = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.FileThreadsDocument);
+                var bytes = await File.ReadAllBytesAsync(file, cancellationToken).ConfigureAwait(false);
+                var doc = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.FileThreadsDocument);
 
                 if (doc is not null)
                 {
@@ -272,7 +272,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
 
         // Case 1: Exact file sidecar exists
-        string oldSidecar = ResolveSidecarPath(vault, normalizedOldPath);
+        var oldSidecar = ResolveSidecarPath(vault, normalizedOldPath);
 
         if (File.Exists(oldSidecar))
         {
@@ -281,22 +281,22 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
 
         // Case 2: Directory/prefix rename — relocate any sidecars whose FilePath starts with oldPath + "/"
-        string threadsRoot = ResolveThreadsRootDirectory(vault);
+        var threadsRoot = ResolveThreadsRootDirectory(vault);
 
         if (!Directory.Exists(threadsRoot))
         {
             return relocated;
         }
 
-        string oldPrefix = normalizedOldPath + "/";
-        IReadOnlyList<FileThreadsDocument> existingDocs = await ReadAllVaultDocumentsAsync(vault, cancellationToken).ConfigureAwait(false);
+        var oldPrefix = normalizedOldPath + "/";
+        var existingDocs = await ReadAllVaultDocumentsAsync(vault, cancellationToken).ConfigureAwait(false);
 
-        foreach (FileThreadsDocument doc in existingDocs)
+        foreach (var doc in existingDocs)
         {
             if (doc.FilePath.StartsWith(oldPrefix, StringComparison.Ordinal))
             {
-                string suffix = doc.FilePath.Substring(oldPrefix.Length);
-                string mappedNew = ParleyPaths.NormalizeVaultRelativePath(string.Concat(normalizedNewPath, "/", suffix));
+                var suffix = doc.FilePath.Substring(oldPrefix.Length);
+                var mappedNew = ParleyPaths.NormalizeVaultRelativePath(string.Concat(normalizedNewPath, "/", suffix));
                 await RelocateSingleSidecarAsync(vault, doc.FilePath, mappedNew, cancellationToken).ConfigureAwait(false);
                 relocated.Add((doc.FilePath, mappedNew));
             }
@@ -313,7 +313,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         ParleyPaths.ValidateIdentifier(vaultId, nameof(vaultId));
         ParleyPaths.ValidateIdentifier(manifest.BatchId, nameof(manifest.BatchId));
 
-        string batchPath = Path.Combine(ParleyPaths.GetBatchesDirectory(vaultId, appDataRoot), manifest.BatchId + ".json");
+        var batchPath = Path.Combine(ParleyPaths.GetBatchesDirectory(vaultId, appDataRoot), manifest.BatchId + ".json");
         await AtomicWriteJsonAsync(batchPath, manifest, ParleyJsonContext.Default.ReviewBatchManifest, cancellationToken).ConfigureAwait(false);
     }
 
@@ -325,22 +325,22 @@ public sealed class FileSystemCommentStore : ICommentStore
         ParleyPaths.ValidateIdentifier(vaultId, nameof(vaultId));
         ParleyPaths.ValidateIdentifier(batchId, nameof(batchId));
 
-        string batchPath = Path.Combine(ParleyPaths.GetBatchesDirectory(vaultId, appDataRoot), batchId + ".json");
+        var batchPath = Path.Combine(ParleyPaths.GetBatchesDirectory(vaultId, appDataRoot), batchId + ".json");
 
         if (!File.Exists(batchPath))
         {
             return null;
         }
 
-        byte[] bytes = await File.ReadAllBytesAsync(batchPath, cancellationToken).ConfigureAwait(false);
+        var bytes = await File.ReadAllBytesAsync(batchPath, cancellationToken).ConfigureAwait(false);
 
         return JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.ReviewBatchManifest);
     }
 
     public void CleanStaleTempFiles(TimeSpan? maxAge = null)
     {
-        TimeSpan threshold = maxAge ?? DefaultStaleTempMaxAge;
-        DateTime cutoffUtc = DateTime.UtcNow - threshold;
+        var threshold = maxAge ?? DefaultStaleTempMaxAge;
+        var cutoffUtc = DateTime.UtcNow - threshold;
 
         if (!Directory.Exists(appDataRoot))
         {
@@ -352,16 +352,16 @@ public sealed class FileSystemCommentStore : ICommentStore
 
     public string ResolveSidecarPath(VaultRegistrationEntry vault, string rawOrNormalizedRelativePath)
     {
-        string normalizedRel = ParleyPaths.NormalizeVaultRelativePath(rawOrNormalizedRelativePath);
-        string sidecarRel = normalizedRel + SidecarSuffix;
-        string root = ResolveThreadsRootDirectory(vault);
+        var normalizedRel = ParleyPaths.NormalizeVaultRelativePath(rawOrNormalizedRelativePath);
+        var sidecarRel = normalizedRel + SidecarSuffix;
+        var root = ResolveThreadsRootDirectory(vault);
 
         return ParleyPaths.EnsureInsideRoot(root, sidecarRel);
     }
 
     public string ResolveThreadsRootDirectory(VaultRegistrationEntry vault)
     {
-        string rawRoot = vault.StorageMode switch
+        var rawRoot = vault.StorageMode switch
         {
             StorageMode.ExternalAppData => Path.Combine(ParleyPaths.GetVaultDataDirectory(vault.VaultId, appDataRoot), "threads"),
             StorageMode.VaultHiddenFolder => Path.Combine(ParleyPaths.NormalizeCanonicalDirectoryPath(vault.CanonicalPath), ".parley", "threads"),
@@ -377,18 +377,18 @@ public sealed class FileSystemCommentStore : ICommentStore
         ReadOnlyMemory<byte> content,
         CancellationToken cancellationToken = default)
     {
-        string fullTarget = Path.GetFullPath(targetPath);
-        string? directory = Path.GetDirectoryName(fullTarget);
+        var fullTarget = Path.GetFullPath(targetPath);
+        var directory = Path.GetDirectoryName(fullTarget);
 
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        string tempPath = $"{fullTarget}.tmp.{Environment.ProcessId}.{IdGenerator.NewUlid()}";
+        var tempPath = $"{fullTarget}.tmp.{Environment.ProcessId}.{IdGenerator.NewUlid()}";
         try
         {
-            using (Microsoft.Win32.SafeHandles.SafeFileHandle handle = File.OpenHandle(
+            using (var handle = File.OpenHandle(
                 tempPath,
                 FileMode.CreateNew,
                 FileAccess.Write,
@@ -414,7 +414,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         string content,
         CancellationToken cancellationToken = default)
     {
-        byte[] utf8NoBom = Encoding.UTF8.GetBytes(content);
+        var utf8NoBom = Encoding.UTF8.GetBytes(content);
 
         return AtomicWriteBytesAsync(targetPath, utf8NoBom, cancellationToken);
     }
@@ -425,7 +425,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        byte[] utf8Json = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+        var utf8Json = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
 
         return AtomicWriteBytesAsync(targetPath, utf8Json, cancellationToken);
     }
@@ -436,16 +436,16 @@ public sealed class FileSystemCommentStore : ICommentStore
         string newRelPath,
         CancellationToken cancellationToken)
     {
-        string oldSidecar = ResolveSidecarPath(vault, oldRelPath);
-        string newSidecar = ResolveSidecarPath(vault, newRelPath);
+        var oldSidecar = ResolveSidecarPath(vault, oldRelPath);
+        var newSidecar = ResolveSidecarPath(vault, newRelPath);
 
         // Acquire gates in deterministic path order to prevent deadlocks
-        bool oldFirst = PathKeyComparer.Compare(oldSidecar, newSidecar) <= 0;
-        string firstKey = oldFirst ? oldSidecar : newSidecar;
-        string secondKey = oldFirst ? newSidecar : oldSidecar;
+        var oldFirst = PathKeyComparer.Compare(oldSidecar, newSidecar) <= 0;
+        var firstKey = oldFirst ? oldSidecar : newSidecar;
+        var secondKey = oldFirst ? newSidecar : oldSidecar;
 
-        SemaphoreSlim firstGate = fileGates.GetOrAdd(firstKey, static _ => new SemaphoreSlim(1, 1));
-        SemaphoreSlim secondGate = string.Equals(firstKey, secondKey, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? firstGate : fileGates.GetOrAdd(secondKey, static _ => new SemaphoreSlim(1, 1));
+        var firstGate = fileGates.GetOrAdd(firstKey, static _ => new(1, 1));
+        var secondGate = string.Equals(firstKey, secondKey, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? firstGate : fileGates.GetOrAdd(secondKey, static _ => new(1, 1));
 
         await firstGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -462,15 +462,15 @@ public sealed class FileSystemCommentStore : ICommentStore
                     return;
                 }
 
-                byte[] bytes = await File.ReadAllBytesAsync(oldSidecar, cancellationToken).ConfigureAwait(false);
-                FileThreadsDocument? doc = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.FileThreadsDocument);
+                var bytes = await File.ReadAllBytesAsync(oldSidecar, cancellationToken).ConfigureAwait(false);
+                var doc = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.FileThreadsDocument);
 
                 if (doc is null)
                 {
                     return;
                 }
 
-                FileThreadsDocument updated = doc with
+                var updated = doc with
                 {
                     FilePath = newRelPath,
                     UpdatedAt = DateTimeOffset.UtcNow
@@ -499,7 +499,7 @@ public sealed class FileSystemCommentStore : ICommentStore
 
     private static bool IsIgnoredVaultSubpath(string vaultRoot, string candidateFile)
     {
-        string rel = Path.GetRelativePath(vaultRoot, candidateFile).Replace('\\', '/');
+        var rel = Path.GetRelativePath(vaultRoot, candidateFile).Replace('\\', '/');
 
         return rel.StartsWith(".git/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("node_modules/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(".obsidian/", StringComparison.OrdinalIgnoreCase);
     }
@@ -508,11 +508,11 @@ public sealed class FileSystemCommentStore : ICommentStore
     {
         try
         {
-            foreach (string file in Directory.EnumerateFiles(rootDir, "*.tmp.*", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(rootDir, "*.tmp.*", SearchOption.AllDirectories))
             {
                 try
                 {
-                    DateTime lastWriteUtc = File.GetLastWriteTimeUtc(file);
+                    var lastWriteUtc = File.GetLastWriteTimeUtc(file);
 
                     if (lastWriteUtc <= cutoffUtc)
                     {

@@ -20,7 +20,7 @@ public sealed partial class PosixPtySession : IPtySession
     private readonly Thread readerThread;
     private readonly TaskCompletionSource<int?> exitedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource stoppingCts = new();
-    private readonly object lifecycleLock = new();
+    private readonly Lock lifecycleLock = new();
     private Task? disposeTask;
     private Exception? readError;
 
@@ -58,13 +58,13 @@ public sealed partial class PosixPtySession : IPtySession
         this.label = label;
         this.workingDirectory = workingDirectory;
         this.onStateChanged = onStateChanged;
-        ringBuffer = new PtyRingBuffer();
+        ringBuffer = new();
         this.columns = columns;
         this.rows = rows;
 
-        readerThread = new Thread(ReadLoop) { IsBackground = true, Name = $"parley-pty-read-{sessionId}" };
-        int slaveFd = -1;
-        bool readerStarted = false;
+        readerThread = new(ReadLoop) { IsBackground = true, Name = $"parley-pty-read-{sessionId}" };
+        var slaveFd = -1;
+        var readerStarted = false;
         try
         {
             var winsize = new PosixPtyNative.Winsize { row = checked((ushort)rows), column = checked((ushort)columns) };
@@ -73,7 +73,7 @@ public sealed partial class PosixPtySession : IPtySession
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "openpty failed.");
             }
 
-            int pid = PosixPtyNative.Fork();
+            var pid = PosixPtyNative.Fork();
             if (pid < 0)
             {
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "fork failed.");
@@ -95,7 +95,7 @@ public sealed partial class PosixPtySession : IPtySession
                     PosixPtyNative.Close(slaveFd);
                 }
 
-                foreach ((string key, string value) in environment)
+                foreach (var (key, value) in environment)
                 {
                     if (PosixPtyNative.Setenv(key, value, 1) != 0)
                     {
@@ -172,15 +172,15 @@ public sealed partial class PosixPtySession : IPtySession
 
     private void ReadLoop()
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(ReadBufferSize);
+        var buffer = ArrayPool<byte>.Shared.Rent(ReadBufferSize);
         try
         {
             while (true)
             {
-                nint bytesRead = PosixPtyNative.Read(masterFd, buffer, (nuint)ReadBufferSize);
+                var bytesRead = PosixPtyNative.Read(masterFd, buffer, (nuint)ReadBufferSize);
                 if (bytesRead < 0)
                 {
-                    int error = Marshal.GetLastPInvokeError();
+                    var error = Marshal.GetLastPInvokeError();
                     if (error == 4) // EINTR: a signal interrupted the read, not the stream.
                     {
                         continue;
@@ -272,10 +272,10 @@ public sealed partial class PosixPtySession : IPtySession
             return ValueTask.CompletedTask;
         }
 
-        byte[] payload = bytes.ToArray();
-        return new ValueTask(Task.Run(() =>
+        var payload = bytes.ToArray();
+        return new(Task.Run(() =>
         {
-            nint written = PosixPtyNative.Write(masterFd, payload, (nuint)payload.Length);
+            var written = PosixPtyNative.Write(masterFd, payload, (nuint)payload.Length);
             if (written < 0)
             {
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "Writing PTY input failed.");
@@ -309,7 +309,7 @@ public sealed partial class PosixPtySession : IPtySession
     {
         ArgumentNullException.ThrowIfNull(signalName);
 
-        int signal = signalName.ToUpperInvariant() switch
+        var signal = signalName.ToUpperInvariant() switch
         {
             "SIGINT" => 2,
             "SIGTERM" => PosixPtyNative.Sigterm,
@@ -332,7 +332,7 @@ public sealed partial class PosixPtySession : IPtySession
     {
         lock (lifecycleLock)
         {
-            return new ValueTask(disposeTask ??= DisposeCoreAsync());
+            return new(disposeTask ??= DisposeCoreAsync());
         }
     }
 

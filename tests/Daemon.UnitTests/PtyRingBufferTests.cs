@@ -48,7 +48,7 @@ public sealed class PtyRingBufferTests
         using var buffer = new PtyRingBuffer(4);
         buffer.Write(Encoding.ASCII.GetBytes("ab"));
         var live = new List<byte>();
-        using IDisposable subscription = buffer.SubscribeOutput(chunk => live.AddRange(chunk.Span), null, out _);
+        using var subscription = buffer.SubscribeOutput(chunk => live.AddRange(chunk.Span), null, out _);
 
         buffer.Write(Encoding.ASCII.GetBytes("cdefghi"));
         Assert.Equal("cdefghi", Encoding.ASCII.GetString(live.ToArray()));
@@ -177,14 +177,14 @@ public sealed class PtyRingBufferTests
         buffer.Write(Encoding.ASCII.GetBytes("hello "));
 
         var live = new System.Collections.Generic.List<byte>();
-        using IDisposable subscription = buffer.SubscribeOutput(
+        using var subscription = buffer.SubscribeOutput(
             chunk => live.AddRange(chunk.Span),
             onExited: null,
-            out byte[] snapshot);
+            out var snapshot);
 
         Assert.Equal("hello ", Encoding.ASCII.GetString(snapshot));
 
-        byte[] world = Encoding.ASCII.GetBytes("world");
+        var world = Encoding.ASCII.GetBytes("world");
         buffer.Write(world);
 
         Assert.Equal("world", Encoding.ASCII.GetString(live.ToArray()));
@@ -199,10 +199,10 @@ public sealed class PtyRingBufferTests
         buffer.NotifyExited(3);
 
         int? observed = null;
-        IDisposable subscription = buffer.SubscribeOutput(
+        var subscription = buffer.SubscribeOutput(
             _ => { },
             code => observed = code,
-            out byte[] snapshot);
+            out var snapshot);
 
         Assert.Equal("done", Encoding.ASCII.GetString(snapshot));
         Assert.Equal(3, observed);
@@ -217,10 +217,10 @@ public sealed class PtyRingBufferTests
     public void SubscribeOutput_TrailingFragment_IsDeliveredOnceBeforeFutureLiveBytes(string text, int split)
     {
         using var buffer = new PtyRingBuffer(64);
-        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        var bytes = Encoding.UTF8.GetBytes(text);
         buffer.Write(bytes.AsMemory(0, split));
         var live = new List<byte>();
-        using IDisposable subscription = buffer.SubscribeOutput(chunk => live.AddRange(chunk.Span), null, out byte[] snapshot);
+        using var subscription = buffer.SubscribeOutput(chunk => live.AddRange(chunk.Span), null, out var snapshot);
         Assert.Equal("a", Encoding.UTF8.GetString(snapshot));
 
         buffer.Write(bytes.AsMemory(split));
@@ -234,22 +234,22 @@ public sealed class PtyRingBufferTests
         using var buffer = new PtyRingBuffer(64);
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        using IDisposable blocker = buffer.SubscribeOutput(_ =>
+        using var blocker = buffer.SubscribeOutput(_ =>
         {
             entered.Set();
             Assert.True(release.Wait(TimeSpan.FromSeconds(5)));
         }, null, out _);
-        Task writer = Task.Run(() => buffer.Write(Encoding.ASCII.GetBytes("before")));
+        var writer = Task.Run(() => buffer.Write(Encoding.ASCII.GetBytes("before")));
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
         var live = new List<byte>();
         Task<(IDisposable Subscription, byte[] Snapshot)> attach = Task.Run(() =>
         {
-            IDisposable handle = buffer.SubscribeOutput(chunk => live.AddRange(chunk.Span), null, out byte[] replay);
+            var handle = buffer.SubscribeOutput(chunk => live.AddRange(chunk.Span), null, out var replay);
             return (handle, replay);
         });
         release.Set();
         await writer.WaitAsync(TimeSpan.FromSeconds(5));
-        (IDisposable subscription, byte[] snapshot) = await attach.WaitAsync(TimeSpan.FromSeconds(5));
+        var (subscription, snapshot) = await attach.WaitAsync(TimeSpan.FromSeconds(5));
         using (subscription)
         {
             buffer.Write(Encoding.ASCII.GetBytes("after"));
@@ -263,7 +263,7 @@ public sealed class PtyRingBufferTests
     {
         using var buffer = new PtyRingBuffer(64);
         var observations = new List<string>();
-        using IDisposable subscription = buffer.SubscribeOutput(chunk => observations.Add(Encoding.UTF8.GetString(chunk.Span)), code => observations.Add($"exit:{code}"), out _);
+        using var subscription = buffer.SubscribeOutput(chunk => observations.Add(Encoding.UTF8.GetString(chunk.Span)), code => observations.Add($"exit:{code}"), out _);
         buffer.Write(Encoding.ASCII.GetBytes("final"));
         buffer.NotifyExited(17);
         buffer.NotifyExited(99);

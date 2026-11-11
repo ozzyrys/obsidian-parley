@@ -11,19 +11,10 @@ namespace Parley.Cli;
 
 public static class CliRunner
 {
-    public static Task<int> RunAsync(
-        string[] args,
-        TextWriter stdout,
-        TextWriter stderr,
-        CancellationToken ct) =>
-        RunAsync(args, stdout, stderr, options: null, ct);
+    public static Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+        => RunAsync(args, stdout, stderr, options: null, ct);
 
-    public static async Task<int> RunAsync(
-        string[] args,
-        TextWriter stdout,
-        TextWriter stderr,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CliEnvironmentOptions? options, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(stdout);
@@ -61,6 +52,7 @@ public static class CliRunner
         catch (Exception ex)
         {
             await stderr.WriteLineAsync($"error: {ex.Message}").ConfigureAwait(false);
+
             return 1;
         }
     }
@@ -113,11 +105,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunSkillAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunSkillAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         if (args.Length == 0)
         {
@@ -142,7 +130,7 @@ public static class CliRunner
         }
 
         AgentSkillInstaller installer = new(ParleyServerApp.GetBinaryVersion());
-        SkillInstallStatusDto status = subVerb switch
+        var status = subVerb switch
         {
             "status" => installer.GetStatus(),
             "install" => await installer.InstallOrUpdateAsync(ct).ConfigureAwait(false),
@@ -152,14 +140,14 @@ public static class CliRunner
 
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(status, ParleyJsonContext.Default.SkillInstallStatusDto);
+            var json = JsonSerializer.Serialize(status, ParleyJsonContext.Default.SkillInstallStatusDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
         {
-            foreach (SkillTargetStatusDto target in status.Targets)
+            foreach (var target in status.Targets)
             {
-                string state = !target.Installed ? "missing" : target.UpToDate ? "up-to-date" : $"stale ({target.InstalledVersion})";
+                var state = !target.Installed ? "missing" : target.UpToDate ? "up-to-date" : $"stale ({target.InstalledVersion})";
                 await stdout.WriteLineAsync($"[{state}] {target.Agent}: {target.Path}").ConfigureAwait(false);
             }
         }
@@ -167,11 +155,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunBatchAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunBatchAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         if (args.Length == 0 || !string.Equals(args[0], "get", StringComparison.Ordinal))
         {
@@ -247,11 +231,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static Task<int> RunThreadAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static Task<int> RunThreadAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         if (args.Length == 0)
         {
@@ -275,11 +255,7 @@ public static class CliRunner
         };
     }
 
-    private static async Task<int> RunThreadListAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadListAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         string? file = null;
         string? status = null;
@@ -330,11 +306,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunThreadGetAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadGetAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         string? threadId = null;
         string? vaultArg = null;
@@ -400,11 +372,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunThreadDeleteAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadDeleteAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         string? threadId = null;
         string? vaultArg = null;
@@ -459,11 +427,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunThreadReplyAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadReplyAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         string? threadId = null;
         string? body = null;
@@ -552,11 +516,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunThreadSuggestAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadSuggestAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         string? threadId = null;
         string? replace = null;
@@ -650,12 +610,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunThreadResolveAsync(
-        string[] args,
-        bool resolved,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadResolveAsync(string[] args, bool resolved, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         var verbName = resolved ? "resolve" : "reopen";
         string? threadId = null;
@@ -730,11 +685,7 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<int> RunThreadAddAsync(
-        string[] args,
-        TextWriter stdout,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunThreadAddAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
     {
         string? filePath = null;
         string? quote = null;
@@ -819,19 +770,13 @@ public static class CliRunner
             throw new ParleyValidationException("Option '--file <relpath>' is required for 'parley thread add'.");
         }
 
-        var resolvedBody = await ResolveInputTextAsync(
-            body,
-            bodyFile,
-            readStdin,
-            options?.Stdin,
-            "comment body (--body, --body-file, or --stdin)",
-            ct).ConfigureAwait(false);
+        var resolvedBody = await ResolveInputTextAsync(body, bodyFile, readStdin, options?.Stdin, "comment body (--body, --body-file, or --stdin)", ct).ConfigureAwait(false);
 
         ThreadAnchor? explicitAnchor = null;
 
         if (!string.IsNullOrWhiteSpace(elementsRaw))
         {
-            string[] ids = elementsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var ids = elementsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
             if (ids.Length == 0)
             {
@@ -842,18 +787,18 @@ public static class CliRunner
             {
                 Status = AnchorStatus.Attached,
                 ElementIds = ids,
-                FallbackBounds = new BoundingBox { X = 0, Y = 0, W = 0, H = 0 }
+                FallbackBounds = new() { X = 0, Y = 0, W = 0, H = 0 }
             };
         }
         else if (!string.IsNullOrWhiteSpace(regionRaw))
         {
-            string[] parts = regionRaw.Split(',', StringSplitOptions.TrimEntries);
+            var parts = regionRaw.Split(',', StringSplitOptions.TrimEntries);
 
             if (parts.Length != 4 ||
-                !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
-                !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
-                !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double w) ||
-                !double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double h))
+                !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var x) ||
+                !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var y) ||
+                !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var w) ||
+                !double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var h))
             {
                 throw new ParleyValidationException("Option '--region' expects normalized 'x,y,w,h' coordinates.");
             }
@@ -868,8 +813,8 @@ public static class CliRunner
             };
         }
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
 
         CreateThreadRequest request = new()
         {
@@ -886,11 +831,11 @@ public static class CliRunner
             SuggestedReplacement = suggest
         };
 
-        ThreadSummaryDto created = await client.CreateThreadAsync(vaultId, request, ct).ConfigureAwait(false);
+        var created = await client.CreateThreadAsync(vaultId, request, ct).ConfigureAwait(false);
 
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(created, ParleyJsonContext.Default.ThreadSummaryDto);
+            var json = JsonSerializer.Serialize(created, ParleyJsonContext.Default.ThreadSummaryDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
@@ -901,16 +846,9 @@ public static class CliRunner
         return 0;
     }
 
-    private static async Task<string> ResolveInputTextAsync(
-        string? inlineValue,
-        string? filePath,
-        bool useStdin,
-        TextReader? overrideStdin,
-        string label,
-        CancellationToken ct,
-        bool preserveWhitespace = false)
+    private static async Task<string> ResolveInputTextAsync(string? inlineValue, string? filePath, bool useStdin, TextReader? overrideStdin, string label, CancellationToken ct, bool preserveWhitespace = false)
     {
-        int sources = (inlineValue is not null ? 1 : 0) +
+        var sources = (inlineValue is not null ? 1 : 0) +
                       (!string.IsNullOrWhiteSpace(filePath) ? 1 : 0) +
                       (useStdin ? 1 : 0);
 
@@ -941,7 +879,7 @@ public static class CliRunner
         }
         else
         {
-            TextReader reader = overrideStdin ?? Console.In;
+            var reader = overrideStdin ?? Console.In;
             raw = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
 
             if (preserveWhitespace && raw.EndsWith("\r\n", StringComparison.Ordinal))
@@ -979,10 +917,10 @@ public static class CliRunner
         return args[index];
     }
 
-    private static bool IsHelpFlag(string arg) =>
-        string.Equals(arg, "--help", StringComparison.Ordinal) ||
-        string.Equals(arg, "-h", StringComparison.Ordinal) ||
-        string.Equals(arg, "help", StringComparison.Ordinal);
+    private static bool IsHelpFlag(string arg)
+        => string.Equals(arg, "--help", StringComparison.Ordinal) ||
+           string.Equals(arg, "-h", StringComparison.Ordinal) ||
+           string.Equals(arg, "help", StringComparison.Ordinal);
 
     private static int FailUsage(TextWriter stderr, string message)
     {

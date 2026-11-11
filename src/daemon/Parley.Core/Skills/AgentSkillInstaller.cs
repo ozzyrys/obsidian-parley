@@ -59,10 +59,10 @@ When asked to review a vault file and leave inline comments:
     {
         var targets = new List<SkillTargetStatusDto>(Targets.Length);
 
-        foreach ((string agent, string relativePath) in Targets)
+        foreach (var (agent, relativePath) in Targets)
         {
-            string fullPath = Path.Combine(homeDirectory, relativePath);
-            bool installed = File.Exists(fullPath);
+            var fullPath = Path.Combine(homeDirectory, relativePath);
+            var installed = File.Exists(fullPath);
             string? installedVersion = null;
 
             if (installed)
@@ -77,7 +77,7 @@ When asked to review a vault file and leave inline comments:
                 }
             }
 
-            targets.Add(new SkillTargetStatusDto
+            targets.Add(new()
             {
                 Agent = agent,
                 Path = fullPath,
@@ -87,7 +87,7 @@ When asked to review a vault file and leave inline comments:
             });
         }
 
-        return new SkillInstallStatusDto
+        return new()
         {
             BinaryVersion = binaryVersion,
             Targets = targets
@@ -96,18 +96,18 @@ When asked to review a vault file and leave inline comments:
 
     public async Task<SkillInstallStatusDto> InstallOrUpdateAsync(CancellationToken cancellationToken = default)
     {
-        string content = BuildSkillMarkdown(binaryVersion);
+        var content = BuildSkillMarkdown(binaryVersion);
 
-        foreach ((_, string relativePath) in Targets)
+        foreach (var (_, relativePath) in Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string fullPath = Path.Combine(homeDirectory, relativePath);
+            var fullPath = Path.Combine(homeDirectory, relativePath);
 
             if (File.Exists(fullPath))
             {
                 try
                 {
-                    string? existingVersion = ParseSkillVersion(File.ReadAllText(fullPath));
+                    var existingVersion = ParseSkillVersion(File.ReadAllText(fullPath));
 
                     if (string.Equals(existingVersion, binaryVersion, StringComparison.Ordinal))
                     {
@@ -129,10 +129,10 @@ When asked to review a vault file and leave inline comments:
 
     public Task<SkillInstallStatusDto> RemoveAllAsync(CancellationToken cancellationToken = default)
     {
-        foreach ((_, string relativePath) in Targets)
+        foreach (var (_, relativePath) in Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string fullPath = Path.Combine(homeDirectory, relativePath);
+            var fullPath = Path.Combine(homeDirectory, relativePath);
 
             if (File.Exists(fullPath))
             {
@@ -140,7 +140,7 @@ When asked to review a vault file and leave inline comments:
             }
 
             // Remove the 'parley' skill directory only when empty; never touch parent skills/ or sibling skills.
-            string skillDir = Path.GetDirectoryName(fullPath)!;
+            var skillDir = Path.GetDirectoryName(fullPath)!;
 
             if (Directory.Exists(skillDir) && !Directory.EnumerateFileSystemEntries(skillDir).Any())
             {
@@ -155,17 +155,17 @@ When asked to review a vault file and leave inline comments:
 
     private static string? ParseSkillVersion(string content)
     {
-        foreach (string line in content.Split('\n'))
+        foreach (var line in content.Split('\n'))
         {
-            string trimmed = line.Trim();
+            var trimmed = line.Trim();
 
             if (!trimmed.StartsWith(VersionCommentPrefix, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            int end = trimmed.IndexOf("-->", StringComparison.Ordinal);
-            string version = trimmed[VersionCommentPrefix.Length..(end > 0 ? end : trimmed.Length)].Trim();
+            var end = trimmed.IndexOf("-->", StringComparison.Ordinal);
+            var version = trimmed[VersionCommentPrefix.Length..(end > 0 ? end : trimmed.Length)].Trim();
 
             return version.Length > 0 ? version : null;
         }
@@ -180,7 +180,7 @@ When asked to review a vault file and leave inline comments:
             return Path.GetFullPath(overridePath);
         }
 
-        string? envHome = Environment.GetEnvironmentVariable("PARLEY_SKILLS_HOME");
+        var envHome = Environment.GetEnvironmentVariable("PARLEY_SKILLS_HOME");
 
         if (!string.IsNullOrWhiteSpace(envHome))
         {

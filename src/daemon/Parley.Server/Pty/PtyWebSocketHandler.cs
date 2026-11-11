@@ -24,7 +24,7 @@ public static class PtyWebSocketHandler
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A stopped process must not leave native cleanup waiting forever on a client
         // that no longer reads. Healthy clients still get all output before exited.
-        using CancellationTokenRegistration stoppingRegistration = session.Stopping.Register(() => linkedCts.CancelAfter(TimeSpan.FromSeconds(5)));
+        using var stoppingRegistration = session.Stopping.Register(() => linkedCts.CancelAfter(TimeSpan.FromSeconds(5)));
         using var backpressure = new BackpressureGate(session.Stopping);
         var channel = Channel.CreateBounded<OutputChunk>(new BoundedChannelOptions(512)
         {
@@ -34,23 +34,23 @@ public static class PtyWebSocketHandler
         });
         var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         IDisposable? subscription = null;
-        Task sendTask = Task.CompletedTask;
-        Task receiveTask = Task.CompletedTask;
+        var sendTask = Task.CompletedTask;
+        var receiveTask = Task.CompletedTask;
 
         try
         {
             subscription = session.SubscribeOutput(chunk =>
             {
-                for (int offset = 0; offset < chunk.Length; offset += ReplayChunkSize)
+                for (var offset = 0; offset < chunk.Length; offset += ReplayChunkSize)
                 {
-                    int length = Math.Min(ReplayChunkSize, chunk.Length - offset);
-                    byte[] buffer = ArrayPool<byte>.Shared.Rent(length + 1);
-                    bool queued = false;
+                    var length = Math.Min(ReplayChunkSize, chunk.Length - offset);
+                    var buffer = ArrayPool<byte>.Shared.Rent(length + 1);
+                    var queued = false;
                     try
                     {
                         buffer[0] = 0x00;
                         chunk.Span.Slice(offset, length).CopyTo(buffer.AsSpan(1));
-                        channel.Writer.WriteAsync(new OutputChunk(buffer, length + 1), linkedCts.Token).AsTask().GetAwaiter().GetResult();
+                        channel.Writer.WriteAsync(new(buffer, length + 1), linkedCts.Token).AsTask().GetAwaiter().GetResult();
                         queued = true;
                     }
                     catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
@@ -73,13 +73,13 @@ public static class PtyWebSocketHandler
             {
                 exitedTcs.TrySetResult(code);
                 channel.Writer.TryComplete();
-            }, out byte[] snapshot);
+            }, out var snapshot);
 
             // Acks must be received during replay too, otherwise a full scrollback can
             // exhaust the window before the live pump has even started.
             receiveTask = ReceiveInboundAsync(webSocket, session, backpressure.Ack, linkedCts.Token);
             sendTask = PumpOutboundAsync(webSocket, session, replay ? snapshot : null, channel.Reader, exitedTcs.Task, backpressure, linkedCts.Token);
-            Task completed = await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
+            var completed = await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
             await completed.ConfigureAwait(false);
             if (completed == sendTask && !receiveTask.IsCompleted)
             {
@@ -122,7 +122,7 @@ public static class PtyWebSocketHandler
             }
             finally
             {
-                while (channel.Reader.TryRead(out OutputChunk chunk))
+                while (channel.Reader.TryRead(out var chunk))
                 {
                     ArrayPool<byte>.Shared.Return(chunk.Buffer);
                 }
@@ -156,7 +156,7 @@ public static class PtyWebSocketHandler
     {
         if (snapshot is not null)
         {
-            await SendControlAsync(webSocket, new PtyControlFrame
+            await SendControlAsync(webSocket, new()
             {
                 Type = "replay_start",
                 BufferedBytes = snapshot.Length,
@@ -164,13 +164,13 @@ public static class PtyWebSocketHandler
                 Rows = session.Rows
             }, cancellationToken).ConfigureAwait(false);
 
-            byte[] frame = ArrayPool<byte>.Shared.Rent(ReplayChunkSize + 1);
+            var frame = ArrayPool<byte>.Shared.Rent(ReplayChunkSize + 1);
             try
             {
                 frame[0] = 0x00;
-                for (int offset = 0; offset < snapshot.Length; offset += ReplayChunkSize)
+                for (var offset = 0; offset < snapshot.Length; offset += ReplayChunkSize)
                 {
-                    int length = Math.Min(ReplayChunkSize, snapshot.Length - offset);
+                    var length = Math.Min(ReplayChunkSize, snapshot.Length - offset);
                     snapshot.AsSpan(offset, length).CopyTo(frame.AsSpan(1));
                     await backpressure.ReserveAsync(length, cancellationToken).ConfigureAwait(false);
                     await webSocket.SendAsync(frame.AsMemory(0, length + 1), WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
@@ -181,12 +181,12 @@ public static class PtyWebSocketHandler
                 ArrayPool<byte>.Shared.Return(frame);
             }
 
-            await SendControlAsync(webSocket, new PtyControlFrame { Type = "replay_end" }, cancellationToken).ConfigureAwait(false);
+            await SendControlAsync(webSocket, new() { Type = "replay_end" }, cancellationToken).ConfigureAwait(false);
         }
 
         while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            while (reader.TryRead(out OutputChunk chunk))
+            while (reader.TryRead(out var chunk))
             {
                 try
                 {
@@ -200,8 +200,8 @@ public static class PtyWebSocketHandler
             }
         }
 
-        int exitCode = await exitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-        await SendControlAsync(webSocket, new PtyControlFrame { Type = "exited", ExitCode = exitCode }, cancellationToken).ConfigureAwait(false);
+        var exitCode = await exitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await SendControlAsync(webSocket, new() { Type = "exited", ExitCode = exitCode }, cancellationToken).ConfigureAwait(false);
         await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session exited", cancellationToken).ConfigureAwait(false);
     }
 
@@ -211,13 +211,13 @@ public static class PtyWebSocketHandler
         Action<long> onAck,
         CancellationToken cancellationToken)
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(MaxInboundMessage);
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxInboundMessage);
 
         try
         {
             while ((webSocket.State is WebSocketState.Open or WebSocketState.CloseSent) && !cancellationToken.IsCancellationRequested)
             {
-                int filled = 0;
+                var filled = 0;
                 ValueWebSocketReceiveResult result;
 
                 do
@@ -243,7 +243,7 @@ public static class PtyWebSocketHandler
                     continue;
                 }
 
-                byte frameType = buffer[0];
+                var frameType = buffer[0];
 
                 if (frameType == 0x00)
                 {
@@ -266,7 +266,7 @@ public static class PtyWebSocketHandler
 
     private static void DispatchControlFrame(IPtySession session, ReadOnlySpan<byte> json, Action<long> onAck)
     {
-        PtyControlFrame? control = JsonSerializer.Deserialize(json, ParleyServerJsonContext.Compact.PtyControlFrame);
+        var control = JsonSerializer.Deserialize(json, ParleyServerJsonContext.Compact.PtyControlFrame);
         if (control is null)
         {
             return;
@@ -332,7 +332,7 @@ public static class PtyWebSocketHandler
             {
                 lock (syncLock)
                 {
-                    long unacked = sent - acked;
+                    var unacked = sent - acked;
                     if (stopping.IsCancellationRequested || ((!paused || unacked < ResumeWatermark) && unacked + length <= HighWatermark))
                     {
                         paused = false;

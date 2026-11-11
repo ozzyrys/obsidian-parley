@@ -37,12 +37,12 @@ public sealed class AgentSkillInstallerTests : IDisposable
     [Fact]
     public void GetStatus_FreshHome_ReportsAllTargetsMissing()
     {
-        SkillInstallStatusDto status = NewInstaller("1.0.0").GetStatus();
+        var status = NewInstaller("1.0.0").GetStatus();
 
         Assert.Equal("1.0.0", status.BinaryVersion);
         Assert.Equal(3, status.Targets.Count);
 
-        foreach (SkillTargetStatusDto target in status.Targets)
+        foreach (var target in status.Targets)
         {
             Assert.False(target.Installed);
             Assert.Null(target.InstalledVersion);
@@ -57,11 +57,11 @@ public sealed class AgentSkillInstallerTests : IDisposable
     [Fact]
     public async Task Install_FreshHome_WritesAllThreeTargetsWithVersionStamp()
     {
-        SkillInstallStatusDto status = await NewInstaller("1.2.3").InstallOrUpdateAsync();
+        var status = await NewInstaller("1.2.3").InstallOrUpdateAsync();
 
         Assert.Equal(3, status.Targets.Count);
 
-        foreach (SkillTargetStatusDto target in status.Targets)
+        foreach (var target in status.Targets)
         {
             Assert.True(target.Installed);
             Assert.True(target.UpToDate);
@@ -69,7 +69,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
             Assert.True(File.Exists(target.Path));
         }
 
-        string content = File.ReadAllText(AgentsTargetPath(tempHome));
+        var content = File.ReadAllText(AgentsTargetPath(tempHome));
         Assert.StartsWith("---\nname: parley\n", content, StringComparison.Ordinal);
         Assert.Contains("<!-- skill-version: 1.2.3 -->", content, StringComparison.Ordinal);
         Assert.Contains("parley batch get <batch-id>", content, StringComparison.Ordinal);
@@ -78,16 +78,16 @@ public sealed class AgentSkillInstallerTests : IDisposable
     [Fact]
     public async Task Install_SameVersion_IsIdempotent_NoRewrite()
     {
-        AgentSkillInstaller installer = NewInstaller("1.0.0");
+        var installer = NewInstaller("1.0.0");
         await installer.InstallOrUpdateAsync();
 
-        string path = AgentsTargetPath(tempHome);
+        var path = AgentsTargetPath(tempHome);
         File.AppendAllText(path, "\n<!-- local-note: do not clobber -->\n");
 
-        SkillInstallStatusDto status = await installer.InstallOrUpdateAsync();
+        var status = await installer.InstallOrUpdateAsync();
 
         Assert.True(status.Targets.All(t => t.UpToDate));
-        string content = File.ReadAllText(path);
+        var content = File.ReadAllText(path);
         Assert.Contains("<!-- local-note: do not clobber -->", content, StringComparison.Ordinal);
     }
 
@@ -96,14 +96,14 @@ public sealed class AgentSkillInstallerTests : IDisposable
     {
         await NewInstaller("1.0.0").InstallOrUpdateAsync();
 
-        SkillInstallStatusDto status = await NewInstaller("2.0.0").InstallOrUpdateAsync();
+        var status = await NewInstaller("2.0.0").InstallOrUpdateAsync();
 
-        foreach (SkillTargetStatusDto target in status.Targets)
+        foreach (var target in status.Targets)
         {
             Assert.Equal("2.0.0", target.InstalledVersion);
             Assert.True(target.UpToDate);
 
-            string content = File.ReadAllText(target.Path);
+            var content = File.ReadAllText(target.Path);
             Assert.Contains("<!-- skill-version: 2.0.0 -->", content, StringComparison.Ordinal);
             Assert.DoesNotContain("<!-- skill-version: 1.0.0 -->", content, StringComparison.Ordinal);
         }
@@ -114,13 +114,13 @@ public sealed class AgentSkillInstallerTests : IDisposable
     {
         await NewInstaller("1.0.0").InstallOrUpdateAsync();
 
-        string siblingDir = Path.Combine(tempHome, ".agents", "skills", "other-skill");
+        var siblingDir = Path.Combine(tempHome, ".agents", "skills", "other-skill");
         Directory.CreateDirectory(siblingDir);
         File.WriteAllText(Path.Combine(siblingDir, "SKILL.md"), "sibling skill");
 
-        SkillInstallStatusDto status = await NewInstaller("1.0.0").RemoveAllAsync();
+        var status = await NewInstaller("1.0.0").RemoveAllAsync();
 
-        foreach (SkillTargetStatusDto target in status.Targets)
+        foreach (var target in status.Targets)
         {
             Assert.False(target.Installed);
             Assert.False(File.Exists(target.Path));
@@ -134,7 +134,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
     [Fact]
     public async Task Remove_EmptyHome_IsNoOp()
     {
-        SkillInstallStatusDto status = await NewInstaller("1.0.0").RemoveAllAsync();
+        var status = await NewInstaller("1.0.0").RemoveAllAsync();
 
         Assert.True(status.Targets.All(t => !t.Installed));
     }
@@ -142,14 +142,14 @@ public sealed class AgentSkillInstallerTests : IDisposable
     [Fact]
     public async Task HomeResolution_PrefersEnvironmentVariableOverUserProfile()
     {
-        string envHome = Path.Combine(tempHome, "env-home");
+        var envHome = Path.Combine(tempHome, "env-home");
         Directory.CreateDirectory(envHome);
 
         Environment.SetEnvironmentVariable("PARLEY_SKILLS_HOME", envHome);
         try
         {
             AgentSkillInstaller installer = new("9.9.9");
-            SkillInstallStatusDto status = await installer.InstallOrUpdateAsync();
+            var status = await installer.InstallOrUpdateAsync();
 
             Assert.True(status.Targets.All(t => t.Path.StartsWith(envHome, StringComparison.Ordinal)));
             Assert.True(File.Exists(Path.Combine(envHome, ".agents", "skills", "parley", "SKILL.md")));

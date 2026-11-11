@@ -21,20 +21,20 @@ public static class WordDiffEngine
 
         if (string.Equals(oldText, replacementText, StringComparison.Ordinal))
         {
-            return [new DiffSpan { Kind = DiffSpanKind.Equal, Text = oldText }];
+            return [new() { Kind = DiffSpanKind.Equal, Text = oldText }];
         }
 
         if (oldText.Length == 0)
         {
-            return [new DiffSpan { Kind = DiffSpanKind.Insert, Text = replacementText }];
+            return [new() { Kind = DiffSpanKind.Insert, Text = replacementText }];
         }
 
         if (replacementText.Length == 0)
         {
-            return [new DiffSpan { Kind = DiffSpanKind.Delete, Text = oldText }];
+            return [new() { Kind = DiffSpanKind.Delete, Text = oldText }];
         }
 
-        DiffResult diff = Differ.Instance.CreateDiffs(
+        var diff = Differ.Instance.CreateDiffs(
             oldText,
             replacementText,
             ignoreWhiteSpace: false,
@@ -48,6 +48,42 @@ public static class WordDiffEngine
         var spans = new List<DiffSpan>(blocks.Count * 3 + 1);
         var buffer = new StringBuilder();
         DiffSpanKind? currentKind = null;
+
+        var oldIndex = 0;
+
+        foreach(var block in blocks)
+        {
+            while (oldIndex < block.DeleteStartA)
+            {
+                AppendToken(DiffSpanKind.Equal, oldPieces[oldIndex]);
+                oldIndex++;
+            }
+
+            for (var d = 0; d < block.DeleteCountA; d++)
+            {
+                AppendToken(DiffSpanKind.Delete, oldPieces[block.DeleteStartA + d]);
+            }
+
+            oldIndex = block.DeleteStartA + block.DeleteCountA;
+
+            for (var ins = 0; ins < block.InsertCountB; ins++)
+            {
+                AppendToken(DiffSpanKind.Insert, newPieces[block.InsertStartB + ins]);
+            }
+        }
+
+        while (oldIndex < oldPieces.Length)
+        {
+            AppendToken(DiffSpanKind.Equal, oldPieces[oldIndex]);
+            oldIndex++;
+        }
+
+        if (currentKind.HasValue && buffer.Length > 0)
+        {
+            spans.Add(new() { Kind = currentKind.Value, Text = buffer.ToString() });
+        }
+
+        return spans;
 
         void AppendToken(DiffSpanKind kind, string token)
         {
@@ -65,51 +101,13 @@ public static class WordDiffEngine
 
             if (currentKind.HasValue && buffer.Length > 0)
             {
-                spans.Add(new DiffSpan { Kind = currentKind.Value, Text = buffer.ToString() });
+                spans.Add(new() { Kind = currentKind.Value, Text = buffer.ToString() });
                 buffer.Clear();
             }
 
             currentKind = kind;
             buffer.Append(token);
         }
-
-        int oldIndex = 0;
-
-        for (int b = 0; b < blocks.Count; b++)
-        {
-            DiffBlock block = blocks[b];
-
-            while (oldIndex < block.DeleteStartA)
-            {
-                AppendToken(DiffSpanKind.Equal, oldPieces[oldIndex]);
-                oldIndex++;
-            }
-
-            for (int d = 0; d < block.DeleteCountA; d++)
-            {
-                AppendToken(DiffSpanKind.Delete, oldPieces[block.DeleteStartA + d]);
-            }
-
-            oldIndex = block.DeleteStartA + block.DeleteCountA;
-
-            for (int ins = 0; ins < block.InsertCountB; ins++)
-            {
-                AppendToken(DiffSpanKind.Insert, newPieces[block.InsertStartB + ins]);
-            }
-        }
-
-        while (oldIndex < oldPieces.Length)
-        {
-            AppendToken(DiffSpanKind.Equal, oldPieces[oldIndex]);
-            oldIndex++;
-        }
-
-        if (currentKind.HasValue && buffer.Length > 0)
-        {
-            spans.Add(new DiffSpan { Kind = currentKind.Value, Text = buffer.ToString() });
-        }
-
-        return spans;
     }
 
     private sealed class WordWhitespacePunctuationChunker : IChunker
@@ -122,16 +120,16 @@ public static class WordDiffEngine
             }
 
             var tokens = new List<string>(Math.Max(4, text.Length / 4));
-            int i = 0;
-            int len = text.Length;
+            var i = 0;
+            var len = text.Length;
 
             while (i < len)
             {
-                char ch = text[i];
+                var ch = text[i];
 
                 if (IsWordChar(ch))
                 {
-                    int start = i;
+                    var start = i;
                     i++;
 
                     while (i < len && IsWordChar(text[i]))
@@ -158,7 +156,7 @@ public static class WordDiffEngine
                     }
                     else
                     {
-                        int start = i;
+                        var start = i;
                         i++;
 
                         while (i < len && char.IsWhiteSpace(text[i]) && text[i] != '\r' && text[i] != '\n')

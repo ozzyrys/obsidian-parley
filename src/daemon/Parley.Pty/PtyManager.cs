@@ -14,7 +14,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
 
     public IReadOnlyList<IPtySession> ListSessions(string? vaultId = null)
     {
-        IEnumerable<IPtySession> source = string.IsNullOrWhiteSpace(vaultId)
+        var source = string.IsNullOrWhiteSpace(vaultId)
             ? sessions.Values
             : sessions.Values.Where(s => s.VaultId == vaultId);
 
@@ -24,7 +24,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
     public IPtySession? GetSession(string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        return sessions.TryGetValue(sessionId, out IPtySession? session) ? session : null;
+        return sessions.TryGetValue(sessionId, out var session) ? session : null;
     }
 
     public Task<IPtySession> CreateSessionAsync(
@@ -48,13 +48,13 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         {
             throw new DirectoryNotFoundException($"Working directory '{workingDirectory}' does not exist.");
         }
-        string sessionId = IdGenerator.NewPtySessionId();
-        string resolvedUrl = daemonUrlProvider?.Invoke() ?? "http://127.0.0.1";
+        var sessionId = IdGenerator.NewPtySessionId();
+        var resolvedUrl = daemonUrlProvider?.Invoke() ?? "http://127.0.0.1";
         var environment = EnvironmentBuilder.Build(vaultId, sessionId, vaultRoot, resolvedUrl, daemonToken ?? string.Empty);
 
         if (environmentOverrides is not null)
         {
-            foreach ((string key, string value) in environmentOverrides)
+            foreach (var (key, value) in environmentOverrides)
             {
                 environment[key] = value;
             }
@@ -84,7 +84,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
 
-        if (!sessions.TryRemove(sessionId, out IPtySession? session))
+        if (!sessions.TryRemove(sessionId, out var session))
         {
             return false;
         }
@@ -98,7 +98,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         IPtySession[] all = [.. sessions.Values];
 
         List<Exception>? errors = null;
-        foreach (IPtySession session in all)
+        foreach (var session in all)
         {
             try
             {
@@ -131,7 +131,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         Dictionary<string, string> environment,
         Action<IPtySession> onStateChanged)
     {
-        string commandLine = ResolveDefaultCommandLine(shellOrCommand, workingDirectory, environment);
+        var commandLine = ResolveDefaultCommandLine(shellOrCommand, workingDirectory, environment);
 
         return new ConPtySession(
             sessionId,
@@ -158,7 +158,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         Dictionary<string, string> environment,
         Action<IPtySession> onStateChanged)
     {
-        string[] argv = ResolveDefaultArgv(shellOrCommand);
+        var argv = ResolveDefaultArgv(shellOrCommand);
 
         return new PosixPtySession(
             sessionId,
@@ -189,14 +189,14 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         }
         else
         {
-            commandLine = environment.TryGetValue("ComSpec", out string? comSpec)
+            commandLine = environment.TryGetValue("ComSpec", out var comSpec)
                 ? $"\"{comSpec}\""
                 : "cmd.exe";
         }
 
         string command;
         string arguments;
-        int quoteEnd = commandLine.IndexOf('"', 1);
+        var quoteEnd = commandLine.IndexOf('"', 1);
         if (commandLine[0] == '"' && quoteEnd > 0)
         {
             command = commandLine[1..quoteEnd];
@@ -209,21 +209,21 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         }
         else
         {
-            int argumentStart = commandLine.IndexOfAny([' ', '\t']);
+            var argumentStart = commandLine.IndexOfAny([' ', '\t']);
             command = argumentStart < 0 ? commandLine : commandLine[..argumentStart];
             arguments = argumentStart < 0 ? string.Empty : commandLine[argumentStart..];
         }
 
-        string? executable = FindExecutable(command, workingDirectory, environment);
+        var executable = FindExecutable(command, workingDirectory, environment);
         if (executable is null)
         {
             return commandLine;
         }
 
-        string extension = Path.GetExtension(executable);
+        var extension = Path.GetExtension(executable);
         if (extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase))
         {
-            string commandInterpreter = environment.TryGetValue("ComSpec", out string? comSpec)
+            var commandInterpreter = environment.TryGetValue("ComSpec", out var comSpec)
                 ? comSpec
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
             return $"\"{commandInterpreter}\" /d /s /c \"\"{executable}\"{arguments}\"";
@@ -239,7 +239,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
             return SplitCommandLine(shellOrCommand);
         }
 
-        string? shell = Environment.GetEnvironmentVariable("SHELL");
+        var shell = Environment.GetEnvironmentVariable("SHELL");
 
         if (!string.IsNullOrWhiteSpace(shell) && File.Exists(shell))
         {
@@ -253,9 +253,9 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
     {
         var arguments = new List<string>();
         var current = new System.Text.StringBuilder();
-        bool quoted = false;
+        var quoted = false;
 
-        foreach (char c in commandLine)
+        foreach (var c in commandLine)
         {
             if (c == '"')
             {
@@ -285,9 +285,9 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
 
     private static string? FindExecutable(string name, string workingDirectory, IReadOnlyDictionary<string, string> environment)
     {
-        string[] extensions = Path.HasExtension(name)
+        var extensions = Path.HasExtension(name)
             ? [string.Empty]
-            : (environment.TryGetValue("PATHEXT", out string? pathExt) ? pathExt : ".COM;.EXE;.BAT;.CMD")
+            : (environment.TryGetValue("PATHEXT", out var pathExt) ? pathExt : ".COM;.EXE;.BAT;.CMD")
                 .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         if (Path.IsPathRooted(name) || name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar))
@@ -295,15 +295,15 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
             return FindInDirectory(workingDirectory);
         }
 
-        string? executable = FindInDirectory(workingDirectory);
+        var executable = FindInDirectory(workingDirectory);
         if (executable is not null)
         {
             return executable;
         }
 
-        if (environment.TryGetValue("PATH", out string? path))
+        if (environment.TryGetValue("PATH", out var path))
         {
-            foreach (string directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 executable = FindInDirectory(directory.Trim('"'));
                 if (executable is not null)
@@ -317,9 +317,9 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
 
         string? FindInDirectory(string directory)
         {
-            foreach (string extension in extensions)
+            foreach (var extension in extensions)
             {
-                string candidate = Path.Combine(workingDirectory, directory, name + extension);
+                var candidate = Path.Combine(workingDirectory, directory, name + extension);
                 if (File.Exists(candidate))
                 {
                     return Path.GetFullPath(candidate);

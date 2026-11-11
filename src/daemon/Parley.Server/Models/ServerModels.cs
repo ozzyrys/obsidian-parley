@@ -105,7 +105,7 @@ public sealed record PtyControlFrame
 [JsonSerializable(typeof(PtyControlFrame))]
 internal partial class ParleyServerJsonContext : JsonSerializerContext
 {
-    public static ParleyServerJsonContext Compact { get; } = new(new JsonSerializerOptions
+    public static ParleyServerJsonContext Compact { get; } = new(new()
     {
         WriteIndented = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.Never

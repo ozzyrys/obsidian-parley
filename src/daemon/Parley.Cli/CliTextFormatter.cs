@@ -7,15 +7,15 @@ internal static class CliTextFormatter
 {
     public static void WriteBatch(ReviewBatchManifest manifest, TextWriter writer)
     {
-        int total = manifest.Items.Count;
-        string itemNoun = total == 1 ? "item" : "items";
+        var total = manifest.Items.Count;
+        var itemNoun = total == 1 ? "item" : "items";
         writer.WriteLine($"BATCH {manifest.BatchId} ({total} {itemNoun}, vault: {manifest.VaultRoot})");
 
-        for (int i = 0; i < total; i++)
+        for (var i = 0; i < total; i++)
         {
             writer.WriteLine();
-            ReviewBatchItem item = manifest.Items[i];
-            CommentThread thread = item.Thread;
+            var item = manifest.Items[i];
+            var thread = item.Thread;
             writer.WriteLine($"=== [{i + 1}/{total}] Thread {thread.Id} ===");
             WriteThreadDetails(
                 writer,
@@ -38,15 +38,15 @@ internal static class CliTextFormatter
             return;
         }
 
-        for (int i = 0; i < items.Count; i++)
+        for (var i = 0; i < items.Count; i++)
         {
-            ThreadSummaryDto dto = items[i];
-            CommentThread thread = dto.Thread;
-            string lineInfo = thread.Anchor is MarkdownTextAnchor md ? $":{md.StartLine}" : string.Empty;
-            string status = FormatThreadStatus(thread.Status);
-            string pending = FormatPendingState(thread.PendingState);
-            string anchorSummary = FormatAnchorShort(thread.Anchor);
-            string preview = thread.Messages.Count > 0 ? TruncateOneLine(thread.Messages[^1].Body, 80) : string.Empty;
+            var dto = items[i];
+            var thread = dto.Thread;
+            var lineInfo = thread.Anchor is MarkdownTextAnchor md ? $":{md.StartLine}" : string.Empty;
+            var status = FormatThreadStatus(thread.Status);
+            var pending = FormatPendingState(thread.PendingState);
+            var anchorSummary = FormatAnchorShort(thread.Anchor);
+            var preview = thread.Messages.Count > 0 ? TruncateOneLine(thread.Messages[^1].Body, 80) : string.Empty;
 
             writer.WriteLine($"{thread.Id}  {dto.FilePath}{lineInfo}  [{status}/{pending}]  {anchorSummary}  \"{preview}\"");
         }
@@ -66,38 +66,30 @@ internal static class CliTextFormatter
             croppedImagePath: null);
     }
 
-    private static void WriteThreadDetails(
-        TextWriter writer,
-        string filePath,
-        CommentThread thread,
-        string? surroundingContext,
-        int? contextStartLine,
-        int? contextEndLine,
-        string? annotatedImagePath,
-        string? croppedImagePath)
+    private static void WriteThreadDetails(TextWriter writer, string filePath, CommentThread thread, string? surroundingContext, int? contextStartLine, int? contextEndLine, string? annotatedImagePath, string? croppedImagePath)
     {
-        string status = FormatThreadStatus(thread.Status);
+        var status = FormatThreadStatus(thread.Status);
 
         switch (thread.Anchor)
         {
             case MarkdownTextAnchor md:
             {
-                string anchorStatus = FormatAnchorStatus(md.Status);
+                var anchorStatus = FormatAnchorStatus(md.Status);
                 writer.WriteLine($"File: {filePath} (line {md.StartLine}, status: {status}, anchor: markdown_text [{anchorStatus}])");
                 writer.WriteLine("Anchored Quote:");
                 writer.WriteLine($"  \"{md.CurrentText}\"");
 
                 if (!string.IsNullOrEmpty(surroundingContext))
                 {
-                    int startLine = contextStartLine ?? Math.Max(1, md.StartLine);
-                    string[] rawLines = surroundingContext.Replace("\r\n", "\n").Split('\n');
-                    int endLine = contextEndLine ?? (startLine + rawLines.Length - 1);
+                    var startLine = contextStartLine ?? Math.Max(1, md.StartLine);
+                    var rawLines = surroundingContext.Replace("\r\n", "\n").Split('\n');
+                    var endLine = contextEndLine ?? (startLine + rawLines.Length - 1);
                     writer.WriteLine($"Surrounding Context (lines {startLine}-{endLine}):");
 
-                    bool alreadyFormatted = rawLines.Length > 0 &&
-                        (rawLines[0].Contains(" | ", StringComparison.Ordinal) || rawLines[0].StartsWith(">>", StringComparison.Ordinal));
+                    var alreadyFormatted = rawLines.Length > 0 &&
+                                           (rawLines[0].Contains(" | ", StringComparison.Ordinal) || rawLines[0].StartsWith(">>", StringComparison.Ordinal));
 
-                    for (int idx = 0; idx < rawLines.Length; idx++)
+                    for (var idx = 0; idx < rawLines.Length; idx++)
                     {
                         if (alreadyFormatted)
                         {
@@ -105,8 +97,8 @@ internal static class CliTextFormatter
                         }
                         else
                         {
-                            int lineNo = startLine + idx;
-                            string marker = (lineNo >= md.StartLine && lineNo <= md.EndLine) ? ">>" : "  ";
+                            var lineNo = startLine + idx;
+                            var marker = (lineNo >= md.StartLine && lineNo <= md.EndLine) ? ">>" : "  ";
                             writer.WriteLine($"{marker} {lineNo,3} | {rawLines[idx]}");
                         }
                     }
@@ -117,7 +109,7 @@ internal static class CliTextFormatter
 
             case ImageRegionAnchor img:
             {
-                string coords = string.Create(
+                var coords = string.Create(
                     CultureInfo.InvariantCulture,
                     $"x={img.X:F3}, y={img.Y:F3}, w={img.W:F3}, h={img.H:F3}");
                 writer.WriteLine($"File: {filePath} (status: {status}, anchor: image_region [{coords}])");
@@ -142,8 +134,8 @@ internal static class CliTextFormatter
 
             case ExcalidrawElementsAnchor ex:
             {
-                string anchorStatus = FormatAnchorStatus(ex.Status);
-                string joinedIds = string.Join(", ", ex.ElementIds);
+                var anchorStatus = FormatAnchorStatus(ex.Status);
+                var joinedIds = string.Join(", ", ex.ElementIds);
                 writer.WriteLine($"File: {filePath} (status: {status}, anchor: excalidraw_elements [{anchorStatus}: {joinedIds}])");
                 if (!string.IsNullOrWhiteSpace(ex.TextPreview))
                 {
@@ -155,7 +147,7 @@ internal static class CliTextFormatter
 
             default:
             {
-                string anchorStatus = FormatAnchorStatus(thread.Anchor.Status);
+                var anchorStatus = FormatAnchorStatus(thread.Anchor.Status);
                 writer.WriteLine($"File: {filePath} (status: {status}, anchor: file [{anchorStatus}])");
                 break;
             }
@@ -163,7 +155,7 @@ internal static class CliTextFormatter
 
         if (thread.Suggestion is { } sug)
         {
-            string sugStatus = sug.Status switch
+            var sugStatus = sug.Status switch
             {
                 SuggestionStatus.Pending => "pending",
                 SuggestionStatus.Accepted => "accepted",
@@ -177,11 +169,11 @@ internal static class CliTextFormatter
 
         writer.WriteLine("Messages:");
 
-        for (int m = 0; m < thread.Messages.Count; m++)
+        for (var m = 0; m < thread.Messages.Count; m++)
         {
-            ThreadMessage msg = thread.Messages[m];
-            string roleLabel = string.IsNullOrWhiteSpace(msg.AuthorName) ? (msg.Role == AuthorRole.Agent ? "agent" : "user") : msg.AuthorName;
-            string timeStr = msg.CreatedAt.UtcDateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            var msg = thread.Messages[m];
+            var roleLabel = string.IsNullOrWhiteSpace(msg.AuthorName) ? (msg.Role == AuthorRole.Agent ? "agent" : "user") : msg.AuthorName;
+            var timeStr = msg.CreatedAt.UtcDateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             writer.WriteLine($"  [{roleLabel} @ {timeStr}]: {msg.Body}");
         }
     }
@@ -219,7 +211,7 @@ internal static class CliTextFormatter
 
     private static string TruncateOneLine(string text, int maxLen)
     {
-        string single = text.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+        var single = text.Replace("\r\n", " ").Replace('\n', ' ').Trim();
 
         return single.Length <= maxLen ? single : string.Concat(single.AsSpan(0, maxLen - 3), "...");
     }

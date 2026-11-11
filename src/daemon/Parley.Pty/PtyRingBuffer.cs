@@ -61,10 +61,10 @@ public sealed class PtyRingBuffer : IDisposable
                 throw new InvalidOperationException("Cannot write output after the stream has exited.");
             }
 
-            ReadOnlySpan<byte> data = chunk.Span;
-            int evicted = (int)Math.Min(count, Math.Max(0L, (long)count + data.Length - capacity));
-            int readStart = (head - count + capacity) % capacity;
-            int firstEvicted = Math.Min(evicted, capacity - readStart);
+            var data = chunk.Span;
+            var evicted = (int)Math.Min(count, Math.Max(0L, (long)count + data.Length - capacity));
+            var readStart = (head - count + capacity) % capacity;
+            var firstEvicted = Math.Min(evicted, capacity - readStart);
             AdvanceEscapeState(storage.AsSpan(readStart, firstEvicted), ref prefixEscapeState);
             AdvanceEscapeState(storage.AsSpan(0, evicted - firstEvicted), ref prefixEscapeState);
 
@@ -74,13 +74,13 @@ public sealed class PtyRingBuffer : IDisposable
                 data = data[^capacity..];
             }
 
-            int first = Math.Min(data.Length, capacity - head);
+            var first = Math.Min(data.Length, capacity - head);
             data[..first].CopyTo(storage.AsSpan(head));
             data[first..].CopyTo(storage);
             head = (head + data.Length) % capacity;
             count = Math.Min(count + data.Length, capacity);
 
-            foreach (Subscriber subscriber in subscribers)
+            foreach (var subscriber in subscribers)
             {
                 subscriber.OnOutput(chunk);
             }
@@ -114,8 +114,8 @@ public sealed class PtyRingBuffer : IDisposable
         lock (syncLock)
         {
             ThrowIfDisposed();
-            byte[] data = CopyLocked();
-            (int start, int end) = AlignedRange(data, prefixEscapeState);
+            var data = CopyLocked();
+            var (start, end) = AlignedRange(data, prefixEscapeState);
             replaySnapshot = start == 0 && end == data.Length ? data : data[start..end];
 
             // A terminal decoder can continue a trailing UTF-8/CSI fragment in the live
@@ -150,7 +150,7 @@ public sealed class PtyRingBuffer : IDisposable
 
             exited = true;
             exitCode = code;
-            foreach (Subscriber subscriber in subscribers)
+            foreach (var subscriber in subscribers)
             {
                 subscriber.OnExited?.Invoke(code);
             }
@@ -177,8 +177,8 @@ public sealed class PtyRingBuffer : IDisposable
 
     private byte[] SnapshotLocked()
     {
-        byte[] data = CopyLocked();
-        (int start, int end) = AlignedRange(data, prefixEscapeState);
+        var data = CopyLocked();
+        var (start, end) = AlignedRange(data, prefixEscapeState);
         return start == 0 && end == data.Length ? data : data[start..end];
     }
 
@@ -189,9 +189,9 @@ public sealed class PtyRingBuffer : IDisposable
             return [];
         }
 
-        int readStart = (head - count + capacity) % capacity;
-        byte[] data = new byte[count];
-        int first = Math.Min(count, capacity - readStart);
+        var readStart = (head - count + capacity) % capacity;
+        var data = new byte[count];
+        var first = Math.Min(count, capacity - readStart);
         storage.AsSpan(readStart, first).CopyTo(data);
         storage.AsSpan(0, count - first).CopyTo(data.AsSpan(first));
         return data;
@@ -199,8 +199,8 @@ public sealed class PtyRingBuffer : IDisposable
 
     private static (int Start, int End) AlignedRange(ReadOnlySpan<byte> data, int prefixState)
     {
-        int start = 0;
-        int end = data.Length;
+        var start = 0;
+        var end = data.Length;
         if (prefixState == 1 && start < end && data[start] == '[')
         {
             prefixState = 2;
@@ -225,7 +225,7 @@ public sealed class PtyRingBuffer : IDisposable
             start++;
         }
 
-        for (int i = end - 1; i >= start; i--)
+        for (var i = end - 1; i >= start; i--)
         {
             if (data[i] != 0x1B)
             {
@@ -242,14 +242,14 @@ public sealed class PtyRingBuffer : IDisposable
 
         if (start < end)
         {
-            int sequenceStart = end - 1;
+            var sequenceStart = end - 1;
             while (sequenceStart > start && (data[sequenceStart] & 0xC0) == 0x80)
             {
                 sequenceStart--;
             }
 
-            byte lead = data[sequenceStart];
-            int expected = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC2 ? 2 : 1;
+            var lead = data[sequenceStart];
+            var expected = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC2 ? 2 : 1;
             if (end - sequenceStart < expected)
             {
                 end = sequenceStart;
@@ -261,7 +261,7 @@ public sealed class PtyRingBuffer : IDisposable
 
     private static int FindCsiFinalByte(ReadOnlySpan<byte> data, int from)
     {
-        for (int i = from; i < data.Length; i++)
+        for (var i = from; i < data.Length; i++)
         {
             if (data[i] is >= 0x40 and <= 0x7E)
             {
@@ -279,7 +279,7 @@ public sealed class PtyRingBuffer : IDisposable
 
     private static void AdvanceEscapeState(ReadOnlySpan<byte> data, ref int state)
     {
-        foreach (byte value in data)
+        foreach (var value in data)
         {
             state = value == 0x1B ? 1
                 : state == 1 && value == '[' ? 2

@@ -95,27 +95,22 @@ public sealed class DaemonClient : IDisposable
         {
             if (Directory.Exists(explicitVaultArg))
             {
-                var registered = await RegisterVaultAsync(explicitVaultArg, cancellationToken).ConfigureAwait(false);
-
-                return registered.VaultId;
+                return await RegisterVaultAsync(explicitVaultArg).ConfigureAwait(false);
             }
 
-            if (explicitVaultArg.StartsWith("v_", StringComparison.Ordinal) ||
-                explicitVaultArg.StartsWith("vlt_", StringComparison.Ordinal))
+            if (explicitVaultArg.StartsWith("v_", StringComparison.Ordinal) || explicitVaultArg.StartsWith("vlt_", StringComparison.Ordinal))
             {
                 return explicitVaultArg;
             }
 
             var candidatePath = Path.GetFullPath(explicitVaultArg, workingDirectory);
 
-            if (Directory.Exists(candidatePath))
+            if (!Directory.Exists(candidatePath))
             {
-                var registered = await RegisterVaultAsync(candidatePath, cancellationToken).ConfigureAwait(false);
-
-                return registered.VaultId;
+                return explicitVaultArg;
             }
 
-            return explicitVaultArg;
+            return await RegisterVaultAsync(candidatePath).ConfigureAwait(false);
         }
 
         if (!string.IsNullOrWhiteSpace(envVaultId))
@@ -125,62 +120,48 @@ public sealed class DaemonClient : IDisposable
 
         if (!string.IsNullOrWhiteSpace(envVaultRoot) && Directory.Exists(envVaultRoot))
         {
-            VaultRegistrationEntry registered = await RegisterVaultAsync(envVaultRoot, cancellationToken).ConfigureAwait(false);
-
-            return registered.VaultId;
+            return await RegisterVaultAsync(envVaultRoot).ConfigureAwait(false);
         }
 
-        string? matchedFromRegistry = await TryResolveVaultIdFromRegistryAsync(workingDirectory, cancellationToken).ConfigureAwait(false);
+        var matchedFromRegistry = await TryResolveVaultIdFromRegistryAsync(workingDirectory, cancellationToken).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(matchedFromRegistry))
         {
             return matchedFromRegistry;
         }
 
-        string? discoveredObsidianRoot = WalkUpForObsidianVault(workingDirectory);
+        var discoveredObsidianRoot = WalkUpForObsidianVault(workingDirectory);
 
-        if (!string.IsNullOrWhiteSpace(discoveredObsidianRoot))
+        if (string.IsNullOrWhiteSpace(discoveredObsidianRoot))
         {
-            VaultRegistrationEntry registered = await RegisterVaultAsync(discoveredObsidianRoot, cancellationToken).ConfigureAwait(false);
-
-            return registered.VaultId;
+            throw new ParleyValidationException("Could not resolve target vault. Pass '--vault <id-or-path>' or set 'PARLEY_VAULT_ID'.");
         }
 
-        throw new ParleyValidationException(
-            "Could not resolve target vault. Pass '--vault <id-or-path>' or set 'PARLEY_VAULT_ID'.");
-    }
+        return await RegisterVaultAsync(discoveredObsidianRoot).ConfigureAwait(false);
 
-    public Task<VaultRegistrationEntry> RegisterVaultAsync(
-        string vaultPath,
-        CancellationToken cancellationToken)
-    {
-        RegisterVaultRequest request = new()
+        async Task<string> RegisterVaultAsync(string vaultPath)
         {
-            VaultPath = Path.GetFullPath(vaultPath, workingDirectory)
-        };
+            var vault = await PostAsync(
+                "/v1/vaults/register",
+                new() { VaultPath = Path.GetFullPath(vaultPath, workingDirectory) },
+                ParleyJsonContext.Compact.RegisterVaultRequest,
+                ParleyJsonContext.Default.VaultRegistrationEntry,
+                cancellationToken).ConfigureAwait(false);
 
-        return PostAsync(
-            "/v1/vaults/register",
-            request,
-            ParleyJsonContext.Compact.RegisterVaultRequest,
-            ParleyJsonContext.Default.VaultRegistrationEntry,
-            cancellationToken);
+            return vault.VaultId;
+        }
     }
 
-    public Task<ReviewBatchManifest> GetBatchAsync(
-        string vaultId,
-        string batchId,
-        int contextLines,
-        CancellationToken cancellationToken)
+    public Task<ReviewBatchManifest> GetBatchAsync(string vaultId, string batchId, int contextLines, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/batches/{Uri.EscapeDataString(batchId)}?context_lines={contextLines}";
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/batches/{Uri.EscapeDataString(batchId)}?context_lines={contextLines}";
         return GetAsync(path, ParleyJsonContext.Default.ReviewBatchManifest, cancellationToken);
     }
 
     public async Task DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}";
-        using HttpResponseMessage response = await httpClient.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}";
+        using var response = await httpClient.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -188,17 +169,12 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    public Task<IReadOnlyList<ThreadSummaryDto>> ListThreadsAsync(
-        string vaultId,
-        string? file,
-        string? status,
-        bool pendingOnly,
-        CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ThreadSummaryDto>> ListThreadsAsync(string vaultId, string? file, string? status, bool pendingOnly, CancellationToken cancellationToken)
     {
         StringBuilder sb = new();
         sb.Append("/v1/vaults/").Append(Uri.EscapeDataString(vaultId)).Append("/threads");
 
-        bool hasQuery = false;
+        var hasQuery = false;
 
         if (!string.IsNullOrWhiteSpace(file))
         {
@@ -220,22 +196,16 @@ public sealed class DaemonClient : IDisposable
         return GetAsync(sb.ToString(), ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto, cancellationToken);
     }
 
-    public Task<ThreadSummaryDto> GetThreadAsync(
-        string vaultId,
-        string threadId,
-        int contextLines,
-        CancellationToken cancellationToken)
+    public Task<ThreadSummaryDto> GetThreadAsync(string vaultId, string threadId, int contextLines, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}?context_lines={contextLines}";
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}?context_lines={contextLines}";
         return GetAsync(path, ParleyJsonContext.Default.ThreadSummaryDto, cancellationToken);
     }
 
-    public Task<ThreadSummaryDto> CreateThreadAsync(
-        string vaultId,
-        CreateThreadRequest request,
-        CancellationToken cancellationToken)
+    public Task<ThreadSummaryDto> CreateThreadAsync(string vaultId, CreateThreadRequest request, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads";
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads";
+
         return PostAsync(
             path,
             request,
@@ -244,13 +214,10 @@ public sealed class DaemonClient : IDisposable
             cancellationToken);
     }
 
-    public Task<ThreadSummaryDto> AddCommentAsync(
-        string vaultId,
-        string threadId,
-        AddCommentRequest request,
-        CancellationToken cancellationToken)
+    public Task<ThreadSummaryDto> AddCommentAsync(string vaultId, string threadId, AddCommentRequest request, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/comments";
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/comments";
+
         return PostAsync(
             path,
             request,
@@ -259,13 +226,10 @@ public sealed class DaemonClient : IDisposable
             cancellationToken);
     }
 
-    public Task<ThreadSummaryDto> AddSuggestionAsync(
-        string vaultId,
-        string threadId,
-        AddSuggestionRequest request,
-        CancellationToken cancellationToken)
+    public Task<ThreadSummaryDto> AddSuggestionAsync(string vaultId, string threadId, AddSuggestionRequest request, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/suggestions";
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/suggestions";
+
         return PostAsync(
             path,
             request,
@@ -274,13 +238,9 @@ public sealed class DaemonClient : IDisposable
             cancellationToken);
     }
 
-    public Task<ThreadSummaryDto> ResolveThreadAsync(
-        string vaultId,
-        string threadId,
-        ResolveThreadRequest request,
-        CancellationToken cancellationToken)
+    public Task<ThreadSummaryDto> ResolveThreadAsync(string vaultId, string threadId, ResolveThreadRequest request, CancellationToken cancellationToken)
     {
-        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/resolve";
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/resolve";
         return PostAsync(
             path,
             request,
@@ -291,49 +251,33 @@ public sealed class DaemonClient : IDisposable
 
     public void Dispose() => httpClient.Dispose();
 
-    private async Task<TResponse> GetAsync<TResponse>(
-        string relativeUri,
-        JsonTypeInfo<TResponse> responseTypeInfo,
-        CancellationToken cancellationToken)
+    private async Task<TResponse> GetAsync<TResponse>(string relativeUri, JsonTypeInfo<TResponse> responseTypeInfo, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await httpClient.GetAsync(relativeUri, cancellationToken).ConfigureAwait(false);
+        using var response = await httpClient.GetAsync(relativeUri, cancellationToken).ConfigureAwait(false);
 
         return await ReadResponseOrThrowAsync(response, responseTypeInfo, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<TResponse> PostAsync<TRequest, TResponse>(
-        string relativeUri,
-        TRequest requestBody,
-        JsonTypeInfo<TRequest> requestTypeInfo,
-        JsonTypeInfo<TResponse> responseTypeInfo,
-        CancellationToken cancellationToken)
+    private async Task<TResponse> PostAsync<TRequest, TResponse>(string relativeUri, TRequest requestBody, JsonTypeInfo<TRequest> requestTypeInfo, JsonTypeInfo<TResponse> responseTypeInfo, CancellationToken cancellationToken)
     {
-        byte[] utf8Json = JsonSerializer.SerializeToUtf8Bytes(requestBody, requestTypeInfo);
+        var utf8Json = JsonSerializer.SerializeToUtf8Bytes(requestBody, requestTypeInfo);
         using ByteArrayContent content = new(utf8Json);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
 
-        using HttpResponseMessage response = await httpClient.PostAsync(relativeUri, content, cancellationToken).ConfigureAwait(false);
+        using var response = await httpClient.PostAsync(relativeUri, content, cancellationToken).ConfigureAwait(false);
 
         return await ReadResponseOrThrowAsync(response, responseTypeInfo, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<TResponse> ReadResponseOrThrowAsync<TResponse>(
-        HttpResponseMessage response,
-        JsonTypeInfo<TResponse> responseTypeInfo,
-        CancellationToken cancellationToken)
+    private static async Task<TResponse> ReadResponseOrThrowAsync<TResponse>(HttpResponseMessage response, JsonTypeInfo<TResponse> responseTypeInfo, CancellationToken cancellationToken)
     {
-        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 
         if (response.IsSuccessStatusCode)
         {
-            TResponse? result = await JsonSerializer.DeserializeAsync(stream, responseTypeInfo, cancellationToken).ConfigureAwait(false);
+            var result = await JsonSerializer.DeserializeAsync(stream, responseTypeInfo, cancellationToken).ConfigureAwait(false);
 
-            if (result is null)
-            {
-                throw new ParleyException("Daemon returned an empty JSON response.", "invalid_response");
-            }
-
-            return result;
+            return result ?? throw new ParleyException("Daemon returned an empty JSON response.", "invalid_response");
         }
 
         ErrorResponse? error = null;
@@ -346,17 +290,15 @@ public sealed class DaemonClient : IDisposable
             // Fallback to HTTP status phrase if body is not ErrorResponse JSON.
         }
 
-        string message = error?.Error ?? $"Daemon HTTP {(int)response.StatusCode} ({response.ReasonPhrase})";
-        string code = error?.Code ?? "http_error";
+        var message = error?.Error ?? $"Daemon HTTP {(int)response.StatusCode} ({response.ReasonPhrase})";
+        var code = error?.Code ?? "http_error";
 
         throw new ParleyException(message, code);
     }
 
-    private async Task<string?> TryResolveVaultIdFromRegistryAsync(
-        string startDir,
-        CancellationToken cancellationToken)
+    private async Task<string?> TryResolveVaultIdFromRegistryAsync(string startDir, CancellationToken cancellationToken)
     {
-        string registryPath = ParleyPaths.GetVaultRegistryPath(appDataRoot);
+        var registryPath = ParleyPaths.GetVaultRegistryPath(appDataRoot);
 
         if (!File.Exists(registryPath))
         {
@@ -379,14 +321,13 @@ public sealed class DaemonClient : IDisposable
             return null;
         }
 
-        StringComparison pathComp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        string normalizedStart = ParleyPaths.NormalizeCanonicalDirectoryPath(startDir);
+        var pathComp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var normalizedStart = ParleyPaths.NormalizeCanonicalDirectoryPath(startDir);
         VaultRegistrationEntry? bestMatch = null;
 
-        foreach (VaultRegistrationEntry entry in registry.Vaults)
+        foreach (var entry in registry.Vaults)
         {
-            string canonical = ParleyPaths.NormalizeCanonicalDirectoryPath(entry.CanonicalPath);
+            var canonical = ParleyPaths.NormalizeCanonicalDirectoryPath(entry.CanonicalPath);
 
             if (string.Equals(normalizedStart, canonical, pathComp) ||
                 normalizedStart.StartsWith(canonical + "/", pathComp))
@@ -407,7 +348,7 @@ public sealed class DaemonClient : IDisposable
 
         while (dir is not null)
         {
-            string obsidianDir = Path.Combine(dir.FullName, ".obsidian");
+            var obsidianDir = Path.Combine(dir.FullName, ".obsidian");
 
             if (Directory.Exists(obsidianDir))
             {
@@ -420,9 +361,7 @@ public sealed class DaemonClient : IDisposable
         return null;
     }
 
-    private static async Task<HttpClient?> TryConnectViaLockfileAsync(
-        string runtimeLockPath,
-        CancellationToken cancellationToken)
+    private static async Task<HttpClient?> TryConnectViaLockfileAsync(string runtimeLockPath, CancellationToken cancellationToken)
     {
         if (!File.Exists(runtimeLockPath))
         {
@@ -445,14 +384,14 @@ public sealed class DaemonClient : IDisposable
             return null;
         }
 
-        string baseUrl = $"http://{info.Host}:{info.Port}";
-        HttpClient client = CreateAuthenticatedClient(baseUrl, info.Token);
+        var baseUrl = $"http://{info.Host}:{info.Port}";
+        var client = CreateAuthenticatedClient(baseUrl, info.Token);
         try
         {
-            using CancellationTokenSource probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             probeCts.CancelAfter(TimeSpan.FromMilliseconds(800));
 
-            using HttpResponseMessage healthResp = await client.GetAsync("/v1/health", probeCts.Token).ConfigureAwait(false);
+            using var healthResp = await client.GetAsync("/v1/health", probeCts.Token).ConfigureAwait(false);
 
             if (healthResp.IsSuccessStatusCode)
             {
@@ -479,17 +418,17 @@ public sealed class DaemonClient : IDisposable
 
         HttpClient client = new(handler)
         {
-            BaseAddress = new Uri(baseUrl.TrimEnd('/')),
+            BaseAddress = new(baseUrl.TrimEnd('/')),
             Timeout = TimeSpan.FromSeconds(30)
         };
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", bearerToken);
 
         return client;
     }
 
     private static void SpawnDetachedDaemon(string appDataRoot)
     {
-        string? processPath = Environment.ProcessPath;
+        var processPath = Environment.ProcessPath;
 
         if (string.IsNullOrWhiteSpace(processPath))
         {
@@ -505,11 +444,11 @@ public sealed class DaemonClient : IDisposable
             RedirectStandardError = false
         };
 
-        string fileName = Path.GetFileNameWithoutExtension(processPath);
+        var fileName = Path.GetFileNameWithoutExtension(processPath);
 
         if (string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            string? entryDll = typeof(DaemonClient).Assembly.Location;
+            var entryDll = typeof(DaemonClient).Assembly.Location;
 
             if (string.IsNullOrWhiteSpace(entryDll) || !File.Exists(entryDll))
             {
@@ -528,12 +467,14 @@ public sealed class DaemonClient : IDisposable
         psi.ArgumentList.Add("--app-data");
         psi.ArgumentList.Add(appDataRoot);
 
-        Process? child = Process.Start(psi);
+        var child = Process.Start(psi);
         child?.Dispose();
     }
 
-    private static string? FirstNonEmpty(string? primary, string? fallback) =>
-        !string.IsNullOrWhiteSpace(primary) ? primary :
-        !string.IsNullOrWhiteSpace(fallback) ? fallback :
-        null;
+    private static string? FirstNonEmpty(string? primary, string? fallback)
+        => !string.IsNullOrWhiteSpace(primary)
+            ? primary
+            : !string.IsNullOrWhiteSpace(fallback)
+                ? fallback
+                : null;
 }

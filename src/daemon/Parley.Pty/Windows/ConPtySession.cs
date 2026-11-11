@@ -59,12 +59,12 @@ public sealed class ConPtySession : IPtySession
         this.workingDirectory = workingDirectory;
         this.onStateChanged = onStateChanged;
         stoppingToken = stoppingCts.Token;
-        ringBuffer = new PtyRingBuffer();
+        ringBuffer = new();
         this.columns = columns;
         this.rows = rows;
 
-        readerThread = new Thread(ReadLoop) { IsBackground = true, Name = $"parley-pty-read-{sessionId}" };
-        bool readerStarted = false;
+        readerThread = new(ReadLoop) { IsBackground = true, Name = $"parley-pty-read-{sessionId}" };
+        var readerStarted = false;
         try
         {
             Spawn(commandLine, environment);
@@ -124,7 +124,7 @@ public sealed class ConPtySession : IPtySession
 
         var size = new ConPtyNative.Coord { x = checked((short)columns), y = checked((short)rows) };
 
-        int hr = ConPtyNative.CreatePseudoConsole(size, hInputRead, hOutputWrite, 0, out hPseudoConsole);
+        var hr = ConPtyNative.CreatePseudoConsole(size, hInputRead, hOutputWrite, 0, out hPseudoConsole);
         if (hr != 0)
         {
             throw new InvalidOperationException($"CreatePseudoConsole failed (HRESULT 0x{hr:X8}).");
@@ -132,8 +132,8 @@ public sealed class ConPtySession : IPtySession
 
         nuint attributeSize = 0;
         ConPtyNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, (IntPtr)(&attributeSize));
-        IntPtr attributeList = Marshal.AllocHGlobal(checked((int)attributeSize));
-        bool attributesInitialized = false;
+        var attributeList = Marshal.AllocHGlobal(checked((int)attributeSize));
+        var attributesInitialized = false;
 
         try
         {
@@ -159,8 +159,8 @@ public sealed class ConPtySession : IPtySession
             (*startupInfo).startInfo.dwFlags = ConPtyNative.STARTF_USESTDHANDLES;
             (*startupInfo).lpAttributeList = attributeList;
 
-            string environmentBlock = EnvironmentBuilder.ToWindowsEnvironmentBlock(environment);
-            IntPtr environmentPtr = Marshal.StringToHGlobalUni(environmentBlock);
+            var environmentBlock = EnvironmentBuilder.ToWindowsEnvironmentBlock(environment);
+            var environmentPtr = Marshal.StringToHGlobalUni(environmentBlock);
 
             try
             {
@@ -218,15 +218,15 @@ public sealed class ConPtySession : IPtySession
 
     private void ReadLoop()
     {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(ReadBufferSize);
+        var buffer = ArrayPool<byte>.Shared.Rent(ReadBufferSize);
         try
         {
             while (true)
             {
-                bool readOk = ConPtyNative.ReadFile(hOutputRead, buffer, ReadBufferSize, out uint bytesRead, IntPtr.Zero);
+                var readOk = ConPtyNative.ReadFile(hOutputRead, buffer, ReadBufferSize, out var bytesRead, IntPtr.Zero);
                 if (!readOk)
                 {
-                    int error = ConPtyNative.GetLastWin32Error();
+                    var error = ConPtyNative.GetLastWin32Error();
                     if (error != 109) // ERROR_BROKEN_PIPE is the normal ConPTY EOF.
                     {
                         throw new Win32Exception(error, "Reading ConPTY output failed.");
@@ -262,7 +262,7 @@ public sealed class ConPtySession : IPtySession
     {
         try
         {
-            if (ConPtyNative.WaitForSingleObject(hProcess, ConPtyNative.INFINITE) != 0 || !ConPtyNative.GetExitCodeProcess(hProcess, out uint rawCode))
+            if (ConPtyNative.WaitForSingleObject(hProcess, ConPtyNative.INFINITE) != 0 || !ConPtyNative.GetExitCodeProcess(hProcess, out var rawCode))
             {
                 throw new Win32Exception(ConPtyNative.GetLastWin32Error(), "Waiting for the ConPTY process failed.");
             }
@@ -307,12 +307,12 @@ public sealed class ConPtySession : IPtySession
                 return;
             }
 
-            byte[] payload = bytes.ToArray();
+            var payload = bytes.ToArray();
             await Task.Run(() =>
             {
-                if (!ConPtyNative.WriteFile(hInputWrite, payload, (uint)payload.Length, out uint written, IntPtr.Zero))
+                if (!ConPtyNative.WriteFile(hInputWrite, payload, (uint)payload.Length, out var written, IntPtr.Zero))
                 {
-                    int error = ConPtyNative.GetLastWin32Error();
+                    var error = ConPtyNative.GetLastWin32Error();
                     if (error is 109 or 232 && (stoppingToken.IsCancellationRequested || cancellationToken.IsCancellationRequested))
                     {
                         return;
@@ -361,7 +361,7 @@ public sealed class ConPtySession : IPtySession
             }
 
             var newSize = new ConPtyNative.Coord { x = checked((short)newColumns), y = checked((short)newRows) };
-            int hr = ConPtyNative.ResizePseudoConsole(hPseudoConsole, newSize);
+            var hr = ConPtyNative.ResizePseudoConsole(hPseudoConsole, newSize);
             if (hr != 0)
             {
                 throw new InvalidOperationException($"ResizePseudoConsole failed (HRESULT 0x{hr:X8}).");
@@ -411,7 +411,7 @@ public sealed class ConPtySession : IPtySession
     {
         lock (lifecycleLock)
         {
-            return new ValueTask(disposeTask ??= Task.Run(DisposeCoreAsync));
+            return new(disposeTask ??= Task.Run(DisposeCoreAsync));
         }
     }
 
