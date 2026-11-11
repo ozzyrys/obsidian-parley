@@ -11,40 +11,42 @@ namespace Parley.Server.Runtime;
 
 public sealed class RuntimeLockManager : IDisposable
 {
-    private readonly string _appDataRoot;
-    private readonly string _lockFilePath;
-    private readonly string _runtimeJsonPath;
-    private FileStream? _lockStream;
-    private bool _wroteRuntimeJson;
-    private bool _disposed;
+    private readonly string appDataRoot;
+    private readonly string lockFilePath;
+    private readonly string runtimeJsonPath;
+    private FileStream? lockStream;
+    private bool wroteRuntimeJson;
+    private bool disposed;
 
     public RuntimeLockManager(string appDataRoot)
     {
-        _appDataRoot = ParleyPaths.ResolveAppDataRoot(appDataRoot);
-        _lockFilePath = ParleyPaths.GetRuntimeMutexPath(_appDataRoot);
-        _runtimeJsonPath = ParleyPaths.GetRuntimeLockPath(_appDataRoot);
+        this.appDataRoot = ParleyPaths.ResolveAppDataRoot(appDataRoot);
+        lockFilePath = ParleyPaths.GetRuntimeMutexPath(this.appDataRoot);
+        runtimeJsonPath = ParleyPaths.GetRuntimeLockPath(this.appDataRoot);
     }
 
-    public string AppDataRoot => _appDataRoot;
-    public string RuntimeJsonPath => _runtimeJsonPath;
+    public string AppDataRoot => appDataRoot;
+    public string RuntimeJsonPath => runtimeJsonPath;
     public RuntimeLockInfo? CurrentInfo { get; private set; }
 
     public static string GenerateBearerToken()
     {
         Span<byte> randomBytes = stackalloc byte[32];
         RandomNumberGenerator.Fill(randomBytes);
+
         return Base64UrlEncode(randomBytes);
     }
 
     public void AcquireLock()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_lockStream is not null)
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        if (lockStream is not null)
         {
             return;
         }
 
-        Directory.CreateDirectory(_appDataRoot);
+        Directory.CreateDirectory(appDataRoot);
 
         FileStreamOptions options = new()
         {
@@ -60,12 +62,12 @@ public sealed class RuntimeLockManager : IDisposable
 
         try
         {
-            _lockStream = new FileStream(_lockFilePath, options);
+            lockStream = new(lockFilePath, options);
         }
         catch (IOException ex)
         {
             throw new ParleyConflictException(
-                $"Another parley daemon instance already holds '{_lockFilePath}'.",
+                $"Another parley daemon instance already holds '{lockFilePath}'.",
                 "daemon_already_running",
                 ex);
         }
@@ -73,14 +75,15 @@ public sealed class RuntimeLockManager : IDisposable
 
     public void WriteRuntimeInfo(RuntimeLockInfo info)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_lockStream is null)
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        if (lockStream is null)
         {
             AcquireLock();
         }
 
-        Directory.CreateDirectory(_appDataRoot);
-        string tempPath = $"{_runtimeJsonPath}.tmp.{Environment.ProcessId}.{IdGenerator.NewUlid()}";
+        Directory.CreateDirectory(appDataRoot);
+        var tempPath = $"{runtimeJsonPath}.tmp.{Environment.ProcessId}.{IdGenerator.NewUlid()}";
 
         FileStreamOptions writeOptions = new()
         {
@@ -94,7 +97,7 @@ public sealed class RuntimeLockManager : IDisposable
             writeOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(info, ParleyJsonContext.Default.RuntimeLockInfo);
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(info, ParleyJsonContext.Default.RuntimeLockInfo);
         using (FileStream fs = new(tempPath, writeOptions))
         {
             fs.Write(utf8);
@@ -110,20 +113,20 @@ public sealed class RuntimeLockManager : IDisposable
             File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
-        File.Move(tempPath, _runtimeJsonPath, overwrite: true);
+        File.Move(tempPath, runtimeJsonPath, overwrite: true);
         CurrentInfo = info;
-        _wroteRuntimeJson = true;
+        wroteRuntimeJson = true;
     }
 
     public void CleanupRuntimeInfo()
     {
-        if (_wroteRuntimeJson)
+        if (wroteRuntimeJson)
         {
             try
             {
-                if (File.Exists(_runtimeJsonPath))
+                if (File.Exists(runtimeJsonPath))
                 {
-                    File.Delete(_runtimeJsonPath);
+                    File.Delete(runtimeJsonPath);
                 }
             }
             catch
@@ -131,32 +134,32 @@ public sealed class RuntimeLockManager : IDisposable
                 // Best-effort cleanup on shutdown.
             }
 
-            _wroteRuntimeJson = false;
+            wroteRuntimeJson = false;
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        if (disposed)
         {
             return;
         }
 
-        _disposed = true;
+        disposed = true;
         CleanupRuntimeInfo();
 
-        if (_lockStream is not null)
+        if (lockStream is not null)
         {
             try
             {
-                _lockStream.Dispose();
+                lockStream.Dispose();
             }
             catch
             {
                 // Ignore lock disposal error during process exit.
             }
 
-            _lockStream = null;
+            lockStream = null;
         }
     }
 
@@ -164,8 +167,9 @@ public sealed class RuntimeLockManager : IDisposable
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void RestrictToCurrentWindowsUser(string filePath)
     {
-        using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-        SecurityIdentifier? userSid = identity.User;
+        using var identity = WindowsIdentity.GetCurrent();
+        var userSid = identity.User;
+
         if (userSid is null)
         {
             return;
@@ -173,7 +177,7 @@ public sealed class RuntimeLockManager : IDisposable
 
         FileSecurity security = new();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        security.AddAccessRule(new FileSystemAccessRule(
+        security.AddAccessRule(new(
             userSid,
             FileSystemRights.FullControl,
             AccessControlType.Allow));
@@ -181,7 +185,8 @@ public sealed class RuntimeLockManager : IDisposable
     }
     private static string Base64UrlEncode(ReadOnlySpan<byte> bytes)
     {
-        string base64 = Convert.ToBase64String(bytes);
+        var base64 = Convert.ToBase64String(bytes);
+
         return base64.TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 }

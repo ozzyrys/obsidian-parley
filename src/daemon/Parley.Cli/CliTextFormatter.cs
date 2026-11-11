@@ -34,6 +34,7 @@ internal static class CliTextFormatter
         if (items.Count == 0)
         {
             writer.WriteLine("No threads found.");
+
             return;
         }
 
@@ -45,9 +46,7 @@ internal static class CliTextFormatter
             string status = FormatThreadStatus(thread.Status);
             string pending = FormatPendingState(thread.PendingState);
             string anchorSummary = FormatAnchorShort(thread.Anchor);
-            string preview = thread.Messages.Count > 0
-                ? TruncateOneLine(thread.Messages[^1].Body, 80)
-                : string.Empty;
+            string preview = thread.Messages.Count > 0 ? TruncateOneLine(thread.Messages[^1].Body, 80) : string.Empty;
 
             writer.WriteLine($"{thread.Id}  {dto.FilePath}{lineInfo}  [{status}/{pending}]  {anchorSummary}  \"{preview}\"");
         }
@@ -78,6 +77,7 @@ internal static class CliTextFormatter
         string? croppedImagePath)
     {
         string status = FormatThreadStatus(thread.Status);
+
         switch (thread.Anchor)
         {
             case MarkdownTextAnchor md:
@@ -125,6 +125,7 @@ internal static class CliTextFormatter
                 if (!string.IsNullOrWhiteSpace(annotatedImagePath) || !string.IsNullOrWhiteSpace(croppedImagePath))
                 {
                     writer.WriteLine("Vision Preview Files (read-only temp):");
+
                     if (!string.IsNullOrWhiteSpace(annotatedImagePath))
                     {
                         writer.WriteLine($"  Annotated Full: {annotatedImagePath}");
@@ -175,12 +176,11 @@ internal static class CliTextFormatter
         }
 
         writer.WriteLine("Messages:");
+
         for (int m = 0; m < thread.Messages.Count; m++)
         {
             ThreadMessage msg = thread.Messages[m];
-            string roleLabel = string.IsNullOrWhiteSpace(msg.AuthorName)
-                ? (msg.Role == AuthorRole.Agent ? "agent" : "user")
-                : msg.AuthorName;
+            string roleLabel = string.IsNullOrWhiteSpace(msg.AuthorName) ? (msg.Role == AuthorRole.Agent ? "agent" : "user") : msg.AuthorName;
             string timeStr = msg.CreatedAt.UtcDateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             writer.WriteLine($"  [{roleLabel} @ {timeStr}]: {msg.Body}");
         }
@@ -220,6 +220,7 @@ internal static class CliTextFormatter
     private static string TruncateOneLine(string text, int maxLen)
     {
         string single = text.Replace("\r\n", " ").Replace('\n', ' ').Trim();
+
         return single.Length <= maxLen ? single : string.Concat(single.AsSpan(0, maxLen - 3), "...");
     }
 }

@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Primitives;
 using Parley.Core.Models;
 using Parley.Core.Serialization;
 
@@ -18,20 +17,19 @@ public sealed class LoopbackAuthMiddleware
     private const string BearerHeaderPrefix = "Bearer ";
     private const string WsBearerProtocolPrefix = "bearer.";
 
-    private readonly RequestDelegate _next;
-    private readonly byte[] _expectedTokenUtf8;
+    private readonly RequestDelegate next;
+    private readonly byte[] expectedTokenUtf8;
 
     public LoopbackAuthMiddleware(RequestDelegate next, string bearerToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(bearerToken);
-        _next = next;
-        _expectedTokenUtf8 = Encoding.UTF8.GetBytes(bearerToken);
+        this.next = next;
+        expectedTokenUtf8 = Encoding.UTF8.GetBytes(bearerToken);
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
-        if (context.Request.Headers.TryGetValue("Origin", out StringValues originValues) &&
-            originValues.Count > 0)
+        if (context.Request.Headers.TryGetValue("Origin", out var originValues) && originValues.Count > 0)
         {
             if (originValues.Count != 1 || !string.Equals(originValues[0], AllowedOrigin, StringComparison.Ordinal))
             {
@@ -40,11 +38,13 @@ public sealed class LoopbackAuthMiddleware
                     StatusCodes.Status403Forbidden,
                     "Disallowed Origin header.",
                     "forbidden_origin").ConfigureAwait(false);
+
                 return;
             }
         }
 
-        string? candidateToken = ExtractBearerToken(context, out bool hasWsSubProtocol);
+        var candidateToken = ExtractBearerToken(context, out var hasWsSubProtocol);
+
         if (candidateToken is null || !ConstantTimeEqualsUtf8(candidateToken))
         {
             await WriteErrorAsync(
@@ -52,6 +52,7 @@ public sealed class LoopbackAuthMiddleware
                 StatusCodes.Status401Unauthorized,
                 "Missing or invalid bearer token.",
                 "unauthorized").ConfigureAwait(false);
+
             return;
         }
 
@@ -60,69 +61,74 @@ public sealed class LoopbackAuthMiddleware
             context.Items[SelectedWsProtocolItemKey] = WebSocketSubProtocol;
         }
 
-        await _next(context).ConfigureAwait(false);
+        await next(context).ConfigureAwait(false);
     }
 
     private static string? ExtractBearerToken(HttpContext context, out bool hasWsSubProtocol)
     {
         hasWsSubProtocol = false;
 
-        if (context.Request.Headers.TryGetValue("Authorization", out StringValues authValues) &&
-            authValues.Count == 1 &&
-            authValues[0] is { } authHeader &&
+        if (context.Request.Headers.TryGetValue("Authorization", out var authValues) &&
+            authValues is [{ } authHeader] &&
             authHeader.StartsWith(BearerHeaderPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            string token = authHeader.AsSpan(BearerHeaderPrefix.Length).Trim().ToString();
+            var token = authHeader.AsSpan(BearerHeaderPrefix.Length).Trim().ToString();
+
             if (token.Length > 0)
             {
                 return token;
             }
         }
 
-        if (context.WebSockets.IsWebSocketRequest)
+        if (!context.WebSockets.IsWebSocketRequest)
         {
-            IList<string> protocols = context.WebSockets.WebSocketRequestedProtocols;
-            bool sawParleyV1 = false;
-            string? wsToken = null;
+            return null;
+        }
 
-            for (int i = 0; i < protocols.Count; i++)
+        var protocols = context.WebSockets.WebSocketRequestedProtocols;
+        var sawParleyV1 = false;
+        string? wsToken = null;
+
+        foreach (var p in protocols)
+        {
+            var protocol = p.Trim();
+
+            if (string.Equals(protocol, WebSocketSubProtocol, StringComparison.Ordinal))
             {
-                string protocol = protocols[i].Trim();
-                if (string.Equals(protocol, WebSocketSubProtocol, StringComparison.Ordinal))
-                {
-                    sawParleyV1 = true;
-                }
-                else if (protocol.StartsWith(WsBearerProtocolPrefix, StringComparison.Ordinal))
-                {
-                    wsToken = protocol[WsBearerProtocolPrefix.Length..];
-                }
+                sawParleyV1 = true;
             }
-
-            if (sawParleyV1 && !string.IsNullOrEmpty(wsToken))
+            else if (protocol.StartsWith(WsBearerProtocolPrefix, StringComparison.Ordinal))
             {
-                hasWsSubProtocol = true;
-                return wsToken;
+                wsToken = protocol[WsBearerProtocolPrefix.Length..];
             }
         }
 
-        return null;
+        if (!sawParleyV1 || string.IsNullOrEmpty(wsToken))
+        {
+            return null;
+        }
+
+        hasWsSubProtocol = true;
+
+        return wsToken;
     }
 
     private bool ConstantTimeEqualsUtf8(string candidate)
     {
-        int maxByteCount = Encoding.UTF8.GetMaxByteCount(candidate.Length);
+        var maxByteCount = Encoding.UTF8.GetMaxByteCount(candidate.Length);
+
         if (maxByteCount > 1024)
         {
             return false;
         }
 
-        byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(maxByteCount, 1));
+        var rented = ArrayPool<byte>.Shared.Rent(Math.Max(maxByteCount, 1));
+
         try
         {
-            int written = Encoding.UTF8.GetBytes(candidate.AsSpan(), rented.AsSpan());
-            return CryptographicOperations.FixedTimeEquals(
-                rented.AsSpan(0, written),
-                _expectedTokenUtf8.AsSpan());
+            var written = Encoding.UTF8.GetBytes(candidate.AsSpan(), rented.AsSpan());
+
+            return CryptographicOperations.FixedTimeEquals(rented.AsSpan(0, written), expectedTokenUtf8.AsSpan());
         }
         finally
         {

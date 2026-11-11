@@ -11,37 +11,36 @@ public sealed class IdleMonitorService(
     ParleyServerOptions options,
     IHostApplicationLifetime lifetime) : BackgroundService
 {
-    private long _lastActiveTimestamp = Stopwatch.GetTimestamp();
-    private int _activeHttpRequests;
+    private long lastActiveTimestamp = Stopwatch.GetTimestamp();
+    private int activeHttpRequests;
 
     public void BeginRequest()
     {
-        Interlocked.Increment(ref _activeHttpRequests);
+        Interlocked.Increment(ref activeHttpRequests);
         RecordActivity();
     }
 
     public void EndRequest()
     {
-        Interlocked.Decrement(ref _activeHttpRequests);
+        Interlocked.Decrement(ref activeHttpRequests);
         RecordActivity();
     }
 
-    public void RecordActivity()
-    {
-        Volatile.Write(ref _lastActiveTimestamp, Stopwatch.GetTimestamp());
-    }
+    public void RecordActivity() => Volatile.Write(ref lastActiveTimestamp, Stopwatch.GetTimestamp());
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        TimeSpan idleTimeout = options.EffectiveIdleTimeout;
+        var idleTimeout = options.EffectiveIdleTimeout;
+
         if (idleTimeout <= TimeSpan.Zero || idleTimeout == Timeout.InfiniteTimeSpan)
         {
             return;
         }
 
-        TimeSpan pollInterval = TimeSpan.FromMilliseconds(
+        var pollInterval = TimeSpan.FromMilliseconds(
             Math.Clamp(idleTimeout.TotalMilliseconds / 4.0, 50.0, 1000.0));
 
         using PeriodicTimer timer = new(pollInterval);
+
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
         {
             if (HasActiveLiveness())
@@ -50,32 +49,29 @@ public sealed class IdleMonitorService(
                 continue;
             }
 
-            long lastTicks = Volatile.Read(ref _lastActiveTimestamp);
-            TimeSpan idleDuration = Stopwatch.GetElapsedTime(lastTicks);
-            if (idleDuration >= idleTimeout)
+            var lastTicks = Volatile.Read(ref lastActiveTimestamp);
+            var idleDuration = Stopwatch.GetElapsedTime(lastTicks);
+
+            if (idleDuration < idleTimeout)
             {
-                lifetime.StopApplication();
-                return;
+                continue;
             }
+
+            lifetime.StopApplication();
+
+            return;
         }
     }
 
     private bool HasActiveLiveness()
     {
-        if (Volatile.Read(ref _activeHttpRequests) > 0 || eventHub.ActiveWebSocketCount > 0)
+        if (Volatile.Read(ref activeHttpRequests) > 0 || eventHub.ActiveWebSocketCount > 0)
         {
             return true;
         }
 
-        IReadOnlyList<IPtySession> sessions = ptyManager.ListSessions();
-        for (int i = 0; i < sessions.Count; i++)
-        {
-            if (sessions[i].IsRunning)
-            {
-                return true;
-            }
-        }
+        var sessions = ptyManager.ListSessions();
 
-        return false;
+        return sessions.Any(t => t.IsRunning);
     }
 }

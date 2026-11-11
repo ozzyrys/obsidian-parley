@@ -59,6 +59,7 @@ public static class WordDiffEngine
             if (currentKind == kind)
             {
                 buffer.Append(token);
+
                 return;
             }
 
@@ -73,6 +74,7 @@ public static class WordDiffEngine
         }
 
         int oldIndex = 0;
+
         for (int b = 0; b < blocks.Count; b++)
         {
             DiffBlock block = blocks[b];
@@ -126,10 +128,12 @@ public static class WordDiffEngine
             while (i < len)
             {
                 char ch = text[i];
+
                 if (IsWordChar(ch))
                 {
                     int start = i;
                     i++;
+
                     while (i < len && IsWordChar(text[i]))
                     {
                         i++;
@@ -156,6 +160,7 @@ public static class WordDiffEngine
                     {
                         int start = i;
                         i++;
+
                         while (i < len && char.IsWhiteSpace(text[i]) && text[i] != '\r' && text[i] != '\n')
                         {
                             i++;

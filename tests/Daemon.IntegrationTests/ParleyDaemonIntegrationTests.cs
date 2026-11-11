@@ -16,50 +16,50 @@ namespace Parley.Daemon.IntegrationTests;
 
 public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
 {
-    private string _tempRoot = string.Empty;
-    private string _appDataRoot = string.Empty;
-    private string _vaultRoot = string.Empty;
-    private ParleyServerApp _server = null!;
-    private FakePtyManager _ptyManager = null!;
-    private HttpClient _httpClient = null!;
+    private string tempRoot = string.Empty;
+    private string appDataRoot = string.Empty;
+    private string vaultRoot = string.Empty;
+    private ParleyServerApp server = null!;
+    private FakePtyManager ptyManager = null!;
+    private HttpClient httpClient = null!;
 
     public async Task InitializeAsync()
     {
-        _tempRoot = Path.Combine(Path.GetTempPath(), $"parley_it_{Guid.NewGuid():N}");
-        _appDataRoot = Path.Combine(_tempRoot, "appdata");
-        _vaultRoot = Path.Combine(_tempRoot, "vault");
+        tempRoot = Path.Combine(Path.GetTempPath(), $"parley_it_{Guid.NewGuid():N}");
+        appDataRoot = Path.Combine(tempRoot, "appdata");
+        vaultRoot = Path.Combine(tempRoot, "vault");
 
-        Directory.CreateDirectory(_appDataRoot);
-        Directory.CreateDirectory(_vaultRoot);
-        Directory.CreateDirectory(Path.Combine(_vaultRoot, ".obsidian"));
+        Directory.CreateDirectory(appDataRoot);
+        Directory.CreateDirectory(vaultRoot);
+        Directory.CreateDirectory(Path.Combine(vaultRoot, ".obsidian"));
 
-        _ptyManager = new FakePtyManager();
+        ptyManager = new FakePtyManager();
         ParleyServerOptions options = new(
-            AppDataRoot: _appDataRoot,
+            AppDataRoot: appDataRoot,
             Port: 0,
             FixedToken: null,
             IdleTimeout: TimeSpan.FromMinutes(10));
 
-        _server = ParleyServerApp.Create(options, ptyManager: _ptyManager);
-        await _server.StartAsync();
+        server = ParleyServerApp.Create(options, ptyManager: ptyManager);
+        await server.StartAsync();
 
-        _httpClient = new HttpClient
+        httpClient = new HttpClient
         {
-            BaseAddress = _server.BaseUri,
+            BaseAddress = server.BaseUri,
             Timeout = TimeSpan.FromSeconds(15)
         };
     }
 
     public async Task DisposeAsync()
     {
-        _httpClient.Dispose();
-        await _server.DisposeAsync();
+        httpClient.Dispose();
+        await server.DisposeAsync();
 
         try
         {
-            if (Directory.Exists(_tempRoot))
+            if (Directory.Exists(tempRoot))
             {
-                Directory.Delete(_tempRoot, recursive: true);
+                Directory.Delete(tempRoot, recursive: true);
             }
         }
         catch
@@ -73,7 +73,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
     {
         // 1. Missing token -> 401 Unauthorized
         using (HttpRequestMessage missingTokenReq = new(HttpMethod.Get, "/v1/health"))
-        using (HttpResponseMessage missingTokenResp = await _httpClient.SendAsync(missingTokenReq))
+        using (HttpResponseMessage missingTokenResp = await httpClient.SendAsync(missingTokenReq))
         {
             Assert.Equal(HttpStatusCode.Unauthorized, missingTokenResp.StatusCode);
         }
@@ -82,25 +82,25 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         using (HttpRequestMessage wrongTokenReq = new(HttpMethod.Get, "/v1/health"))
         {
             wrongTokenReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "wrong_token_value");
-            using HttpResponseMessage wrongTokenResp = await _httpClient.SendAsync(wrongTokenReq);
+            using HttpResponseMessage wrongTokenResp = await httpClient.SendAsync(wrongTokenReq);
             Assert.Equal(HttpStatusCode.Unauthorized, wrongTokenResp.StatusCode);
         }
 
         // 3. Disallowed browser Origin -> 403 Forbidden (even with valid bearer token)
         using (HttpRequestMessage evilOriginReq = new(HttpMethod.Get, "/v1/health"))
         {
-            evilOriginReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _server.BearerToken);
+            evilOriginReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
             evilOriginReq.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
-            using HttpResponseMessage evilOriginResp = await _httpClient.SendAsync(evilOriginReq);
+            using HttpResponseMessage evilOriginResp = await httpClient.SendAsync(evilOriginReq);
             Assert.Equal(HttpStatusCode.Forbidden, evilOriginResp.StatusCode);
         }
 
         // 4. Allowed Obsidian Origin + valid bearer -> 200 OK
         using (HttpRequestMessage obsidianReq = new(HttpMethod.Get, "/v1/health"))
         {
-            obsidianReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _server.BearerToken);
+            obsidianReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
             obsidianReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
-            using HttpResponseMessage obsidianResp = await _httpClient.SendAsync(obsidianReq);
+            using HttpResponseMessage obsidianResp = await httpClient.SendAsync(obsidianReq);
             Assert.Equal(HttpStatusCode.OK, obsidianResp.StatusCode);
 
             await using Stream body = await obsidianResp.Content.ReadAsStreamAsync();
@@ -113,28 +113,28 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         }
 
         // 5. Runtime lockfile exists while running and matches server info
-        string runtimeJsonPath = ParleyPaths.GetRuntimeLockPath(_appDataRoot);
+        string runtimeJsonPath = ParleyPaths.GetRuntimeLockPath(appDataRoot);
         Assert.True(File.Exists(runtimeJsonPath));
         string runtimeText = await File.ReadAllTextAsync(runtimeJsonPath);
         RuntimeLockInfo? runtimeInfo = JsonSerializer.Deserialize(runtimeText, ParleyJsonContext.Default.RuntimeLockInfo);
         Assert.NotNull(runtimeInfo);
-        Assert.Equal(_server.Port, runtimeInfo.Port);
-        Assert.Equal(_server.BearerToken, runtimeInfo.Token);
+        Assert.Equal(server.Port, runtimeInfo.Port);
+        Assert.Equal(server.BearerToken, runtimeInfo.Token);
     }
 
     [Fact]
     public async Task WebSocketEventStream_SubProtocolAuth_ReceivesHelloLiveEventsAndReplay()
     {
         VaultRegistrationEntry vault = await RegisterVaultViaRestAsync();
-        string mdPath = Path.Combine(_vaultRoot, "notes.md");
+        string mdPath = Path.Combine(vaultRoot, "notes.md");
         await File.WriteAllTextAsync(mdPath, "# Architecture\n\nThe lease expires after 30 seconds.\n");
 
         using ClientWebSocket ws = new();
         ws.Options.SetRequestHeader("Origin", "app://obsidian.md");
         ws.Options.AddSubProtocol("parley.v1");
-        ws.Options.AddSubProtocol($"bearer.{_server.BearerToken}");
+        ws.Options.AddSubProtocol($"bearer.{server.BearerToken}");
 
-        Uri wsUri = new($"ws://127.0.0.1:{_server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}");
+        Uri wsUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}");
         using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
         await ws.ConnectAsync(wsUri, cts.Token);
 
@@ -183,8 +183,8 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         // Reconnect with ?since_seq=<createdEvt.Seq> -> receives hello + replayed suggestion.added
         using ClientWebSocket replayWs = new();
         replayWs.Options.AddSubProtocol("parley.v1");
-        replayWs.Options.AddSubProtocol($"bearer.{_server.BearerToken}");
-        Uri replayUri = new($"ws://127.0.0.1:{_server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&since_seq={createdEvt.Seq}");
+        replayWs.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri replayUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&since_seq={createdEvt.Seq}");
         await replayWs.ConnectAsync(replayUri, cts.Token);
 
         DomainEventEnvelope replayHello = await ReceiveNextWsEnvelopeAsync(replayWs, cts.Token);
@@ -199,7 +199,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
     public async Task EndToEndOrcaReviewLoop_CliBatchAndThreadVerbs_PreservesZeroVaultMutationUntilAccept()
     {
         string specRelPath = "specs/distributed-lock.md";
-        string specFullPath = Path.Combine(_vaultRoot, "specs", "distributed-lock.md");
+        string specFullPath = Path.Combine(vaultRoot, "specs", "distributed-lock.md");
         Directory.CreateDirectory(Path.GetDirectoryName(specFullPath)!);
 
         const string originalMarkdown =
@@ -245,7 +245,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             ParleyJsonContext.Default.ThreadSummaryDto);
 
         // Attach a fake running PTY session to verify batch prompt injection
-        FakePtySession fakeSession = _ptyManager.AddRunningSession("pty_test01", vault.VaultId, _vaultRoot);
+        FakePtySession fakeSession = ptyManager.AddRunningSession("pty_test01", vault.VaultId, vaultRoot);
 
         // 3. Create batch targeting the running PTY session
         ReviewBatchManifest batch = await PostAuthedAsync(
@@ -267,8 +267,8 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         // Configure CLI options pointing at our isolated AppDataRoot + Vault working directory (testing runtime.json + registry.json discovery!)
         CliEnvironmentOptions cliOptions = new()
         {
-            AppDataRoot = _appDataRoot,
-            WorkingDirectory = _vaultRoot,
+            AppDataRoot = appDataRoot,
+            WorkingDirectory = vaultRoot,
             AllowAutoSpawnDaemon = false
         };
 
@@ -317,7 +317,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         // 6. Verify .md file on disk is STILL completely untouched (Zero Implicit File Mutation invariant!)
         string diskBeforeAccept = await File.ReadAllTextAsync(specFullPath);
         Assert.Equal(originalMarkdown, diskBeforeAccept);
-        Assert.Empty(Directory.GetFiles(_vaultRoot, "*.threads.json", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetFiles(vaultRoot, "*.threads.json", SearchOption.AllDirectories));
 
         // 7. Accept suggestion via REST -> verify .md file on disk updated cleanly
         string suggestionId = suggestedThread.Thread.Suggestion.Id;
@@ -358,7 +358,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
     private Task<VaultRegistrationEntry> RegisterVaultViaRestAsync() =>
         PostAuthedAsync(
             "/v1/vaults/register",
-            new RegisterVaultRequest { VaultPath = _vaultRoot },
+            new RegisterVaultRequest { VaultPath = vaultRoot },
             ParleyJsonContext.Compact.RegisterVaultRequest,
             ParleyJsonContext.Default.VaultRegistrationEntry);
 
@@ -374,15 +374,16 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             Content = new ByteArrayContent(utf8)
         };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _server.BearerToken);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
         req.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
 
-        using HttpResponseMessage resp = await _httpClient.SendAsync(req);
+        using HttpResponseMessage resp = await httpClient.SendAsync(req);
         string rawBody = await resp.Content.ReadAsStringAsync();
         Assert.True(resp.IsSuccessStatusCode, $"Expected 2xx for POST {path}, got {(int)resp.StatusCode}: {rawBody}");
 
         TResponse? parsed = JsonSerializer.Deserialize(rawBody, respInfo);
         Assert.NotNull(parsed);
+
         return parsed;
     }
 
@@ -393,6 +394,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         using StringWriter stdout = new();
         using StringWriter stderr = new();
         int exitCode = await CliRunner.RunAsync(args, stdout, stderr, options, CancellationToken.None);
+
         return (exitCode, stdout.ToString(), stderr.ToString());
     }
 
@@ -404,6 +406,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         for (int i = 0; i < 16; i++)
         {
             DomainEventEnvelope env = await ReceiveNextWsEnvelopeAsync(ws, ct);
+
             if (string.Equals(env.Event, expectedEventName, StringComparison.Ordinal))
             {
                 return env;
@@ -424,12 +427,14 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             while (true)
             {
                 ValueWebSocketReceiveResult res = await ws.ReceiveAsync(chunk.AsMemory(), ct);
+
                 if (res.MessageType == WebSocketMessageType.Close)
                 {
                     throw new InvalidOperationException("WebSocket closed unexpectedly while waiting for event.");
                 }
 
                 writer.Write(chunk.AsSpan(0, res.Count));
+
                 if (res.EndOfMessage)
                 {
                     break;
@@ -440,6 +445,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
                 writer.WrittenSpan,
                 ParleyJsonContext.Default.DomainEventEnvelope);
             Assert.NotNull(env);
+
             return env;
         }
         finally
@@ -450,12 +456,13 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
 
     private sealed class FakePtyManager : IPtyManager
     {
-        private readonly Dictionary<string, FakePtySession> _sessions = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, FakePtySession> sessions = new(StringComparer.Ordinal);
 
         public FakePtySession AddRunningSession(string sessionId, string vaultId, string workingDirectory)
         {
             FakePtySession session = new(sessionId, vaultId, workingDirectory);
-            _sessions[sessionId] = session;
+            sessions[sessionId] = session;
+
             return session;
         }
 
@@ -463,11 +470,12 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         {
             if (string.IsNullOrWhiteSpace(vaultId))
             {
-                return [.. _sessions.Values];
+                return [.. sessions.Values];
             }
 
             List<IPtySession> filtered = [];
-            foreach (FakePtySession session in _sessions.Values)
+
+            foreach (FakePtySession session in sessions.Values)
             {
                 if (string.Equals(session.VaultId, vaultId, StringComparison.Ordinal))
                 {
@@ -479,7 +487,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         }
 
         public IPtySession? GetSession(string sessionId) =>
-            _sessions.TryGetValue(sessionId, out FakePtySession? session) ? session : null;
+            sessions.TryGetValue(sessionId, out FakePtySession? session) ? session : null;
 
         public Task<IPtySession> CreateSessionAsync(
             string vaultId,
@@ -497,9 +505,10 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
 
         public Task<bool> TerminateSessionAsync(string sessionId, CancellationToken cancellationToken = default)
         {
-            if (_sessions.TryGetValue(sessionId, out FakePtySession? session))
+            if (sessions.TryGetValue(sessionId, out FakePtySession? session))
             {
                 session.MarkExited(0);
+
                 return Task.FromResult(true);
             }
 
@@ -529,6 +538,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         public ValueTask InjectPromptAsync(string promptText, bool autoSubmit, CancellationToken cancellationToken = default)
         {
             InjectedPrompts.Add((promptText, autoSubmit));
+
             return ValueTask.CompletedTask;
         }
 

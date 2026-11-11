@@ -13,24 +13,24 @@ namespace Parley.Daemon.UnitTests;
 
 public sealed class ParleyCoreTests : IDisposable
 {
-    private readonly string _tempRoot;
-    private readonly string _appDataDir;
-    private readonly string _vaultDir;
+    private readonly string tempRoot;
+    private readonly string appDataDir;
+    private readonly string vaultDir;
 
     public ParleyCoreTests()
     {
-        _tempRoot = Path.Combine(Path.GetTempPath(), "parley-unit-" + Guid.NewGuid().ToString("N"));
-        _appDataDir = Path.Combine(_tempRoot, "appdata");
-        _vaultDir = Path.Combine(_tempRoot, "vault");
-        Directory.CreateDirectory(_appDataDir);
-        Directory.CreateDirectory(_vaultDir);
+        tempRoot = Path.Combine(Path.GetTempPath(), "parley-unit-" + Guid.NewGuid().ToString("N"));
+        appDataDir = Path.Combine(tempRoot, "appdata");
+        vaultDir = Path.Combine(tempRoot, "vault");
+        Directory.CreateDirectory(appDataDir);
+        Directory.CreateDirectory(vaultDir);
     }
 
     public void Dispose()
     {
-        if (Directory.Exists(_tempRoot))
+        if (Directory.Exists(tempRoot))
         {
-            Directory.Delete(_tempRoot, recursive: true);
+            Directory.Delete(tempRoot, recursive: true);
         }
     }
 
@@ -47,20 +47,20 @@ public sealed class ParleyCoreTests : IDisposable
     [InlineData("notes/bad\0char.md")]
     public void PathSafety_RejectsTraversalRootedAndAdsPaths_AndNormalizesNfc(string invalidPath)
     {
-        Assert.Throws<ParleyValidationException>(() => ParleyPaths.NormalizeVaultRelativePath(invalidPath, _vaultDir));
+        Assert.Throws<ParleyValidationException>(() => ParleyPaths.NormalizeVaultRelativePath(invalidPath, vaultDir));
 
-        string normalized = ParleyPaths.NormalizeVaultRelativePath("specs\\re\u0301sume\u0301.md", _vaultDir);
+        string normalized = ParleyPaths.NormalizeVaultRelativePath("specs\\re\u0301sume\u0301.md", vaultDir);
         Assert.Equal("specs/r\u00e9sum\u00e9.md", normalized);
-        Assert.StartsWith("v_", ParleyPaths.ComputeVaultId(_vaultDir), StringComparison.Ordinal);
+        Assert.StartsWith("v_", ParleyPaths.ComputeVaultId(vaultDir), StringComparison.Ordinal);
         Assert.Equal(26, IdGenerator.NewUlid().Length);
 
-        string outsideDir = Path.Combine(_tempRoot, "outside");
+        string outsideDir = Path.Combine(tempRoot, "outside");
         Directory.CreateDirectory(outsideDir);
         File.WriteAllText(Path.Combine(outsideDir, "secret.md"), "secret");
         try
         {
-            Directory.CreateSymbolicLink(Path.Combine(_vaultDir, "escape"), outsideDir);
-            Assert.Throws<ParleyValidationException>(() => ParleyPaths.ResolveSafeVaultFilePath(_vaultDir, "escape/secret.md", out _));
+            Directory.CreateSymbolicLink(Path.Combine(vaultDir, "escape"), outsideDir);
+            Assert.Throws<ParleyValidationException>(() => ParleyPaths.ResolveSafeVaultFilePath(vaultDir, "escape/secret.md", out _));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -160,13 +160,13 @@ public sealed class ParleyCoreTests : IDisposable
     [Fact]
     public async Task WorkspaceService_EnforcesZeroVaultMutation_PatchesOnAccept_ShiftsAnchors_AndConflictsOnDrift()
     {
-        string specPath = Path.Combine(_vaultDir, "spec.md");
+        string specPath = Path.Combine(vaultDir, "spec.md");
         string rawCrLf = "# Spec\r\n\r\nThe lease expires after 30 seconds.\r\n\r\nTail anchor sentence.\r\n";
         byte[] originalBytes = Encoding.UTF8.GetBytes(rawCrLf);
         await File.WriteAllBytesAsync(specPath, originalBytes);
 
-        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = _appDataDir });
-        VaultRegistrationEntry vault = await svc.RegisterVaultAsync(new RegisterVaultRequest { VaultPath = _vaultDir, ObsidianAppId = "app_1" });
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        VaultRegistrationEntry vault = await svc.RegisterVaultAsync(new RegisterVaultRequest { VaultPath = vaultDir, ObsidianAppId = "app_1" });
 
         // Empty read creates zero files on disk
         Assert.Empty((await svc.GetFileThreadsAsync(vault.VaultId, "spec.md")).Threads);
@@ -193,7 +193,7 @@ public sealed class ParleyCoreTests : IDisposable
         await svc.DecideSuggestionAsync(vault.VaultId, t1.Thread.Id, sugReject.Thread.Suggestion!.Id, new SuggestionDecisionRequest { Action = "reject" });
 
         // Vault file is still byte-for-byte untouched across create, batch, reply, suggest, and reject!
-        Assert.Single(Directory.GetFiles(_vaultDir, "*", SearchOption.AllDirectories));
+        Assert.Single(Directory.GetFiles(vaultDir, "*", SearchOption.AllDirectories));
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(specPath));
 
         var t2Before = Assert.IsType<MarkdownTextAnchor>((await svc.GetThreadByIdAsync(vault.VaultId, t2.Thread.Id))!.Thread.Anchor);

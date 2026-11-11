@@ -23,12 +23,15 @@ public static class MarkdownAnchorEngine
         }
 
         var sb = new StringBuilder(text.Length);
+
         for (int i = 0; i < text.Length; i++)
         {
             char ch = text[i];
+
             if (ch == '\r')
             {
                 sb.Append('\n');
+
                 if (i + 1 < text.Length && text[i + 1] == '\n')
                 {
                     i++;
@@ -46,6 +49,7 @@ public static class MarkdownAnchorEngine
     public static bool UsesCrLf(string rawText)
     {
         ArgumentNullException.ThrowIfNull(rawText);
+
         return rawText.Contains("\r\n", StringComparison.Ordinal);
     }
 
@@ -58,6 +62,7 @@ public static class MarkdownAnchorEngine
 
         int rawIndex = 0;
         int lfIndex = 0;
+
         while (rawIndex < rawText.Length && lfIndex < lfOffset)
         {
             if (rawText[rawIndex] == '\r' && rawIndex + 1 < rawText.Length && rawText[rawIndex + 1] == '\n')
@@ -81,6 +86,7 @@ public static class MarkdownAnchorEngine
         int clampedEnd = Math.Clamp(endOffset, clampedStart, lfDocText.Length);
 
         int startLine = 1;
+
         for (int i = 0; i < clampedStart; i++)
         {
             if (lfDocText[i] == '\n')
@@ -90,9 +96,7 @@ public static class MarkdownAnchorEngine
         }
 
         int endLine = startLine;
-        int effectiveEnd = clampedEnd > clampedStart && lfDocText[clampedEnd - 1] == '\n'
-            ? clampedEnd - 1
-            : clampedEnd;
+        int effectiveEnd = clampedEnd > clampedStart && lfDocText[clampedEnd - 1] == '\n' ? clampedEnd - 1 : clampedEnd;
 
         for (int i = clampedStart; i < effectiveEnd; i++)
         {
@@ -113,11 +117,13 @@ public static class MarkdownAnchorEngine
         }
 
         int currentLine = 1;
+
         for (int i = 0; i < lfDocText.Length; i++)
         {
             if (lfDocText[i] == '\n')
             {
                 currentLine++;
+
                 if (currentLine == oneBasedLine)
                 {
                     return i + 1;
@@ -131,6 +137,7 @@ public static class MarkdownAnchorEngine
     public static MarkdownTextAnchor CreateFromOffsets(string docText, int startOffset, int endOffset)
     {
         string lfDoc = NormalizeLineEndings(docText);
+
         if (startOffset < 0 || endOffset < startOffset || endOffset > lfDoc.Length)
         {
             throw new ParleyValidationException(
@@ -139,6 +146,7 @@ public static class MarkdownAnchorEngine
         }
 
         string slice = lfDoc.Substring(startOffset, endOffset - startOffset);
+
         if (slice.Length == 0)
         {
             throw new ParleyValidationException("Markdown text anchor quote must not be empty.", "invalid_anchor");
@@ -174,6 +182,7 @@ public static class MarkdownAnchorEngine
     {
         string lfDoc = NormalizeLineEndings(docText);
         string normalizedQuote = NormalizeLineEndings(quote);
+
         if (string.IsNullOrEmpty(normalizedQuote))
         {
             throw new ParleyValidationException("Quote must not be empty when creating a markdown_text anchor.", "invalid_anchor");
@@ -181,11 +190,10 @@ public static class MarkdownAnchorEngine
 
         string normalizedPrefix = prefix is not null ? NormalizeLineEndings(prefix) : string.Empty;
         string normalizedSuffix = suffix is not null ? NormalizeLineEndings(suffix) : string.Empty;
-        int expectedOffset = lineHint.HasValue && lineHint.Value > 0
-            ? GetOffsetForLine(lfDoc, lineHint.Value)
-            : 0;
+        int expectedOffset = lineHint.HasValue && lineHint.Value > 0 ? GetOffsetForLine(lfDoc, lineHint.Value) : 0;
 
         List<int> matches = FindAllOrdinalOccurrences(lfDoc, normalizedQuote);
+
         if (matches.Count == 1)
         {
             return CreateFromOffsets(lfDoc, matches[0], matches[0] + normalizedQuote.Length);
@@ -201,6 +209,7 @@ public static class MarkdownAnchorEngine
                 normalizedSuffix,
                 expectedOffset,
                 lineHint);
+
             return CreateFromOffsets(lfDoc, bestStart, bestStart + normalizedQuote.Length);
         }
 
@@ -225,9 +234,7 @@ public static class MarkdownAnchorEngine
         ArgumentNullException.ThrowIfNull(anchor);
         ArgumentNullException.ThrowIfNull(lfDocText);
 
-        string doc = lfDocText.Contains('\r', StringComparison.Ordinal)
-            ? NormalizeLineEndings(lfDocText)
-            : lfDocText;
+        string doc = lfDocText.Contains('\r', StringComparison.Ordinal) ? NormalizeLineEndings(lfDocText) : lfDocText;
 
         // Tier 1: O(1) exact slice check at StartOffset..EndOffset against CurrentText or Exact
         if (TryMatchAtOffsets(doc, anchor, out MarkdownTextAnchor? tier1Result))
@@ -258,20 +265,21 @@ public static class MarkdownAnchorEngine
         result = anchor;
         int start = anchor.StartOffset;
         int end = anchor.EndOffset;
+
         if (start < 0 || end <= start || end > doc.Length)
         {
             return false;
         }
 
         ReadOnlySpan<char> slice = doc.AsSpan(start, end - start);
+
         if (anchor.CurrentText.Length > 0 && slice.SequenceEqual(anchor.CurrentText.AsSpan()))
         {
             // Keep Drifted status if CurrentText had already drifted away from Exact; otherwise Attached
-            AnchorStatus status = string.Equals(anchor.CurrentText, anchor.Exact, StringComparison.Ordinal)
-                ? AnchorStatus.Attached
-                : AnchorStatus.Drifted;
+            AnchorStatus status = string.Equals(anchor.CurrentText, anchor.Exact, StringComparison.Ordinal) ? AnchorStatus.Attached : AnchorStatus.Drifted;
             (int startLine, int endLine) = ComputeLineSpan(doc, start, end);
             result = UpdateContextAndLines(doc, anchor, start, end, anchor.CurrentText, status, startLine, endLine);
+
             return true;
         }
 
@@ -279,6 +287,7 @@ public static class MarkdownAnchorEngine
         {
             (int startLine, int endLine) = ComputeLineSpan(doc, start, end);
             result = UpdateContextAndLines(doc, anchor, start, end, anchor.Exact, AnchorStatus.Attached, startLine, endLine);
+
             return true;
         }
 
@@ -292,6 +301,7 @@ public static class MarkdownAnchorEngine
         if (!string.IsNullOrEmpty(anchor.CurrentText))
         {
             List<int> currentHits = FindAllOrdinalOccurrences(doc, anchor.CurrentText);
+
             if (currentHits.Count > 0)
             {
                 int bestStart = currentHits.Count == 1
@@ -306,11 +316,10 @@ public static class MarkdownAnchorEngine
                         anchor.StartLine);
 
                 int bestEnd = bestStart + anchor.CurrentText.Length;
-                AnchorStatus status = string.Equals(anchor.CurrentText, anchor.Exact, StringComparison.Ordinal)
-                    ? AnchorStatus.Attached
-                    : AnchorStatus.Drifted;
+                AnchorStatus status = string.Equals(anchor.CurrentText, anchor.Exact, StringComparison.Ordinal) ? AnchorStatus.Attached : AnchorStatus.Drifted;
                 (int startLine, int endLine) = ComputeLineSpan(doc, bestStart, bestEnd);
                 result = UpdateContextAndLines(doc, anchor, bestStart, bestEnd, anchor.CurrentText, status, startLine, endLine);
+
                 return true;
             }
         }
@@ -319,6 +328,7 @@ public static class MarkdownAnchorEngine
             && !string.Equals(anchor.Exact, anchor.CurrentText, StringComparison.Ordinal))
         {
             List<int> exactHits = FindAllOrdinalOccurrences(doc, anchor.Exact);
+
             if (exactHits.Count > 0)
             {
                 int bestStart = exactHits.Count == 1
@@ -335,6 +345,7 @@ public static class MarkdownAnchorEngine
                 int bestEnd = bestStart + anchor.Exact.Length;
                 (int startLine, int endLine) = ComputeLineSpan(doc, bestStart, bestEnd);
                 result = UpdateContextAndLines(doc, anchor, bestStart, bestEnd, anchor.Exact, AnchorStatus.Attached, startLine, endLine);
+
                 return true;
             }
         }
@@ -345,6 +356,7 @@ public static class MarkdownAnchorEngine
     private static bool TryTier3FuzzySearch(string doc, MarkdownTextAnchor anchor, out MarkdownTextAnchor result)
     {
         result = anchor;
+
         if (doc.Length == 0 || string.IsNullOrEmpty(anchor.Exact))
         {
             return false;
@@ -355,9 +367,11 @@ public static class MarkdownAnchorEngine
         int winEnd = Math.Min(doc.Length, center + anchor.Exact.Length + FuzzyWindowRadiusChars);
 
         bool searchedWholeDoc = winStart == 0 && winEnd == doc.Length;
+
         if (TryFuzzyMatchInRange(doc, winStart, winEnd, anchor, out int matchStart, out int matchEnd, out _))
         {
             result = BuildDriftedResult(doc, anchor, matchStart, matchEnd);
+
             return true;
         }
 
@@ -365,6 +379,7 @@ public static class MarkdownAnchorEngine
             && TryFuzzyMatchInRange(doc, 0, doc.Length, anchor, out matchStart, out matchEnd, out _))
         {
             result = BuildDriftedResult(doc, anchor, matchStart, matchEnd);
+
             return true;
         }
 
@@ -374,10 +389,9 @@ public static class MarkdownAnchorEngine
     private static MarkdownTextAnchor BuildDriftedResult(string doc, MarkdownTextAnchor anchor, int matchStart, int matchEnd)
     {
         string newCurrent = doc.Substring(matchStart, matchEnd - matchStart);
-        AnchorStatus status = string.Equals(newCurrent, anchor.Exact, StringComparison.Ordinal)
-            ? AnchorStatus.Attached
-            : AnchorStatus.Drifted;
+        AnchorStatus status = string.Equals(newCurrent, anchor.Exact, StringComparison.Ordinal) ? AnchorStatus.Attached : AnchorStatus.Drifted;
         (int startLine, int endLine) = ComputeLineSpan(doc, matchStart, matchEnd);
+
         return UpdateContextAndLines(doc, anchor, matchStart, matchEnd, newCurrent, status, startLine, endLine);
     }
 
@@ -423,6 +437,7 @@ public static class MarkdownAnchorEngine
         bestScore = 0.0;
 
         int windowLen = windowEnd - windowStart;
+
         if (windowLen <= 0)
         {
             return false;
@@ -449,6 +464,7 @@ public static class MarkdownAnchorEngine
 
             // Trim accidental leading/trailing whitespace drift if Exact wasn't whitespace-padded
             (int trimmedStart, int trimmedEnd) = TrimMatchingBounds(doc, candStart, candEnd, anchor.Exact);
+
             if (trimmedEnd <= trimmedStart)
             {
                 continue;
@@ -456,6 +472,7 @@ public static class MarkdownAnchorEngine
 
             string candidateSlice = doc.Substring(trimmedStart, trimmedEnd - trimmedStart);
             double score = ComputeFuzzyCandidateScore(doc, trimmedStart, trimmedEnd, candidateSlice, anchor);
+
             if (score > bestScore)
             {
                 bestScore = score;
@@ -496,9 +513,11 @@ public static class MarkdownAnchorEngine
             foreach (int p in pHits)
             {
                 int contentStart = p + prefixProbe.Length;
+
                 foreach (int s in sHits)
                 {
                     int spanLen = s - contentStart;
+
                     if (spanLen > 0 && spanLen <= maxPlausibleLen)
                     {
                         candidates.Add((windowStart + contentStart, windowStart + s));
@@ -515,6 +534,7 @@ public static class MarkdownAnchorEngine
             {
                 int contentStart = p + prefixProbe.Length;
                 int approxEnd = FindNaturalEndNear(windowText, contentStart, anchor.Exact);
+
                 if (approxEnd > contentStart)
                 {
                     candidates.Add((windowStart + contentStart, windowStart + approxEnd));
@@ -527,6 +547,7 @@ public static class MarkdownAnchorEngine
             foreach (int s in FindAllOrdinalOccurrences(windowText, suffixProbe))
             {
                 int approxStart = FindNaturalStartNear(windowText, s, anchor.Exact);
+
                 if (approxStart < s)
                 {
                     candidates.Add((windowStart + approxStart, windowStart + s));
@@ -543,6 +564,7 @@ public static class MarkdownAnchorEngine
     {
         string target = anchor.CurrentText.Length > 0 ? anchor.CurrentText : anchor.Exact;
         string composite = string.Concat(anchor.Prefix, target, anchor.Suffix);
+
         if (composite.Length == 0)
         {
             return;
@@ -550,6 +572,7 @@ public static class MarkdownAnchorEngine
 
         string[] compTokens = WordDiffEngine.Tokenizer.Chunk(composite);
         string[] winTokens = WordDiffEngine.Tokenizer.Chunk(windowText);
+
         if (compTokens.Length == 0 || winTokens.Length == 0)
         {
             return;
@@ -564,6 +587,7 @@ public static class MarkdownAnchorEngine
 
         int targetStartToken = FindTokenAtOrAfter(compOffsets, compTokens, targetCharStart);
         int targetEndTokenExclusive = FindTokenEndAtOrBefore(compOffsets, compTokens, targetCharEnd);
+
         if (targetEndTokenExclusive <= targetStartToken)
         {
             return;
@@ -631,6 +655,7 @@ public static class MarkdownAnchorEngine
         {
             int bracketStart = winOffsets[matchedPrefixEndWinToken + 1];
             int bracketEnd = winOffsets[matchedSuffixStartWinToken];
+
             if (bracketEnd > bracketStart && bracketEnd - bracketStart <= Math.Max(target.Length * 4, target.Length + 256))
             {
                 candidates.Add((windowStart + bracketStart, windowStart + bracketEnd));
@@ -678,6 +703,7 @@ public static class MarkdownAnchorEngine
         // Collect line start/end offsets within windowText
         var lineBounds = new List<(int Start, int End)>();
         int lineStart = 0;
+
         for (int i = 0; i < windowText.Length; i++)
         {
             if (windowText[i] == '\n')
@@ -698,6 +724,7 @@ public static class MarkdownAnchorEngine
             int spanStart = lineBounds[i].Start;
             int spanEnd = lineBounds[endLineIdx].End;
             int len = spanEnd - spanStart;
+
             if (len <= 0)
             {
                 continue;
@@ -747,20 +774,15 @@ public static class MarkdownAnchorEngine
         int docSuffixLen = Math.Min(anchor.Suffix.Length, doc.Length - candEnd);
         ReadOnlySpan<char> docSuffix = doc.AsSpan(candEnd, docSuffixLen);
 
-        double prefixScore = hasPrefix
-            ? (double)LongestCommonSuffixLength(docPrefix, anchor.Prefix.AsSpan()) / anchor.Prefix.Length
-            : 0.0;
-        double suffixScore = hasSuffix
-            ? (double)LongestCommonPrefixLength(docSuffix, anchor.Suffix.AsSpan()) / anchor.Suffix.Length
-            : 0.0;
+        double prefixScore = hasPrefix ? (double)LongestCommonSuffixLength(docPrefix, anchor.Prefix.AsSpan()) / anchor.Prefix.Length : 0.0;
+        double suffixScore = hasSuffix ? (double)LongestCommonPrefixLength(docSuffix, anchor.Suffix.AsSpan()) / anchor.Suffix.Length : 0.0;
 
-        double contextScore = hasPrefix && hasSuffix
-            ? (prefixScore + suffixScore) * 0.5
-            : (hasPrefix ? prefixScore : suffixScore);
+        double contextScore = hasPrefix && hasSuffix ? (prefixScore + suffixScore) * 0.5 : (hasPrefix ? prefixScore : suffixScore);
 
         // Combine text similarity and surrounding context bonus (if context matched cleanly, a reworded sentence easily clears 0.72;
         // if context also shifted slightly, high text similarity alone still carries it).
         double blended = (textSim * 0.78) + (contextScore * 0.22);
+
         return Math.Max(textSim, blended);
     }
 
@@ -778,12 +800,14 @@ public static class MarkdownAnchorEngine
 
         DiffResult diff = Differ.Instance.CreateCharacterDiffs(a, b, ignoreWhitespace: false, ignoreCase: false);
         int deleted = 0;
+
         foreach (DiffBlock block in diff.DiffBlocks)
         {
             deleted += block.DeleteCountA;
         }
 
         int unchanged = a.Length - deleted;
+
         return (2.0 * unchanged) / (a.Length + b.Length);
     }
 
@@ -802,18 +826,21 @@ public static class MarkdownAnchorEngine
             WordChunker.Instance);
 
         int totalTokens = diff.PiecesOld.Length + diff.PiecesNew.Length;
+
         if (totalTokens == 0)
         {
             return 0.0;
         }
 
         int deleted = 0;
+
         foreach (DiffBlock block in diff.DiffBlocks)
         {
             deleted += block.DeleteCountA;
         }
 
         int unchanged = diff.PiecesOld.Length - deleted;
+
         return (2.0 * unchanged) / totalTokens;
     }
 
@@ -835,6 +862,7 @@ public static class MarkdownAnchorEngine
             int candidateEnd = candidateStart + matchLength;
 
             double prefixOverlap = 0.0;
+
             if (expectedPrefix.Length > 0)
             {
                 int sliceStart = Math.Max(0, candidateStart - expectedPrefix.Length);
@@ -844,6 +872,7 @@ public static class MarkdownAnchorEngine
             }
 
             double suffixOverlap = 0.0;
+
             if (expectedSuffix.Length > 0)
             {
                 int sliceLen = Math.Min(expectedSuffix.Length, doc.Length - candidateEnd);
@@ -858,6 +887,7 @@ public static class MarkdownAnchorEngine
             if (expectedStartLine.HasValue && expectedStartLine.Value > 0)
             {
                 (int candLine, _) = ComputeLineSpan(doc, candidateStart, candidateEnd);
+
                 if (candLine == expectedStartLine.Value)
                 {
                     distanceScore = Math.Min(1.0, distanceScore + 0.25);
@@ -867,6 +897,7 @@ public static class MarkdownAnchorEngine
             // Canonical weights from docs/01-storage-and-anchoring.md:
             // prefix LCSuffix (0.45) + suffix LCPrefix (0.45) + inverse distance decay (0.10)
             double score = (0.45 * prefixOverlap) + (0.45 * suffixOverlap) + (0.10 * distanceScore);
+
             if (score > bestScore
                 || (Math.Abs(score - bestScore) < 1e-9 && delta < Math.Abs(bestOffset - expectedStartOffset)))
             {
@@ -881,15 +912,18 @@ public static class MarkdownAnchorEngine
     private static List<int> FindAllOrdinalOccurrences(string haystack, string needle)
     {
         var results = new List<int>();
+
         if (needle.Length == 0 || haystack.Length < needle.Length)
         {
             return results;
         }
 
         int searchFrom = 0;
+
         while (searchFrom <= haystack.Length - needle.Length)
         {
             int idx = haystack.IndexOf(needle, searchFrom, StringComparison.Ordinal);
+
             if (idx < 0)
             {
                 break;
@@ -906,6 +940,7 @@ public static class MarkdownAnchorEngine
     {
         int len = Math.Min(a.Length, b.Length);
         int matched = 0;
+
         while (matched < len && a[a.Length - 1 - matched] == b[b.Length - 1 - matched])
         {
             matched++;
@@ -918,6 +953,7 @@ public static class MarkdownAnchorEngine
     {
         int len = Math.Min(a.Length, b.Length);
         int matched = 0;
+
         while (matched < len && a[matched] == b[matched])
         {
             matched++;
@@ -926,11 +962,9 @@ public static class MarkdownAnchorEngine
         return matched;
     }
 
-    private static string GetTailProbe(string text, int maxLen)
-        => text.Length <= maxLen ? text : text.Substring(text.Length - maxLen);
+    private static string GetTailProbe(string text, int maxLen) => text.Length <= maxLen ? text : text.Substring(text.Length - maxLen);
 
-    private static string GetHeadProbe(string text, int maxLen)
-        => text.Length <= maxLen ? text : text.Substring(0, maxLen);
+    private static string GetHeadProbe(string text, int maxLen) => text.Length <= maxLen ? text : text.Substring(0, maxLen);
 
     private static int FindNaturalEndNear(string text, int start, string referenceExact)
     {
@@ -941,6 +975,7 @@ public static class MarkdownAnchorEngine
         for (int i = start; i < maxEnd; i++)
         {
             char ch = text[i];
+
             if (singleLine && ch == '\n')
             {
                 return i;
@@ -995,6 +1030,7 @@ public static class MarkdownAnchorEngine
     {
         int[] offsets = new int[tokens.Length];
         int running = 0;
+
         for (int i = 0; i < tokens.Length; i++)
         {
             offsets[i] = running;
@@ -1033,6 +1069,7 @@ public static class MarkdownAnchorEngine
     private static int CountNewlines(string text)
     {
         int count = 0;
+
         foreach (char ch in text)
         {
             if (ch == '\n')

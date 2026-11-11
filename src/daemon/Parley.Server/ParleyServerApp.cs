@@ -25,47 +25,28 @@ using Parley.Server.Security;
 
 namespace Parley.Server;
 
-public sealed class ParleyServerApp : IAsyncDisposable
+public sealed class ParleyServerApp(
+    WebApplication app,
+    RuntimeLockManager lockManager,
+    DomainEventHub eventHub,
+    IParleyWorkspaceService workspaceService,
+    IPtyManager ptyManager,
+    string bearerToken,
+    bool ownsWorkspaceService,
+    bool ownsPtyManager) : IAsyncDisposable
 {
-    private readonly WebApplication _app;
-    private readonly RuntimeLockManager _lockManager;
-    private readonly DomainEventHub _eventHub;
-    private readonly IParleyWorkspaceService _workspaceService;
-    private readonly IPtyManager _ptyManager;
-    private readonly bool _ownsWorkspaceService;
-    private readonly bool _ownsPtyManager;
-    private readonly long _startTimestamp = Stopwatch.GetTimestamp();
-    private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
-    private bool _started;
-    private bool _disposed;
+    private readonly long startTimestamp = Stopwatch.GetTimestamp();
+    private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
+    private bool started;
+    private bool disposed;
 
-    private ParleyServerApp(
-        WebApplication app,
-        RuntimeLockManager lockManager,
-        DomainEventHub eventHub,
-        IParleyWorkspaceService workspaceService,
-        IPtyManager ptyManager,
-        string bearerToken,
-        bool ownsWorkspaceService,
-        bool ownsPtyManager)
-    {
-        _app = app;
-        _lockManager = lockManager;
-        _eventHub = eventHub;
-        _workspaceService = workspaceService;
-        _ptyManager = ptyManager;
-        BearerToken = bearerToken;
-        _ownsWorkspaceService = ownsWorkspaceService;
-        _ownsPtyManager = ownsPtyManager;
-    }
-
-    public string BearerToken { get; }
+    public string BearerToken => bearerToken;
     public int Port { get; private set; }
     public Uri BaseUri => new($"http://127.0.0.1:{Port}");
-    public RuntimeLockInfo? RuntimeInfo => _lockManager.CurrentInfo;
-    public DomainEventHub EventHub => _eventHub;
-    public IParleyWorkspaceService WorkspaceService => _workspaceService;
-    public IPtyManager PtyManager => _ptyManager;
+    public RuntimeLockInfo? RuntimeInfo => lockManager.CurrentInfo;
+    public DomainEventHub EventHub => eventHub;
+    public IParleyWorkspaceService WorkspaceService => workspaceService;
+    public IPtyManager PtyManager => ptyManager;
 
     public static ParleyServerApp Create(
         ParleyServerOptions options,
@@ -90,9 +71,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
             bool ownsPty = ptyManager is null;
             IPtyManager pty = ptyManager ?? new NullPtyManager();
 
-            string token = string.IsNullOrWhiteSpace(normalizedOptions.FixedToken)
-                ? RuntimeLockManager.GenerateBearerToken()
-                : normalizedOptions.FixedToken;
+            string token = string.IsNullOrWhiteSpace(normalizedOptions.FixedToken) ? RuntimeLockManager.GenerateBearerToken() : normalizedOptions.FixedToken;
 
             WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
@@ -188,20 +167,22 @@ public sealed class ParleyServerApp : IAsyncDisposable
         catch
         {
             lockManager.Dispose();
+
             throw;
         }
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_started)
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        if (started)
         {
             return;
         }
 
-        await _app.StartAsync(cancellationToken).ConfigureAwait(false);
-        Port = ResolveBoundPort(_app);
+        await app.StartAsync(cancellationToken).ConfigureAwait(false);
+        Port = ResolveBoundPort(app);
 
         RuntimeLockInfo info = new()
         {
@@ -211,11 +192,11 @@ public sealed class ParleyServerApp : IAsyncDisposable
             Host = "127.0.0.1",
             Port = Port,
             Token = BearerToken,
-            StartedAtUtc = _startedAtUtc
+            StartedAtUtc = startedAtUtc
         };
 
-        _lockManager.WriteRuntimeInfo(info);
-        _started = true;
+        lockManager.WriteRuntimeInfo(info);
+        started = true;
     }
 
     public async Task RunUntilStoppedAsync(CancellationToken cancellationToken = default)
@@ -224,9 +205,9 @@ public sealed class ParleyServerApp : IAsyncDisposable
 
         TaskCompletionSource stoppedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using CancellationTokenRegistration appStopReg =
-            _app.Lifetime.ApplicationStopping.Register(() => stoppedTcs.TrySetResult());
+            app.Lifetime.ApplicationStopping.Register(() => stoppedTcs.TrySetResult());
         using CancellationTokenRegistration callerReg =
-            cancellationToken.Register(() => _app.Lifetime.StopApplication());
+            cancellationToken.Register(() => app.Lifetime.StopApplication());
 
         await stoppedTcs.Task.ConfigureAwait(false);
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
@@ -234,29 +215,29 @@ public sealed class ParleyServerApp : IAsyncDisposable
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
-        if (!_started)
+        if (!started)
         {
             return;
         }
 
-        _lockManager.CleanupRuntimeInfo();
-        await _app.StopAsync(cancellationToken).ConfigureAwait(false);
-        await _eventHub.DisposeAsync().ConfigureAwait(false);
-        _started = false;
+        lockManager.CleanupRuntimeInfo();
+        await app.StopAsync(cancellationToken).ConfigureAwait(false);
+        await eventHub.DisposeAsync().ConfigureAwait(false);
+        started = false;
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (disposed)
         {
             return;
         }
 
-        _disposed = true;
+        disposed = true;
 
         try
         {
-            if (_started)
+            if (started)
             {
                 using CancellationTokenSource stopCts = new(TimeSpan.FromSeconds(5));
                 await StopAsync(stopCts.Token).ConfigureAwait(false);
@@ -264,20 +245,20 @@ public sealed class ParleyServerApp : IAsyncDisposable
         }
         finally
         {
-            await _eventHub.DisposeAsync().ConfigureAwait(false);
-            await _app.DisposeAsync().ConfigureAwait(false);
+            await eventHub.DisposeAsync().ConfigureAwait(false);
+            await app.DisposeAsync().ConfigureAwait(false);
 
-            if (_ownsPtyManager)
+            if (ownsPtyManager)
             {
-                await _ptyManager.DisposeAsync().ConfigureAwait(false);
+                await ptyManager.DisposeAsync().ConfigureAwait(false);
             }
 
-            if (_ownsWorkspaceService)
+            if (ownsWorkspaceService)
             {
-                await _workspaceService.DisposeAsync().ConfigureAwait(false);
+                await workspaceService.DisposeAsync().ConfigureAwait(false);
             }
 
-            _lockManager.Dispose();
+            lockManager.Dispose();
         }
     }
 
@@ -288,7 +269,8 @@ public sealed class ParleyServerApp : IAsyncDisposable
         v1.MapGet("/health", () =>
         {
             int runningPtys = 0;
-            IReadOnlyList<IPtySession> sessions = _ptyManager.ListSessions();
+            IReadOnlyList<IPtySession> sessions = ptyManager.ListSessions();
+
             for (int i = 0; i < sessions.Count; i++)
             {
                 if (sessions[i].IsRunning)
@@ -302,7 +284,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ProtocolVersion = 1,
                 BinaryVersion = GetBinaryVersion(),
                 Pid = Environment.ProcessId,
-                UptimeSec = (long)Stopwatch.GetElapsedTime(_startTimestamp).TotalSeconds,
+                UptimeSec = (long)Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds,
                 ActivePtyCount = runningPtys
             };
 
@@ -315,9 +297,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.RegisterVaultRequest).ConfigureAwait(false);
 
-            VaultRegistrationEntry entry = await _workspaceService
-                .RegisterVaultAsync(request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            VaultRegistrationEntry entry = await workspaceService.RegisterVaultAsync(request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(entry, ParleyJsonContext.Default.VaultRegistrationEntry);
         });
@@ -357,9 +337,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 }
             }
 
-            IReadOnlyList<ThreadSummaryDto> threads = await _workspaceService
-                .ListThreadsAsync(vaultId, file, statusFilter, pendingOnly, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            IReadOnlyList<ThreadSummaryDto> threads = await workspaceService.ListThreadsAsync(vaultId, file, statusFilter, pendingOnly, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(threads, ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto);
         });
@@ -371,6 +349,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
         {
             int? contextLines = null;
             string? contextRaw = ctx.Request.Query["context_lines"].FirstOrDefault();
+
             if (!string.IsNullOrWhiteSpace(contextRaw))
             {
                 if (!int.TryParse(contextRaw, out int parsedLines) || parsedLines < 0 || parsedLines > 200)
@@ -381,9 +360,8 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 contextLines = parsedLines;
             }
 
-            ThreadSummaryDto? summary = await _workspaceService
-                .GetThreadByIdAsync(vaultId, threadId, contextLines, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto? summary = await workspaceService.GetThreadByIdAsync(vaultId, threadId, contextLines, ctx.RequestAborted).ConfigureAwait(false);
+
             if (summary is null)
             {
                 throw new ParleyNotFoundException($"Thread '{threadId}' was not found in vault '{vaultId}'.");
@@ -397,9 +375,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
             string relpath,
             HttpContext ctx) =>
         {
-            FileThreadsDocument doc = await _workspaceService
-                .GetFileThreadsAsync(vaultId, relpath, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await workspaceService.GetFileThreadsAsync(vaultId, relpath, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(doc, ParleyJsonContext.Default.FileThreadsDocument);
         });
@@ -412,9 +388,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.CreateThreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto created = await _workspaceService
-                .CreateThreadAsync(vaultId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto created = await workspaceService.CreateThreadAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(created, ParleyJsonContext.Default.ThreadSummaryDto, statusCode: StatusCodes.Status201Created);
         });
@@ -428,9 +402,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.AddCommentRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await _workspaceService
-                .AddCommentAsync(vaultId, threadId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto updated = await workspaceService.AddCommentAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -444,9 +416,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.AddSuggestionRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await _workspaceService
-                .AddSuggestionAsync(vaultId, threadId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto updated = await workspaceService.AddSuggestionAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -461,9 +431,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.SuggestionDecisionRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await _workspaceService
-                .DecideSuggestionAsync(vaultId, threadId, suggestionId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto updated = await workspaceService.DecideSuggestionAsync(vaultId, threadId, suggestionId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -477,9 +445,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.ResolveThreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await _workspaceService
-                .ResolveThreadAsync(vaultId, threadId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto updated = await workspaceService.ResolveThreadAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -493,9 +459,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.ReanchorThreadRequest).ConfigureAwait(false);
 
-            ThreadSummaryDto updated = await _workspaceService
-                .ReanchorThreadAsync(vaultId, threadId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ThreadSummaryDto updated = await workspaceService.ReanchorThreadAsync(vaultId, threadId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -508,9 +472,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.ReconcileBufferRequest).ConfigureAwait(false);
 
-            FileThreadsDocument doc = await _workspaceService
-                .ReconcileBufferAsync(vaultId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await workspaceService.ReconcileBufferAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(doc, ParleyJsonContext.Default.FileThreadsDocument);
         });
@@ -523,9 +485,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ctx,
                 ParleyJsonContext.Default.RenameFileRequest).ConfigureAwait(false);
 
-            await _workspaceService
-                .RenamePathAsync(vaultId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            await workspaceService.RenamePathAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
         });
@@ -539,9 +499,10 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 ParleyJsonContext.Default.CreateBatchRequest).ConfigureAwait(false);
 
             IPtySession? targetSession = null;
+
             if (!string.IsNullOrWhiteSpace(request.TargetPtySessionId))
             {
-                targetSession = _ptyManager.GetSession(request.TargetPtySessionId);
+                targetSession = ptyManager.GetSession(request.TargetPtySessionId);
                 if (targetSession is not { IsRunning: true })
                 {
                     throw new ParleyConflictException(
@@ -550,15 +511,11 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 }
             }
 
-            ReviewBatchManifest manifest = await _workspaceService
-                .CreateBatchAsync(vaultId, request, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ReviewBatchManifest manifest = await workspaceService.CreateBatchAsync(vaultId, request, ctx.RequestAborted).ConfigureAwait(false);
 
             if (targetSession is not null)
             {
-                await targetSession
-                    .InjectPromptAsync(manifest.HandoffPrompt, request.AutoSubmit, ctx.RequestAborted)
-                    .ConfigureAwait(false);
+                await targetSession.InjectPromptAsync(manifest.HandoffPrompt, request.AutoSubmit, ctx.RequestAborted).ConfigureAwait(false);
             }
 
             return Results.Json(manifest, ParleyJsonContext.Default.ReviewBatchManifest, statusCode: StatusCodes.Status201Created);
@@ -571,6 +528,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
         {
             int contextLines = 8;
             string? contextRaw = ctx.Request.Query["context_lines"].FirstOrDefault();
+
             if (!string.IsNullOrWhiteSpace(contextRaw))
             {
                 if (!int.TryParse(contextRaw, out contextLines) || contextLines < 0 || contextLines > 200)
@@ -579,9 +537,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 }
             }
 
-            ReviewBatchManifest? manifest = await _workspaceService
-                .GetBatchAsync(vaultId, batchId, contextLines, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            ReviewBatchManifest? manifest = await workspaceService.GetBatchAsync(vaultId, batchId, contextLines, ctx.RequestAborted).ConfigureAwait(false);
 
             if (manifest is null)
             {
@@ -594,10 +550,11 @@ public sealed class ParleyServerApp : IAsyncDisposable
         v1.MapGet("/pty/sessions", IResult (HttpContext ctx) =>
         {
             string? vaultId = ctx.Request.Query["vault_id"].FirstOrDefault();
-            IReadOnlyList<IPtySession> sessions = _ptyManager.ListSessions(
+            IReadOnlyList<IPtySession> sessions = ptyManager.ListSessions(
                 string.IsNullOrWhiteSpace(vaultId) ? null : vaultId);
 
             PtySessionInfoDto[] dtos = new PtySessionInfoDto[sessions.Count];
+
             for (int i = 0; i < sessions.Count; i++)
             {
                 IPtySession s = sessions[i];
@@ -628,15 +585,15 @@ public sealed class ParleyServerApp : IAsyncDisposable
             }
 
             string? vaultId = ctx.Request.Query["vault_id"].FirstOrDefault();
+
             if (string.IsNullOrWhiteSpace(vaultId))
             {
                 throw new ParleyValidationException("Query parameter 'vault_id' is required.");
             }
 
             ParleyPaths.ValidateIdentifier(vaultId, "vault_id");
-            VaultRegistrationEntry? registeredVault = await _workspaceService
-                .GetVaultAsync(vaultId, ctx.RequestAborted)
-                .ConfigureAwait(false);
+            VaultRegistrationEntry? registeredVault = await workspaceService.GetVaultAsync(vaultId, ctx.RequestAborted).ConfigureAwait(false);
+
             if (registeredVault is null)
             {
                 throw new ParleyNotFoundException($"Vault '{vaultId}' is not registered.", "vault_not_found");
@@ -644,6 +601,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
 
             long? sinceSeq = null;
             string? sinceRaw = ctx.Request.Query["since_seq"].FirstOrDefault();
+
             if (!string.IsNullOrWhiteSpace(sinceRaw))
             {
                 if (!long.TryParse(sinceRaw, out long parsedSeq) || parsedSeq < 0)
@@ -654,19 +612,15 @@ public sealed class ParleyServerApp : IAsyncDisposable
                 sinceSeq = parsedSeq;
             }
 
-            string? subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out object? selectedObj)
-                ? selectedObj as string
-                : null;
+            string? subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out object? selectedObj) ? selectedObj as string : null;
 
-            using WebSocket ws = subProtocol is not null
-                ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false)
-                : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+            using WebSocket ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
 
             using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 ctx.RequestAborted,
-                _app.Lifetime.ApplicationStopping);
+                app.Lifetime.ApplicationStopping);
 
-            await _eventHub.HandleWebSocketAsync(ws, vaultId, sinceSeq, linkedCts.Token).ConfigureAwait(false);
+            await eventHub.HandleWebSocketAsync(ws, vaultId, sinceSeq, linkedCts.Token).ConfigureAwait(false);
         });
     }
 
@@ -676,9 +630,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
     {
         try
         {
-            T? payload = await JsonSerializer
-                .DeserializeAsync(context.Request.Body, typeInfo, context.RequestAborted)
-                .ConfigureAwait(false);
+            T? payload = await JsonSerializer.DeserializeAsync(context.Request.Body, typeInfo, context.RequestAborted).ConfigureAwait(false);
 
             if (payload is null)
             {
@@ -726,6 +678,7 @@ public sealed class ParleyServerApp : IAsyncDisposable
     {
         IServer server = app.Services.GetRequiredService<IServer>();
         IServerAddressesFeature? addresses = server.Features.Get<IServerAddressesFeature>();
+
         if (addresses is not null)
         {
             foreach (string address in addresses.Addresses)
@@ -744,9 +697,11 @@ public sealed class ParleyServerApp : IAsyncDisposable
     {
         Assembly asm = typeof(ParleyServerApp).Assembly;
         string? infoVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
         if (!string.IsNullOrWhiteSpace(infoVersion))
         {
             int plusIdx = infoVersion.IndexOf('+');
+
             return plusIdx > 0 ? infoVersion[..plusIdx] : infoVersion;
         }
 

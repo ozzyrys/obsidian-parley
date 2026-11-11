@@ -33,10 +33,12 @@ public static class CliRunner
             if (args.Length == 0 || IsHelpFlag(args[0]))
             {
                 WriteUsage(stdout);
+
                 return 0;
             }
 
-            string topVerb = args[0];
+            var topVerb = args[0];
+
             return topVerb switch
             {
                 "serve" => await RunServeAsync(args.AsSpan(1).ToArray(), options, ct).ConfigureAwait(false),
@@ -61,22 +63,21 @@ public static class CliRunner
         }
     }
 
-    private static async Task<int> RunServeAsync(
-        string[] args,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    private static async Task<int> RunServeAsync(string[] args, CliEnvironmentOptions? options, CancellationToken ct)
     {
-        int idleTimeoutSec = 900;
-        string? appDataDir = options?.AppDataRoot;
+        var idleTimeoutSec = 900;
+        var appDataDir = options?.AppDataRoot;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--idle-timeout":
                 {
-                    string val = RequireOptionValue(args, ref i, "--idle-timeout");
+                    var val = RequireOptionValue(args, ref i, "--idle-timeout");
+
                     if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out idleTimeoutSec) || idleTimeoutSec < 0)
                     {
                         throw new ParleyValidationException("Option '--idle-timeout' requires a non-negative integer in seconds.");
@@ -94,10 +95,8 @@ public static class CliRunner
             }
         }
 
-        string resolvedAppData = ParleyPaths.ResolveAppDataRoot(appDataDir);
-        TimeSpan idleTimeout = idleTimeoutSec == 0
-            ? Timeout.InfiniteTimeSpan
-            : TimeSpan.FromSeconds(idleTimeoutSec);
+        var resolvedAppData = ParleyPaths.ResolveAppDataRoot(appDataDir);
+        var idleTimeout = idleTimeoutSec == 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(idleTimeoutSec);
 
         ParleyServerOptions serverOptions = new(
             AppDataRoot: resolvedAppData,
@@ -105,8 +104,9 @@ public static class CliRunner
             FixedToken: null,
             IdleTimeout: idleTimeout);
 
-        await using ParleyServerApp server = ParleyServerApp.Create(serverOptions);
+        await using var server = ParleyServerApp.Create(serverOptions);
         await server.RunUntilStoppedAsync(ct).ConfigureAwait(false);
+
         return 0;
     }
 
@@ -122,18 +122,20 @@ public static class CliRunner
         }
 
         string? batchId = null;
-        int contextLines = 8;
+        var contextLines = 8;
         string? vaultArg = null;
-        bool asJson = false;
+        var asJson = false;
 
-        for (int i = 1; i < args.Length; i++)
+        for (var i = 1; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--context-lines":
                 {
-                    string val = RequireOptionValue(args, ref i, "--context-lines");
+                    var val = RequireOptionValue(args, ref i, "--context-lines");
+
                     if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out contextLines) || contextLines < 0 || contextLines > 200)
                     {
                         throw new ParleyValidationException("Option '--context-lines' must be an integer between 0 and 200.");
@@ -171,13 +173,13 @@ public static class CliRunner
             throw new ParleyValidationException("Missing required <batch-id> argument for 'parley batch get'.");
         }
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
-        ReviewBatchManifest manifest = await client.GetBatchAsync(vaultId, batchId, contextLines, ct).ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        var manifest = await client.GetBatchAsync(vaultId, batchId, contextLines, ct).ConfigureAwait(false);
 
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(manifest, ParleyJsonContext.Default.ReviewBatchManifest);
+            var json = JsonSerializer.Serialize(manifest, ParleyJsonContext.Default.ReviewBatchManifest);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
@@ -199,8 +201,8 @@ public static class CliRunner
             throw new ParleyValidationException("Missing subcommand for 'parley thread' (expected: list, get, reply, suggest, resolve, reopen, add).");
         }
 
-        string subVerb = args[0];
-        string[] subArgs = args.AsSpan(1).ToArray();
+        var subVerb = args[0];
+        var subArgs = args.AsSpan(1).ToArray();
 
         return subVerb switch
         {
@@ -223,13 +225,14 @@ public static class CliRunner
     {
         string? file = null;
         string? status = null;
-        bool pending = false;
+        var pending = false;
         string? vaultArg = null;
-        bool asJson = false;
+        var asJson = false;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--file":
@@ -252,15 +255,13 @@ public static class CliRunner
             }
         }
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
-        IReadOnlyList<ThreadSummaryDto> threads = await client
-            .ListThreadsAsync(vaultId, file, status, pending, ct)
-            .ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        var threads = await client.ListThreadsAsync(vaultId, file, status, pending, ct).ConfigureAwait(false);
 
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(threads, ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto);
+            var json = JsonSerializer.Serialize(threads, ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
@@ -279,16 +280,18 @@ public static class CliRunner
     {
         string? threadId = null;
         string? vaultArg = null;
-        int contextLines = 12;
-        bool asJson = false;
+        var contextLines = 12;
+        var asJson = false;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--context-lines":
-                    string rawCtx = RequireOptionValue(args, ref i, "--context-lines");
+                    var rawCtx = RequireOptionValue(args, ref i, "--context-lines");
+
                     if (!int.TryParse(rawCtx, out contextLines) || contextLines < 0 || contextLines > 200)
                     {
                         throw new ParleyValidationException($"Invalid --context-lines value '{rawCtx}'.");
@@ -322,13 +325,13 @@ public static class CliRunner
             throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread get'.");
         }
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
-        ThreadSummaryDto summary = await client.GetThreadAsync(vaultId, threadId, contextLines, ct).ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        var summary = await client.GetThreadAsync(vaultId, threadId, contextLines, ct).ConfigureAwait(false);
 
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(summary, ParleyJsonContext.Default.ThreadSummaryDto);
+            var json = JsonSerializer.Serialize(summary, ParleyJsonContext.Default.ThreadSummaryDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
@@ -348,14 +351,15 @@ public static class CliRunner
         string? threadId = null;
         string? body = null;
         string? bodyFile = null;
-        bool readStdin = false;
-        string author = "agent";
+        var readStdin = false;
+        var author = "agent";
         string? vaultArg = null;
-        bool asJson = false;
+        var asJson = false;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--body":
@@ -397,7 +401,7 @@ public static class CliRunner
             throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread reply'.");
         }
 
-        string resolvedBody = await ResolveInputTextAsync(
+        var resolvedBody = await ResolveInputTextAsync(
             body,
             bodyFile,
             readStdin,
@@ -405,8 +409,8 @@ public static class CliRunner
             "reply body (--body, --body-file, or --stdin)",
             ct).ConfigureAwait(false);
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
 
         AddCommentRequest request = new()
         {
@@ -416,10 +420,11 @@ public static class CliRunner
             PendingState = PendingState.Idle
         };
 
-        ThreadSummaryDto updated = await client.AddCommentAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+        var updated = await client.AddCommentAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            var json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
@@ -439,15 +444,16 @@ public static class CliRunner
         string? threadId = null;
         string? replace = null;
         string? replaceFile = null;
-        bool readStdin = false;
+        var readStdin = false;
         string? body = null;
-        string author = "agent";
+        var author = "agent";
         string? vaultArg = null;
-        bool asJson = false;
+        var asJson = false;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--replace":
@@ -492,7 +498,7 @@ public static class CliRunner
             throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread suggest'.");
         }
 
-        string resolvedReplacement = await ResolveInputTextAsync(
+        var resolvedReplacement = await ResolveInputTextAsync(
             replace,
             replaceFile,
             readStdin,
@@ -501,8 +507,8 @@ public static class CliRunner
             ct,
             preserveWhitespace: true).ConfigureAwait(false);
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
 
         AddSuggestionRequest request = new()
         {
@@ -511,15 +517,16 @@ public static class CliRunner
             Body = body
         };
 
-        ThreadSummaryDto updated = await client.AddSuggestionAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+        var updated = await client.AddSuggestionAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            var json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
         {
-            string sugId = updated.Thread.Suggestion?.Id ?? "sug";
+            var sugId = updated.Thread.Suggestion?.Id ?? "sug";
             await stdout.WriteLineAsync($"Added suggestion {sugId} on thread {updated.Thread.Id} ({updated.FilePath}).").ConfigureAwait(false);
         }
 
@@ -533,16 +540,17 @@ public static class CliRunner
         CliEnvironmentOptions? options,
         CancellationToken ct)
     {
-        string verbName = resolved ? "resolve" : "reopen";
+        var verbName = resolved ? "resolve" : "reopen";
         string? threadId = null;
         string? body = null;
-        string author = "agent";
+        var author = "agent";
         string? vaultArg = null;
-        bool asJson = false;
+        var asJson = false;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--body":
@@ -578,8 +586,8 @@ public static class CliRunner
             throw new ParleyValidationException($"Missing required <thread-id> argument for 'parley thread {verbName}'.");
         }
 
-        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
-        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
 
         ResolveThreadRequest request = new()
         {
@@ -589,15 +597,16 @@ public static class CliRunner
             ClosingBody = body
         };
 
-        ThreadSummaryDto updated = await client.ResolveThreadAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+        var updated = await client.ResolveThreadAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+
         if (asJson)
         {
-            string json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            var json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
             await stdout.WriteLineAsync(json).ConfigureAwait(false);
         }
         else
         {
-            string stateWord = resolved ? "Resolved" : "Reopened";
+            var stateWord = resolved ? "Resolved" : "Reopened";
             await stdout.WriteLineAsync($"{stateWord} thread {updated.Thread.Id} ({updated.FilePath}).").ConfigureAwait(false);
         }
 
@@ -619,15 +628,16 @@ public static class CliRunner
         string? regionRaw = null;
         string? body = null;
         string? bodyFile = null;
-        bool readStdin = false;
+        var readStdin = false;
         string? suggest = null;
-        string author = "agent";
+        var author = "agent";
         string? vaultArg = null;
-        bool asJson = false;
+        var asJson = false;
 
-        for (int i = 0; i < args.Length; i++)
+        for (var i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
+            var arg = args[i];
+
             switch (arg)
             {
                 case "--file":
@@ -644,8 +654,9 @@ public static class CliRunner
                     break;
                 case "--line":
                 {
-                    string val = RequireOptionValue(args, ref i, "--line");
-                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedLine) || parsedLine < 1)
+                    var val = RequireOptionValue(args, ref i, "--line");
+
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLine) || parsedLine < 1)
                     {
                         throw new ParleyValidationException("Option '--line' must be a positive 1-based line number.");
                     }
@@ -691,7 +702,7 @@ public static class CliRunner
             throw new ParleyValidationException("Option '--file <relpath>' is required for 'parley thread add'.");
         }
 
-        string resolvedBody = await ResolveInputTextAsync(
+        var resolvedBody = await ResolveInputTextAsync(
             body,
             bodyFile,
             readStdin,
@@ -700,9 +711,11 @@ public static class CliRunner
             ct).ConfigureAwait(false);
 
         ThreadAnchor? explicitAnchor = null;
+
         if (!string.IsNullOrWhiteSpace(elementsRaw))
         {
             string[] ids = elementsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
             if (ids.Length == 0)
             {
                 throw new ParleyValidationException("Option '--elements' requires at least one element ID.");
@@ -718,6 +731,7 @@ public static class CliRunner
         else if (!string.IsNullOrWhiteSpace(regionRaw))
         {
             string[] parts = regionRaw.Split(',', StringSplitOptions.TrimEntries);
+
             if (parts.Length != 4 ||
                 !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
                 !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
@@ -756,6 +770,7 @@ public static class CliRunner
         };
 
         ThreadSummaryDto created = await client.CreateThreadAsync(vaultId, request, ct).ConfigureAwait(false);
+
         if (asJson)
         {
             string json = JsonSerializer.Serialize(created, ParleyJsonContext.Default.ThreadSummaryDto);
@@ -793,6 +808,7 @@ public static class CliRunner
         }
 
         string raw;
+
         if (inlineValue is not null)
         {
             raw = inlineValue;
@@ -810,6 +826,7 @@ public static class CliRunner
         {
             TextReader reader = overrideStdin ?? Console.In;
             raw = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+
             if (preserveWhitespace && raw.EndsWith("\r\n", StringComparison.Ordinal))
             {
                 raw = raw[..^2];
@@ -823,6 +840,7 @@ public static class CliRunner
         if (!preserveWhitespace)
         {
             raw = raw.Trim();
+
             if (raw.Length == 0)
             {
                 throw new ParleyValidationException($"Provided {label} cannot be empty.");
@@ -840,6 +858,7 @@ public static class CliRunner
         }
 
         index++;
+
         return args[index];
     }
 

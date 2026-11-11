@@ -13,11 +13,11 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
 {
     public const int RingCapacity = 1024;
 
-    private readonly ConcurrentDictionary<string, VaultEventStream> _streams = new(StringComparer.Ordinal);
-    private int _activeWsCount;
-    private volatile bool _disposed;
+    private readonly ConcurrentDictionary<string, VaultEventStream> streams = new(StringComparer.Ordinal);
+    private int activeWsCount;
+    private volatile bool disposed;
 
-    public int ActiveWebSocketCount => Volatile.Read(ref _activeWsCount);
+    public int ActiveWebSocketCount => Volatile.Read(ref activeWsCount);
 
     public void Publish(
         string vaultId,
@@ -26,12 +26,12 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         string? threadId = null,
         string? batchId = null)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(vaultId))
+        if (disposed || string.IsNullOrWhiteSpace(vaultId))
         {
             return;
         }
 
-        VaultEventStream stream = _streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
+        VaultEventStream stream = streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
         stream.Publish(eventName, filePath, threadId, batchId);
     }
 
@@ -41,8 +41,8 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         long? sinceSeq,
         CancellationToken cancellationToken)
     {
-        Interlocked.Increment(ref _activeWsCount);
-        VaultEventStream stream = _streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
+        Interlocked.Increment(ref activeWsCount);
+        VaultEventStream stream = streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Channel<byte[]> outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(RingCapacity)
@@ -120,7 +120,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         {
             stream.Unsubscribe(subscriberId);
             outbound.Writer.TryComplete();
-            Interlocked.Decrement(ref _activeWsCount);
+            Interlocked.Decrement(ref activeWsCount);
         }
     }
 
@@ -171,33 +171,35 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        _disposed = true;
-        foreach (VaultEventStream stream in _streams.Values)
+        disposed = true;
+
+        foreach (VaultEventStream stream in streams.Values)
         {
             stream.CompleteAll();
         }
 
-        _streams.Clear();
+        streams.Clear();
+
         return ValueTask.CompletedTask;
     }
 
     private sealed class VaultEventStream(string vaultId)
     {
-        private readonly Lock _gate = new();
-        private readonly RingEntry[] _ring = new RingEntry[RingCapacity];
-        private readonly Dictionary<Guid, ChannelWriter<byte[]>> _subscribers = [];
-        private long _seq;
-        private int _writeIndex;
-        private int _count;
+        private readonly Lock gate = new();
+        private readonly RingEntry[] ring = new RingEntry[RingCapacity];
+        private readonly Dictionary<Guid, ChannelWriter<byte[]>> subscribers = [];
+        private long seq;
+        private int writeIndex;
+        private int count;
 
         public void Publish(string eventName, string? filePath, string? threadId, string? batchId)
         {
             byte[] utf8Payload;
             ChannelWriter<byte[]>[] targets;
 
-            lock (_gate)
+            lock (gate)
             {
-                long nextSeq = ++_seq;
+                long nextSeq = ++seq;
                 DomainEventEnvelope envelope = new()
                 {
                     Seq = nextSeq,
@@ -213,20 +215,21 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                     envelope,
                     ParleyJsonContext.Compact.DomainEventEnvelope);
 
-                _ring[_writeIndex] = new RingEntry(nextSeq, utf8Payload);
-                _writeIndex = (_writeIndex + 1) % RingCapacity;
-                if (_count < RingCapacity)
+                ring[writeIndex] = new RingEntry(nextSeq, utf8Payload);
+                writeIndex = (writeIndex + 1) % RingCapacity;
+
+                if (count < RingCapacity)
                 {
-                    _count++;
+                    count++;
                 }
 
-                if (_subscribers.Count == 0)
+                if (subscribers.Count == 0)
                 {
                     return;
                 }
 
-                targets = new ChannelWriter<byte[]>[_subscribers.Count];
-                _subscribers.Values.CopyTo(targets, 0);
+                targets = new ChannelWriter<byte[]>[subscribers.Count];
+                subscribers.Values.CopyTo(targets, 0);
             }
 
             for (int i = 0; i < targets.Length; i++)
@@ -240,17 +243,19 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
             ChannelWriter<byte[]> writer,
             long? sinceSeq)
         {
-            lock (_gate)
+            lock (gate)
             {
-                _subscribers[subscriberId] = writer;
+                subscribers[subscriberId] = writer;
                 List<byte[]> replay = [];
 
-                if (sinceSeq is { } threshold && _count > 0)
+                if (sinceSeq is { } threshold && count > 0)
                 {
-                    int start = (_writeIndex - _count + RingCapacity) % RingCapacity;
-                    for (int i = 0; i < _count; i++)
+                    int start = (writeIndex - count + RingCapacity) % RingCapacity;
+
+                    for (int i = 0; i < count; i++)
                     {
-                        RingEntry entry = _ring[(start + i) % RingCapacity];
+                        RingEntry entry = ring[(start + i) % RingCapacity];
+
                         if (entry.Seq > threshold)
                         {
                             replay.Add(entry.Payload);
@@ -258,26 +263,27 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                     }
                 }
 
-                return (_seq, replay);
+                return (seq, replay);
             }
         }
 
         public void Unsubscribe(Guid subscriberId)
         {
-            lock (_gate)
+            lock (gate)
             {
-                _subscribers.Remove(subscriberId);
+                subscribers.Remove(subscriberId);
             }
         }
 
         public void CompleteAll()
         {
             ChannelWriter<byte[]>[] writers;
-            lock (_gate)
+
+            lock (gate)
             {
-                writers = new ChannelWriter<byte[]>[_subscribers.Count];
-                _subscribers.Values.CopyTo(writers, 0);
-                _subscribers.Clear();
+                writers = new ChannelWriter<byte[]>[subscribers.Count];
+                subscribers.Values.CopyTo(writers, 0);
+                subscribers.Clear();
             }
 
             for (int i = 0; i < writers.Length; i++)

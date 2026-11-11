@@ -14,56 +14,45 @@ public sealed record ParleyStorageOptions
     public string? AppDataRoot { get; init; }
 }
 
-public sealed class ParleyWorkspaceService : IParleyWorkspaceService
+public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null, IDomainEventSink? eventSink = null) : IParleyWorkspaceService
 {
-    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
-        ? StringComparison.OrdinalIgnoreCase
-        : StringComparison.Ordinal;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    private readonly FileSystemCommentStore _store;
-    private readonly IDomainEventSink _eventSink;
-    private readonly ConcurrentDictionary<string, (string VaultId, string NormalizedFilePath)> _threadIndex = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _renameGate = new(1, 1);
-    private bool _disposed;
+    private readonly FileSystemCommentStore store = new(options?.AppDataRoot);
+    private readonly IDomainEventSink eventSink = eventSink ?? NullDomainEventSink.Instance;
+    private readonly ConcurrentDictionary<string, (string VaultId, string NormalizedFilePath)> threadIndex = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim renameGate = new(1, 1);
+    private bool disposed;
 
-    public string AppDataRoot => _store.AppDataRoot;
-    public ICommentStore Store => _store;
+    public string AppDataRoot => store.AppDataRoot;
+    public ICommentStore Store => store;
 
-    public ParleyWorkspaceService(ParleyStorageOptions? options = null, IDomainEventSink? eventSink = null)
-    {
-        _store = new FileSystemCommentStore(options?.AppDataRoot);
-        _eventSink = eventSink ?? NullDomainEventSink.Instance;
-    }
-
-    public ParleyWorkspaceService(string appDataRoot, IDomainEventSink? eventSink = null)
-        : this(new ParleyStorageOptions { AppDataRoot = appDataRoot }, eventSink)
+    public ParleyWorkspaceService(string appDataRoot, IDomainEventSink? eventSink = null) : this(new ParleyStorageOptions { AppDataRoot = appDataRoot }, eventSink)
     {
     }
 
-    public async Task<VaultRegistrationEntry> RegisterVaultAsync(
-        RegisterVaultRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<VaultRegistrationEntry> RegisterVaultAsync(RegisterVaultRequest request, CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
 
-        string canonicalPath = ParleyPaths.NormalizeCanonicalDirectoryPath(request.VaultPath);
+        var canonicalPath = ParleyPaths.NormalizeCanonicalDirectoryPath(request.VaultPath);
+
         if (!Directory.Exists(canonicalPath))
         {
             throw new ParleyNotFoundException($"Vault directory does not exist: '{canonicalPath}'.", "vault_not_found");
         }
 
-        string? obsidianAppId = string.IsNullOrWhiteSpace(request.ObsidianAppId)
-            ? null
-            : request.ObsidianAppId.Trim();
+        var obsidianAppId = string.IsNullOrWhiteSpace(request.ObsidianAppId) ? null : request.ObsidianAppId.Trim();
 
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        VaultRegistrationEntry updatedEntry = await _store.UpdateVaultRegistryAsync(
+        var now = DateTimeOffset.UtcNow;
+        var updatedEntry = await store.UpdateVaultRegistryAsync(
             registry =>
             {
                 var entries = new List<VaultRegistrationEntry>(registry.Vaults);
 
-                int existingIndex = -1;
+                var existingIndex = -1;
+
                 if (obsidianAppId is not null)
                 {
                     existingIndex = entries.FindIndex(v => string.Equals(v.ObsidianAppId, obsidianAppId, StringComparison.Ordinal));
@@ -75,9 +64,10 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 }
 
                 VaultRegistrationEntry entry;
+
                 if (existingIndex >= 0)
                 {
-                    VaultRegistrationEntry prev = entries[existingIndex];
+                    var prev = entries[existingIndex];
                     entry = prev with
                     {
                         CanonicalPath = canonicalPath,
@@ -87,7 +77,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                     };
                     entries[existingIndex] = entry;
 
-                    for (int i = entries.Count - 1; i >= 0; i--)
+                    for (var i = entries.Count - 1; i >= 0; i--)
                     {
                         if (i != existingIndex && string.Equals(entries[i].CanonicalPath, canonicalPath, PathComparison))
                         {
@@ -97,11 +87,12 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 }
                 else
                 {
-                    string vaultId = ParleyPaths.ComputeVaultId(canonicalPath);
-                    int byId = entries.FindIndex(v => string.Equals(v.VaultId, vaultId, StringComparison.Ordinal));
+                    var vaultId = ParleyPaths.ComputeVaultId(canonicalPath);
+                    var byId = entries.FindIndex(v => string.Equals(v.VaultId, vaultId, StringComparison.Ordinal));
+
                     if (byId >= 0)
                     {
-                        VaultRegistrationEntry prev = entries[byId];
+                        var prev = entries[byId];
                         entry = prev with
                         {
                             CanonicalPath = canonicalPath,
@@ -113,7 +104,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                     }
                     else
                     {
-                        entry = new VaultRegistrationEntry
+                        entry = new()
                         {
                             VaultId = vaultId,
                             CanonicalPath = canonicalPath,
@@ -128,9 +119,10 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 return (new VaultRegistryDocument { Vaults = entries }, entry);
             },
             cancellationToken).ConfigureAwait(false);
+
         if (updatedEntry.StorageMode is StorageMode.VaultHiddenFolder or StorageMode.AdjacentSidecar)
         {
-            _store.CleanStaleTempFiles();
+            store.CleanStaleTempFiles();
         }
 
         return updatedEntry;
@@ -140,13 +132,15 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string vaultId,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
+
         if (string.IsNullOrWhiteSpace(vaultId))
         {
             return null;
         }
 
-        VaultRegistryDocument registry = await _store.ReadVaultRegistryAsync(cancellationToken).ConfigureAwait(false);
+        var registry = await store.ReadVaultRegistryAsync(cancellationToken).ConfigureAwait(false);
+
         return registry.Vaults.FirstOrDefault(v => string.Equals(v.VaultId, vaultId, StringComparison.Ordinal));
     }
 
@@ -154,32 +148,37 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string workingDirectory,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
+
         if (string.IsNullOrWhiteSpace(workingDirectory))
         {
             return null;
         }
 
-        string current = ParleyPaths.NormalizeCanonicalDirectoryPath(workingDirectory);
-        VaultRegistryDocument registry = await _store.ReadVaultRegistryAsync(cancellationToken).ConfigureAwait(false);
+        var current = ParleyPaths.NormalizeCanonicalDirectoryPath(workingDirectory);
+        var registry = await store.ReadVaultRegistryAsync(cancellationToken).ConfigureAwait(false);
+
         if (registry.Vaults.Count == 0)
         {
             return null;
         }
 
         // Walk parent directories from workingDirectory upward (or match longest prefix)
-        string probe = current;
+        var probe = current;
+
         while (!string.IsNullOrEmpty(probe))
         {
-            string normalizedProbe = probe.TrimEnd('/');
-            VaultRegistrationEntry? match = registry.Vaults.FirstOrDefault(
+            var normalizedProbe = probe.TrimEnd('/');
+            var match = registry.Vaults.FirstOrDefault(
                 v => string.Equals(v.CanonicalPath.TrimEnd('/'), normalizedProbe, PathComparison));
+
             if (match is not null)
             {
                 return match;
             }
 
-            int lastSlash = normalizedProbe.LastIndexOf('/');
+            var lastSlash = normalizedProbe.LastIndexOf('/');
+
             if (lastSlash <= 0)
             {
                 break;
@@ -187,6 +186,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
             // On Windows, "C:/foo" -> lastSlash = 2 -> "C:"; stop after checking root
             probe = normalizedProbe.Substring(0, lastSlash);
+
             if (probe.EndsWith(':'))
             {
                 break;
@@ -201,26 +201,24 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string relativeFilePath,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
-        string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, relativeFilePath, out string normalizedRel);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, relativeFilePath, out var normalizedRel);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
-        bool reconciled = false;
+        var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        var reconciled = false;
         FileThreadsDocument result;
 
         try
         {
-            FileThreadsDocument? stored = await _store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            var stored = await store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
 
-            (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken)
-                .ConfigureAwait(false);
+            var (diskBytes, currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
 
             if (stored is null)
             {
                 // Return empty document without creating empty sidecar on disk!
-                return new FileThreadsDocument
+                return new()
                 {
                     SchemaVersion = 1,
                     FilePath = normalizedRel,
@@ -234,13 +232,13 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
             if (diskBytes is not null && !string.Equals(stored.FileSha256, currentSha, StringComparison.OrdinalIgnoreCase))
             {
-                string rawText = Encoding.UTF8.GetString(diskBytes);
-                string lfText = MarkdownAnchorEngine.NormalizeLineEndings(rawText);
-                (FileThreadsDocument updatedDoc, bool anchorsChanged) = ReconcileDocumentAnchors(stored, lfText, currentSha);
+                var rawText = Encoding.UTF8.GetString(diskBytes);
+                var lfText = MarkdownAnchorEngine.NormalizeLineEndings(rawText);
+                var (updatedDoc, anchorsChanged) = ReconcileDocumentAnchors(stored, lfText, currentSha);
                 result = updatedDoc;
                 reconciled = anchorsChanged;
 
-                await _store.WriteFileThreadsAsync(vault, normalizedRel, result, cancellationToken).ConfigureAwait(false);
+                await store.WriteFileThreadsAsync(vault, normalizedRel, result, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -254,7 +252,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
         if (reconciled)
         {
-            _eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: normalizedRel);
+            eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: normalizedRel);
         }
 
         return result;
@@ -267,25 +265,27 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         bool pendingOnly,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
 
         IReadOnlyList<FileThreadsDocument> docs;
+
         if (!string.IsNullOrWhiteSpace(relativeFilePath))
         {
-            FileThreadsDocument single = await GetFileThreadsAsync(vault.VaultId, relativeFilePath, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument single = await GetFileThreadsAsync(vault.VaultId, relativeFilePath, cancellationToken).ConfigureAwait(false);
             docs = single.Threads.Count > 0 ? [single] : [];
         }
         else
         {
-            docs = await _store.ReadAllVaultDocumentsAsync(vault, cancellationToken).ConfigureAwait(false);
+            docs = await store.ReadAllVaultDocumentsAsync(vault, cancellationToken).ConfigureAwait(false);
         }
 
         var list = new List<ThreadSummaryDto>();
+
         foreach (FileThreadsDocument doc in docs)
         {
             IndexThreads(vault.VaultId, doc.FilePath, doc.Threads);
+
             foreach (CommentThread thread in doc.Threads)
             {
                 if (status.HasValue && thread.Status != status.Value)
@@ -315,11 +315,12 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         int? contextLines = null,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
 
         string? normalizedPath = await FindFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
         if (normalizedPath is null)
         {
             return null;
@@ -327,6 +328,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
         FileThreadsDocument doc = await GetFileThreadsAsync(vault.VaultId, normalizedPath, cancellationToken).ConfigureAwait(false);
         CommentThread? thread = doc.Threads.FirstOrDefault(t => string.Equals(t.Id, threadId, StringComparison.Ordinal));
+
         if (thread is null)
         {
             return null;
@@ -339,6 +341,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         if (contextLines is > 0 && thread.Anchor is MarkdownTextAnchor mdAnchor)
         {
             string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, doc.FilePath, out _);
+
             if (File.Exists(diskPath))
             {
                 string rawText = await File.ReadAllTextAsync(diskPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
@@ -366,8 +369,9 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         CreateThreadRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
+
         if (string.IsNullOrWhiteSpace(request.Body))
         {
             throw new ParleyValidationException("Thread comment body must not be empty.", "empty_body");
@@ -376,17 +380,14 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
         string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, request.FilePath, out string normalizedRel);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread createdThread;
         bool hasSuggestion = false;
 
         try
         {
-            (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken)
-                .ConfigureAwait(false);
-            string? lfDocText = diskBytes is not null
-                ? MarkdownAnchorEngine.NormalizeLineEndings(Encoding.UTF8.GetString(diskBytes))
-                : null;
+            (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
+            string? lfDocText = diskBytes is not null ? MarkdownAnchorEngine.NormalizeLineEndings(Encoding.UTF8.GetString(diskBytes)) : null;
 
             ThreadAnchor resolvedAnchor = ResolveInitialAnchor(request, lfDocText);
 
@@ -396,9 +397,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
             bool isAgent = request.AuthorRole == AuthorRole.Agent;
             PendingState pendingState = isAgent ? PendingState.Idle : request.PendingState;
-            DeliveryState deliveryState = isAgent
-                ? DeliveryState.Delivered
-                : (pendingState == PendingState.Draft ? DeliveryState.Draft : DeliveryState.Sent);
+            DeliveryState deliveryState = isAgent ? DeliveryState.Delivered : (pendingState == PendingState.Draft ? DeliveryState.Draft : DeliveryState.Sent);
 
             var initialMessage = new ThreadMessage
             {
@@ -414,6 +413,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             };
 
             ThreadSuggestion? suggestion = null;
+
             if (request.SuggestedReplacement is not null)
             {
                 if (resolvedAnchor is not MarkdownTextAnchor mdAnchor)
@@ -460,10 +460,10 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 Suggestion = suggestion
             };
 
-            FileThreadsDocument? existing = await _store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument? existing = await store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
 
             List<CommentThread> threads;
+
             if (existing is not null)
             {
                 if (lfDocText is not null && !string.Equals(existing.FileSha256, currentSha, StringComparison.OrdinalIgnoreCase))
@@ -490,18 +490,19 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 Threads = threads
             };
 
-            await _store.WriteFileThreadsAsync(vault, normalizedRel, updatedDoc, cancellationToken).ConfigureAwait(false);
-            _threadIndex[threadId] = (vault.VaultId, normalizedRel);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, updatedDoc, cancellationToken).ConfigureAwait(false);
+            threadIndex[threadId] = (vault.VaultId, normalizedRel);
         }
         finally
         {
             gate.Release();
         }
 
-        _eventSink.Publish(vault.VaultId, "thread.created", filePath: normalizedRel, threadId: createdThread.Id);
+        eventSink.Publish(vault.VaultId, "thread.created", filePath: normalizedRel, threadId: createdThread.Id);
+
         if (hasSuggestion)
         {
-            _eventSink.Publish(vault.VaultId, "suggestion.added", filePath: normalizedRel, threadId: createdThread.Id);
+            eventSink.Publish(vault.VaultId, "suggestion.added", filePath: normalizedRel, threadId: createdThread.Id);
         }
 
         return new ThreadSummaryDto
@@ -517,7 +518,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         AddCommentRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
 
@@ -529,14 +530,13 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
         string normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread updatedThread;
         string? completedBatchId = null;
 
         try
         {
-            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
             int idx = FindThreadIndexOrThrow(doc, threadId);
             CommentThread current = doc.Threads[idx];
 
@@ -591,17 +591,18 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             };
 
             FileThreadsDocument nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
-            await _store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
         }
 
-        _eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+        eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+
         if (completedBatchId is not null)
         {
-            _eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
+            eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
         }
 
         return new ThreadSummaryDto
@@ -617,7 +618,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         AddSuggestionRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
         ArgumentNullException.ThrowIfNull(request.ReplacementText);
@@ -626,18 +627,17 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
         string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, normalizedRel, out _);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread updatedThread;
         string? completedBatchId = null;
 
         try
         {
-            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
 
             // Reconcile against current disk text before snapshotting OldText
-            (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken)
-                .ConfigureAwait(false);
+            (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
+
             if (diskBytes is not null && !string.Equals(doc.FileSha256, currentSha, StringComparison.OrdinalIgnoreCase))
             {
                 string lfText = MarkdownAnchorEngine.NormalizeLineEndings(Encoding.UTF8.GetString(diskBytes));
@@ -716,17 +716,18 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             };
 
             FileThreadsDocument nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
-            await _store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
         }
 
-        _eventSink.Publish(vault.VaultId, "suggestion.added", filePath: normalizedRel, threadId: threadId);
+        eventSink.Publish(vault.VaultId, "suggestion.added", filePath: normalizedRel, threadId: threadId);
+
         if (completedBatchId is not null)
         {
-            _eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
+            eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
         }
 
         return new ThreadSummaryDto
@@ -743,12 +744,13 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         SuggestionDecisionRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
         ParleyPaths.ValidateIdentifier(suggestionId, nameof(suggestionId));
 
         string action = request.Action?.Trim().ToLowerInvariant() ?? string.Empty;
+
         if (action is not ("accept" or "reject"))
         {
             throw new ParleyValidationException(
@@ -760,13 +762,12 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
         string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, normalizedRel, out _);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread updatedThread;
 
         try
         {
-            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
             int idx = FindThreadIndexOrThrow(doc, threadId);
             CommentThread current = doc.Threads[idx];
 
@@ -802,7 +803,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 };
 
                 FileThreadsDocument rejectedDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
-                await _store.WriteFileThreadsAsync(vault, normalizedRel, rejectedDoc, cancellationToken).ConfigureAwait(false);
+                await store.WriteFileThreadsAsync(vault, normalizedRel, rejectedDoc, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -832,6 +833,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                             "vault_file_not_found");
                     }
                     var targetInfo = new FileInfo(diskPath);
+
                     if (targetInfo.LinkTarget is not null)
                     {
                         throw new ParleyConflictException(
@@ -845,6 +847,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
                     // Re-run Tier 1/2 resolution against current disk text
                     MarkdownTextAnchor resolved = MarkdownAnchorEngine.Reconcile(mdAnchor, lfText);
+
                     if (resolved.Status == AnchorStatus.Orphaned
                         || resolved.StartOffset < 0
                         || resolved.EndOffset > lfText.Length
@@ -866,9 +869,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                         newLfReplacement.AsSpan(),
                         lfText.AsSpan(patchOldEndOffset));
 
-                    string diskFormattedReplacement = usesCrLf
-                        ? newLfReplacement.Replace("\n", "\r\n", StringComparison.Ordinal)
-                        : newLfReplacement;
+                    string diskFormattedReplacement = usesCrLf ? newLfReplacement.Replace("\n", "\r\n", StringComparison.Ordinal) : newLfReplacement;
 
                     int rawStart = MarkdownAnchorEngine.MapLfOffsetToRawOffset(rawText, patchStartOffset);
                     int rawEnd = MarkdownAnchorEngine.MapLfOffsetToRawOffset(rawText, patchOldEndOffset);
@@ -879,8 +880,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                         rawText.AsSpan(rawEnd));
 
                     byte[] patchedBytes = Encoding.UTF8.GetBytes(patchedRaw);
-                    await FileSystemCommentStore.AtomicWriteBytesAsync(diskPath, patchedBytes, cancellationToken)
-                        .ConfigureAwait(false);
+                    await FileSystemCommentStore.AtomicWriteBytesAsync(diskPath, patchedBytes, cancellationToken).ConfigureAwait(false);
                     nextFileSha = ComputeSha256Hex(patchedBytes);
                 }
                 else
@@ -896,14 +896,16 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                         patchedLfDoc = MarkdownAnchorEngine.NormalizeLineEndings(request.DocumentText);
                     }
 
-                    (byte[]? diskBytes, string? diskSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken)
-                        .ConfigureAwait(false);
+                    (byte[]? diskBytes, string? diskSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
+
                     if (diskBytes is not null)
                     {
                         nextFileSha = diskSha;
+
                         if (patchedLfDoc is null)
                         {
                             string maybeSavedLf = MarkdownAnchorEngine.NormalizeLineEndings(Encoding.UTF8.GetString(diskBytes));
+
                             if (patchStartOffset >= 0
                                 && patchStartOffset + newLfReplacement.Length <= maybeSavedLf.Length
                                 && maybeSavedLf.AsSpan(patchStartOffset, newLfReplacement.Length).SequenceEqual(newLfReplacement.AsSpan()))
@@ -913,6 +915,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                             else
                             {
                                 int foundIdx = maybeSavedLf.IndexOf(newLfReplacement, StringComparison.Ordinal);
+
                                 if (foundIdx >= 0 && maybeSavedLf.IndexOf(newLfReplacement, foundIdx + 1, StringComparison.Ordinal) < 0)
                                 {
                                     patchStartOffset = foundIdx;
@@ -925,12 +928,11 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 }
 
                 int newEndOffset = patchStartOffset + newLfReplacement.Length;
-                (int newStartLine, int newEndLine) = patchedLfDoc is not null
-                    ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, patchStartOffset, newEndOffset)
-                    : (mdAnchor.StartLine, mdAnchor.StartLine + CountNewlines(newLfReplacement));
+                (int newStartLine, int newEndLine) = patchedLfDoc is not null ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, patchStartOffset, newEndOffset) : (mdAnchor.StartLine, mdAnchor.StartLine + CountNewlines(newLfReplacement));
 
                 string updatedPrefix = mdAnchor.Prefix;
                 string updatedSuffix = mdAnchor.Suffix;
+
                 if (patchedLfDoc is not null)
                 {
                     int prefStart = Math.Max(0, patchStartOffset - MarkdownAnchorEngine.ContextRadiusChars);
@@ -978,18 +980,18 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                     }
 
                     CommentThread sibling = doc.Threads[i];
+
                     if (sibling.Anchor is MarkdownTextAnchor sibMd)
                     {
                         if (sibMd.StartOffset >= patchOldEndOffset)
                         {
                             int shiftedStart = sibMd.StartOffset + lengthDelta;
                             int shiftedEnd = sibMd.EndOffset + lengthDelta;
-                            (int sibStartLine, int sibEndLine) = patchedLfDoc is not null
-                                ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, shiftedStart, shiftedEnd)
-                                : (Math.Max(1, sibMd.StartLine + lineDelta), Math.Max(1, sibMd.EndLine + lineDelta));
+                            (int sibStartLine, int sibEndLine) = patchedLfDoc is not null ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, shiftedStart, shiftedEnd) : (Math.Max(1, sibMd.StartLine + lineDelta), Math.Max(1, sibMd.EndLine + lineDelta));
 
                             string sibPrefix = sibMd.Prefix;
                             string sibSuffix = sibMd.Suffix;
+
                             if (patchedLfDoc is not null && shiftedStart >= 0 && shiftedEnd <= patchedLfDoc.Length)
                             {
                                 int pStart = Math.Max(0, shiftedStart - MarkdownAnchorEngine.ContextRadiusChars);
@@ -1030,7 +1032,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                     Threads = updatedThreads
                 };
 
-                await _store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+                await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -1038,7 +1040,8 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             gate.Release();
         }
 
-        _eventSink.Publish(vault.VaultId, "suggestion.decided", filePath: normalizedRel, threadId: threadId);
+        eventSink.Publish(vault.VaultId, "suggestion.decided", filePath: normalizedRel, threadId: threadId);
+
         return new ThreadSummaryDto
         {
             FilePath = normalizedRel,
@@ -1052,21 +1055,20 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         ResolveThreadRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
 
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
         string normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread updatedThread;
         string? completedBatchId = null;
 
         try
         {
-            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
             int idx = FindThreadIndexOrThrow(doc, threadId);
             CommentThread current = doc.Threads[idx];
 
@@ -1109,17 +1111,18 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             };
 
             FileThreadsDocument nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
-            await _store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
         }
 
-        _eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+        eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+
         if (completedBatchId is not null)
         {
-            _eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
+            eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
         }
 
         return new ThreadSummaryDto
@@ -1135,7 +1138,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         ReanchorThreadRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Anchor);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
@@ -1144,13 +1147,12 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
         string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, normalizedRel, out _);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread updatedThread;
 
         try
         {
-            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
             int idx = FindThreadIndexOrThrow(doc, threadId);
             CommentThread current = doc.Threads[idx];
 
@@ -1159,6 +1161,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             {
                 string lfDoc = MarkdownAnchorEngine.NormalizeLineEndings(
                     await File.ReadAllTextAsync(diskPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false));
+
                 if (mdAnchor.StartOffset >= 0
                     && mdAnchor.EndOffset > mdAnchor.StartOffset
                     && mdAnchor.EndOffset <= lfDoc.Length)
@@ -1175,14 +1178,15 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             };
 
             FileThreadsDocument nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
-            await _store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
         }
 
-        _eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: normalizedRel, threadId: threadId);
+        eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: normalizedRel, threadId: threadId);
+
         return new ThreadSummaryDto
         {
             FilePath = normalizedRel,
@@ -1195,18 +1199,17 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         ReconcileBufferRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.DocumentText);
 
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
         _ = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, request.FilePath, out string normalizedRel);
 
-        SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         try
         {
-            FileThreadsDocument? stored = await _store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument? stored = await store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
             string lfText = MarkdownAnchorEngine.NormalizeLineEndings(request.DocumentText);
             string bufferSha = ComputeSha256Hex(Encoding.UTF8.GetBytes(request.DocumentText));
 
@@ -1223,6 +1226,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             }
 
             (FileThreadsDocument reconciled, _) = ReconcileDocumentAnchors(stored, lfText, stored.FileSha256);
+
             return reconciled;
         }
         finally
@@ -1236,37 +1240,35 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         RenameFileRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
 
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
         _ = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, request.OldPath, out string normalizedOld);
         _ = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, request.NewPath, out string normalizedNew);
 
-        await _renameGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await renameGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            IReadOnlyList<(string OldFilePath, string NewFilePath)> relocated = await _store
-                .RenamePathAsync(vault, normalizedOld, normalizedNew, cancellationToken)
-                .ConfigureAwait(false);
+            IReadOnlyList<(string OldFilePath, string NewFilePath)> relocated = await store.RenamePathAsync(vault, normalizedOld, normalizedNew, cancellationToken).ConfigureAwait(false);
 
             foreach ((string oldFile, string newFile) in relocated)
             {
-                foreach (KeyValuePair<string, (string VaultId, string NormalizedFilePath)> kvp in _threadIndex)
+                foreach (KeyValuePair<string, (string VaultId, string NormalizedFilePath)> kvp in threadIndex)
                 {
                     if (string.Equals(kvp.Value.VaultId, vault.VaultId, StringComparison.Ordinal)
                         && string.Equals(kvp.Value.NormalizedFilePath, oldFile, StringComparison.Ordinal))
                     {
-                        _threadIndex[kvp.Key] = (vault.VaultId, newFile);
+                        threadIndex[kvp.Key] = (vault.VaultId, newFile);
                     }
                 }
 
-                _eventSink.Publish(vault.VaultId, "file.renamed", filePath: newFile);
+                eventSink.Publish(vault.VaultId, "file.renamed", filePath: newFile);
             }
         }
         finally
         {
-            _renameGate.Release();
+            renameGate.Release();
         }
     }
 
@@ -1275,8 +1277,9 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         CreateBatchRequest request,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
+
         if (request.ThreadIds is null || request.ThreadIds.Count == 0)
         {
             throw new ParleyValidationException("A review batch requires at least one thread_id.", "empty_batch");
@@ -1286,9 +1289,11 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
         var distinctIds = new List<string>(request.ThreadIds.Count);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (string rawId in request.ThreadIds)
         {
             ParleyPaths.ValidateIdentifier(rawId, nameof(request.ThreadIds));
+
             if (seen.Add(rawId))
             {
                 distinctIds.Add(rawId);
@@ -1303,6 +1308,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         {
             string filePath = await RequireFilePathForThreadAsync(vault, tid, cancellationToken).ConfigureAwait(false);
             fileOrderForThread[tid] = filePath;
+
             if (!threadsByFile.TryGetValue(filePath, out List<string>? list))
             {
                 list = [];
@@ -1322,14 +1328,13 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             var targetSet = new HashSet<string>(targetTids, StringComparer.Ordinal);
             string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, filePath, out _);
 
-            SemaphoreSlim gate = await _store.AcquireFileGateAsync(vault, filePath, cancellationToken).ConfigureAwait(false);
+            SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, filePath, cancellationToken).ConfigureAwait(false);
             try
             {
-                FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, filePath, cancellationToken)
-                    .ConfigureAwait(false);
+                FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, filePath, cancellationToken).ConfigureAwait(false);
 
-                (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken)
-                    .ConfigureAwait(false);
+                (byte[]? diskBytes, string? currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
+
                 if (diskBytes is not null && !string.Equals(doc.FileSha256, currentSha, StringComparison.OrdinalIgnoreCase))
                 {
                     string lfText = MarkdownAnchorEngine.NormalizeLineEndings(Encoding.UTF8.GetString(diskBytes));
@@ -1337,6 +1342,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                 }
 
                 var updatedThreads = new List<CommentThread>(doc.Threads.Count);
+
                 foreach (CommentThread thread in doc.Threads)
                 {
                     if (!targetSet.Contains(thread.Id))
@@ -1347,6 +1353,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
                     // Mark draft user messages as Sent and attach BatchId
                     var updatedMessages = new List<ThreadMessage>(thread.Messages.Count);
+
                     foreach (ThreadMessage msg in thread.Messages)
                     {
                         if (msg.Role == AuthorRole.User && msg.DeliveryState == DeliveryState.Draft)
@@ -1390,7 +1397,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
                     Threads = updatedThreads
                 };
 
-                await _store.WriteFileThreadsAsync(vault, filePath, nextDoc, cancellationToken).ConfigureAwait(false);
+                await store.WriteFileThreadsAsync(vault, filePath, nextDoc, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -1400,6 +1407,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
         // Build ordered items with default contextLines = 8
         var items = new List<ReviewBatchItem>(distinctIds.Count);
+
         foreach (string tid in distinctIds)
         {
             string filePath = fileOrderForThread[tid];
@@ -1420,14 +1428,15 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             Items = items
         };
 
-        await _store.WriteBatchManifestAsync(vault.VaultId, manifest, cancellationToken).ConfigureAwait(false);
+        await store.WriteBatchManifestAsync(vault.VaultId, manifest, cancellationToken).ConfigureAwait(false);
 
         foreach (ReviewBatchItem item in items)
         {
-            _eventSink.Publish(vault.VaultId, "thread.updated", filePath: item.FilePath, threadId: item.ThreadId, batchId: batchId);
+            eventSink.Publish(vault.VaultId, "thread.updated", filePath: item.FilePath, threadId: item.ThreadId, batchId: batchId);
         }
 
-        _eventSink.Publish(vault.VaultId, "batch.updated", batchId: batchId);
+        eventSink.Publish(vault.VaultId, "batch.updated", batchId: batchId);
+
         return manifest;
     }
 
@@ -1437,12 +1446,12 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         int contextLines = 8,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(batchId, nameof(batchId));
         VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
 
-        ReviewBatchManifest? stored = await _store.ReadBatchManifestAsync(vault.VaultId, batchId, cancellationToken)
-            .ConfigureAwait(false);
+        ReviewBatchManifest? stored = await store.ReadBatchManifestAsync(vault.VaultId, batchId, cancellationToken).ConfigureAwait(false);
+
         if (stored is null)
         {
             return null;
@@ -1453,8 +1462,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
         foreach (ReviewBatchItem item in stored.Items)
         {
-            ThreadSummaryDto? liveThread = await GetThreadByIdAsync(vault.VaultId, item.ThreadId, contextLines: null, cancellationToken)
-                .ConfigureAwait(false);
+            ThreadSummaryDto? liveThread = await GetThreadByIdAsync(vault.VaultId, item.ThreadId, contextLines: null, cancellationToken).ConfigureAwait(false);
             CommentThread thread = liveThread?.Thread ?? item.Thread;
             string currentFilePath = liveThread?.FilePath ?? item.FilePath;
 
@@ -1478,7 +1486,8 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
     public ValueTask DisposeAsync()
     {
-        _disposed = true;
+        disposed = true;
+
         return ValueTask.CompletedTask;
     }
 
@@ -1495,6 +1504,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
         string[] lines = lfDocumentText.Split('\n');
         int totalLines = lines.Length;
+
         if (totalLines == 0)
         {
             return (null, null, null);
@@ -1518,8 +1528,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
 
             bool isHighlighted = lineNo >= targetStart && lineNo <= targetEnd;
             string marker = isHighlighted ? ">> " : "   ";
-            string numText = lineNo.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                .PadLeft(lineNumWidth - 2);
+            string numText = lineNo.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(lineNumWidth - 2);
 
             sb.Append(marker);
             sb.Append(numText);
@@ -1546,6 +1555,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         if (thread.Anchor is MarkdownTextAnchor mdAnchor)
         {
             string diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, normalizedFilePath, out _);
+
             if (File.Exists(diskPath))
             {
                 string rawText = await File.ReadAllTextAsync(diskPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
@@ -1592,36 +1602,16 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string fileNoun = groupedByFile.Count == 1 ? "file" : "files";
 
         var sb = new StringBuilder();
-        sb.Append("[Vault Review Batch ")
-          .Append(batchId)
-          .Append(" \u2014 ")
-          .Append(items.Count)
-          .Append(' ')
-          .Append(itemNoun)
-          .Append(" across ")
-          .Append(groupedByFile.Count)
-          .Append(' ')
-          .Append(fileNoun)
-          .Append("]\nFiles:\n");
+        sb.Append("[Vault Review Batch ").Append(batchId).Append(" \u2014 ").Append(items.Count).Append(' ').Append(itemNoun).Append(" across ").Append(groupedByFile.Count).Append(' ').Append(fileNoun).Append("]\nFiles:\n");
 
         foreach ((string filePath, List<string> threadIds) in groupedByFile)
         {
             string threadNoun = threadIds.Count == 1 ? "thread" : "threads";
-            sb.Append("- ")
-              .Append(filePath)
-              .Append(" (")
-              .Append(threadIds.Count)
-              .Append(' ')
-              .Append(threadNoun)
-              .Append(": ")
-              .Append(string.Join(", ", threadIds))
-              .Append(")\n");
+            sb.Append("- ").Append(filePath).Append(" (").Append(threadIds.Count).Append(' ').Append(threadNoun).Append(": ").Append(string.Join(", ", threadIds)).Append(")\n");
         }
 
         sb.Append("\nRun `parley batch get ")
-          .Append(batchId)
-          .Append("` to inspect all anchored quotes, line context, and conversation history.\n")
-          .Append("Respond in place using `parley thread reply`, `parley thread suggest`, or `parley thread resolve`. Do NOT edit vault files directly unless explicitly asked in a comment.");
+          .Append(batchId).Append("` to inspect all anchored quotes, line context, and conversation history.\n").Append("Respond in place using `parley thread reply`, `parley thread suggest`, or `parley thread resolve`. Do NOT edit vault files directly unless explicitly asked in a comment.");
 
         return sb.ToString();
     }
@@ -1682,9 +1672,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         }
 
         string exact = MarkdownAnchorEngine.NormalizeLineEndings(md.Exact);
-        string current = string.IsNullOrEmpty(md.CurrentText)
-            ? exact
-            : MarkdownAnchorEngine.NormalizeLineEndings(md.CurrentText);
+        string current = string.IsNullOrEmpty(md.CurrentText) ? exact : MarkdownAnchorEngine.NormalizeLineEndings(md.CurrentText);
 
         MarkdownTextAnchor normalized = md with
         {
@@ -1696,9 +1684,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             EndLine = Math.Max(1, md.EndLine)
         };
 
-        return lfDocText is not null
-            ? MarkdownAnchorEngine.Reconcile(normalized, lfDocText)
-            : normalized;
+        return lfDocText is not null ? MarkdownAnchorEngine.Reconcile(normalized, lfDocText) : normalized;
     }
 
     private static ImageRegionAnchor ValidateImageAnchor(ImageRegionAnchor img)
@@ -1742,6 +1728,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
             if (thread.Anchor is MarkdownTextAnchor mdAnchor)
             {
                 MarkdownTextAnchor reconciled = MarkdownAnchorEngine.Reconcile(mdAnchor, lfDocText);
+
                 if (reconciled != mdAnchor)
                 {
                     anyAnchorChanged = true;
@@ -1772,6 +1759,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
     {
         ParleyPaths.ValidateIdentifier(vaultId, nameof(vaultId));
         VaultRegistrationEntry? vault = await GetVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+
         if (vault is null)
         {
             throw new ParleyNotFoundException($"Vault '{vaultId}' is not registered.", "vault_not_found");
@@ -1785,23 +1773,23 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string threadId,
         CancellationToken cancellationToken)
     {
-        if (_threadIndex.TryGetValue(threadId, out (string VaultId, string NormalizedFilePath) cached)
+        if (threadIndex.TryGetValue(threadId, out (string VaultId, string NormalizedFilePath) cached)
             && string.Equals(cached.VaultId, vault.VaultId, StringComparison.Ordinal))
         {
-            FileThreadsDocument? cachedDoc = await _store
-                .ReadFileThreadsAsync(vault, cached.NormalizedFilePath, cancellationToken)
-                .ConfigureAwait(false);
+            FileThreadsDocument? cachedDoc = await store.ReadFileThreadsAsync(vault, cached.NormalizedFilePath, cancellationToken).ConfigureAwait(false);
+
             if (cachedDoc is not null && cachedDoc.Threads.Any(t => string.Equals(t.Id, threadId, StringComparison.Ordinal)))
             {
                 return cached.NormalizedFilePath;
             }
         }
 
-        IReadOnlyList<FileThreadsDocument> allDocs = await _store.ReadAllVaultDocumentsAsync(vault, cancellationToken)
-            .ConfigureAwait(false);
+        IReadOnlyList<FileThreadsDocument> allDocs = await store.ReadAllVaultDocumentsAsync(vault, cancellationToken).ConfigureAwait(false);
+
         foreach (FileThreadsDocument doc in allDocs)
         {
             IndexThreads(vault.VaultId, doc.FilePath, doc.Threads);
+
             if (doc.Threads.Any(t => string.Equals(t.Id, threadId, StringComparison.Ordinal)))
             {
                 return doc.FilePath;
@@ -1817,6 +1805,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         CancellationToken cancellationToken)
     {
         string? path = await FindFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
         if (path is null)
         {
             throw new ParleyNotFoundException($"Thread '{threadId}' not found in vault '{vault.VaultId}'.", "thread_not_found");
@@ -1830,8 +1819,8 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         string normalizedRelPath,
         CancellationToken cancellationToken)
     {
-        FileThreadsDocument? doc = await _store.ReadFileThreadsAsync(vault, normalizedRelPath, cancellationToken)
-            .ConfigureAwait(false);
+        FileThreadsDocument? doc = await store.ReadFileThreadsAsync(vault, normalizedRelPath, cancellationToken).ConfigureAwait(false);
+
         if (doc is null)
         {
             throw new ParleyNotFoundException($"No threads found for file '{normalizedRelPath}'.", "thread_not_found");
@@ -1860,6 +1849,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         DateTimeOffset now)
     {
         var list = new List<CommentThread>(doc.Threads.Count);
+
         for (int i = 0; i < doc.Threads.Count; i++)
         {
             list.Add(i == index ? replacement : doc.Threads[i]);
@@ -1876,7 +1866,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
     {
         foreach (CommentThread t in threads)
         {
-            _threadIndex[t.Id] = (vaultId, normalizedFilePath);
+            threadIndex[t.Id] = (vaultId, normalizedFilePath);
         }
     }
 
@@ -1890,6 +1880,7 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
         }
 
         byte[] bytes = await File.ReadAllBytesAsync(diskPath, cancellationToken).ConfigureAwait(false);
+
         return (bytes, ComputeSha256Hex(bytes));
     }
 
@@ -1897,12 +1888,14 @@ public sealed class ParleyWorkspaceService : IParleyWorkspaceService
     {
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(bytes, hash);
+
         return Convert.ToHexStringLower(hash);
     }
 
     private static int CountNewlines(string lfText)
     {
         int count = 0;
+
         foreach (char ch in lfText)
         {
             if (ch == '\n')

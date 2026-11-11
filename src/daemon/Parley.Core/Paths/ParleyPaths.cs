@@ -19,7 +19,8 @@ public static class ParleyPaths
             return Path.GetFullPath(customAppDataRoot);
         }
 
-        string? envOverride = Environment.GetEnvironmentVariable(AppDataEnvVar);
+        var envOverride = Environment.GetEnvironmentVariable(AppDataEnvVar);
+
         if (!string.IsNullOrWhiteSpace(envOverride))
         {
             return Path.GetFullPath(envOverride);
@@ -27,10 +28,11 @@ public static class ParleyPaths
 
         if (OperatingSystem.IsWindows())
         {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
             if (string.IsNullOrWhiteSpace(localAppData))
             {
-                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 localAppData = Path.Combine(userProfile, "AppData", "Local");
             }
 
@@ -39,37 +41,37 @@ public static class ParleyPaths
 
         if (OperatingSystem.IsMacOS())
         {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
             return Path.GetFullPath(Path.Combine(home, "Library", "Application Support", "Parley"));
         }
 
-        string? xdgDataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var xdgDataHome = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+
         if (!string.IsNullOrWhiteSpace(xdgDataHome))
         {
             return Path.GetFullPath(Path.Combine(xdgDataHome, "parley"));
         }
 
-        string linuxHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var linuxHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
         return Path.GetFullPath(Path.Combine(linuxHome, ".local", "share", "parley"));
     }
 
-    public static string GetRuntimeLockPath(string? appDataRoot = null)
-        => Path.Combine(ResolveAppDataRoot(appDataRoot), "runtime.json");
+    public static string GetRuntimeLockPath(string? appDataRoot = null) => Path.Combine(ResolveAppDataRoot(appDataRoot), "runtime.json");
 
-    public static string GetRuntimeMutexPath(string? appDataRoot = null)
-        => Path.Combine(ResolveAppDataRoot(appDataRoot), "runtime.lock");
+    public static string GetRuntimeMutexPath(string? appDataRoot = null) => Path.Combine(ResolveAppDataRoot(appDataRoot), "runtime.lock");
 
-    public static string GetVaultRegistryPath(string? appDataRoot = null)
-        => Path.Combine(ResolveAppDataRoot(appDataRoot), "vaults", "registry.json");
+    public static string GetVaultRegistryPath(string? appDataRoot = null) => Path.Combine(ResolveAppDataRoot(appDataRoot), "vaults", "registry.json");
 
     public static string GetVaultDataDirectory(string vaultId, string? appDataRoot = null)
     {
         ValidateIdentifier(vaultId, nameof(vaultId));
+
         return Path.Combine(ResolveAppDataRoot(appDataRoot), "vaults", vaultId);
     }
 
-    public static string GetBatchesDirectory(string vaultId, string? appDataRoot = null)
-        => Path.Combine(GetVaultDataDirectory(vaultId, appDataRoot), "batches");
+    public static string GetBatchesDirectory(string vaultId, string? appDataRoot = null) => Path.Combine(GetVaultDataDirectory(vaultId, appDataRoot), "batches");
 
     public static string NormalizeCanonicalDirectoryPath(string path)
     {
@@ -94,20 +96,19 @@ public static class ParleyPaths
         }
 
         fullPath = ResolveFinalTargetIfExists(fullPath);
-        string trimmed = Path.TrimEndingDirectorySeparator(fullPath);
+        var trimmed = Path.TrimEndingDirectorySeparator(fullPath);
+
         return trimmed.Replace('\\', '/').Normalize(NormalizationForm.FormC);
     }
 
     public static string ComputeVaultId(string canonicalPath)
     {
-        string normalized = NormalizeCanonicalDirectoryPath(canonicalPath);
-        string toHash = OperatingSystem.IsWindows()
-            ? normalized.ToLowerInvariant()
-            : normalized;
+        var normalized = NormalizeCanonicalDirectoryPath(canonicalPath);
+        var toHash = OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
 
         Span<byte> hash = stackalloc byte[32];
-        int byteCount = Encoding.UTF8.GetByteCount(toHash);
-        byte[] utf8Bytes = new byte[byteCount];
+        var byteCount = Encoding.UTF8.GetByteCount(toHash);
+        var utf8Bytes = new byte[byteCount];
         Encoding.UTF8.GetBytes(toHash, utf8Bytes);
         SHA256.HashData(utf8Bytes, hash);
 
@@ -136,7 +137,8 @@ public static class ParleyPaths
             throw new ParleyValidationException($"Vault relative path must not be rooted: '{rawPath}'.", "invalid_path");
         }
 
-        string normalized = rawPath.Replace('\\', '/').Normalize(NormalizationForm.FormC);
+        var normalized = rawPath.Replace('\\', '/').Normalize(NormalizationForm.FormC);
+
         if (normalized.EndsWith('/'))
         {
             normalized = normalized.TrimEnd('/');
@@ -147,8 +149,9 @@ public static class ParleyPaths
             throw new ParleyValidationException("Vault relative path must not be empty.", "invalid_path");
         }
 
-        string[] segments = normalized.Split('/');
-        foreach (string segment in segments)
+        var segments = normalized.Split('/');
+
+        foreach (var segment in segments)
         {
             if (segment.Length == 0 || segment == "." || segment == "..")
             {
@@ -177,20 +180,19 @@ public static class ParleyPaths
     public static string ResolveSafeVaultFilePath(string canonicalVaultRoot, string rawRelativePath, out string normalizedRelativePath)
     {
         normalizedRelativePath = NormalizeVaultRelativePath(rawRelativePath);
+
         return EnsureInsideRoot(canonicalVaultRoot, normalizedRelativePath);
     }
 
     public static string EnsureInsideRoot(string rootDirectory, string normalizedRelativePath)
     {
-        string rootFull = Path.TrimEndingDirectorySeparator(ResolveFinalTargetIfExists(Path.GetFullPath(rootDirectory)));
-        string rootWithSep = rootFull + Path.DirectorySeparatorChar;
+        var rootFull = Path.TrimEndingDirectorySeparator(ResolveFinalTargetIfExists(Path.GetFullPath(rootDirectory)));
+        var rootWithSep = rootFull + Path.DirectorySeparatorChar;
 
-        string osRelative = normalizedRelativePath.Replace('/', Path.DirectorySeparatorChar);
-        string combined = Path.GetFullPath(Path.Combine(rootFull, osRelative));
+        var osRelative = normalizedRelativePath.Replace('/', Path.DirectorySeparatorChar);
+        var combined = Path.GetFullPath(Path.Combine(rootFull, osRelative));
 
-        StringComparison pathComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         if (!combined.StartsWith(rootWithSep, pathComparison))
         {
@@ -200,6 +202,7 @@ public static class ParleyPaths
         }
 
         VerifyNoSymlinkEscape(rootFull, rootWithSep, combined, pathComparison);
+
         return combined;
     }
 
@@ -210,13 +213,10 @@ public static class ParleyPaths
             throw new ParleyValidationException($"Identifier '{paramName}' must not be empty.", "invalid_identifier");
         }
 
-        foreach (char ch in id)
+        foreach (var ch in id)
         {
-            bool valid = (ch >= 'a' && ch <= 'z')
-                || (ch >= 'A' && ch <= 'Z')
-                || (ch >= '0' && ch <= '9')
-                || ch == '_'
-                || ch == '-';
+            var valid = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+
             if (!valid)
             {
                 throw new ParleyValidationException($"Identifier '{paramName}' contains invalid characters.", "invalid_identifier");
@@ -231,15 +231,18 @@ public static class ParleyPaths
         StringComparison pathComparison)
     {
         // Walk from target up to root checking any existing file/directory link targets
-        string? current = combinedTarget;
+        var current = combinedTarget;
+
         while (!string.IsNullOrEmpty(current) && !string.Equals(current, rootFull, pathComparison))
         {
             if (File.Exists(current))
             {
                 var fileInfo = new FileInfo(current);
+
                 if (fileInfo.LinkTarget is not null)
                 {
-                    FileSystemInfo? resolved = fileInfo.ResolveLinkTarget(returnFinalTarget: true);
+                    var resolved = fileInfo.ResolveLinkTarget(returnFinalTarget: true);
+
                     if (resolved is null)
                     {
                         throw new ParleyValidationException(
@@ -247,7 +250,8 @@ public static class ParleyPaths
                             "path_traversal");
                     }
 
-                    string resolvedFull = Path.GetFullPath(resolved.FullName);
+                    var resolvedFull = Path.GetFullPath(resolved.FullName);
+
                     if (!resolvedFull.StartsWith(rootWithSep, pathComparison)
                         && !string.Equals(resolvedFull, rootFull, pathComparison))
                     {
@@ -260,9 +264,11 @@ public static class ParleyPaths
             else if (Directory.Exists(current))
             {
                 var dirInfo = new DirectoryInfo(current);
+
                 if (dirInfo.LinkTarget is not null)
                 {
-                    FileSystemInfo? resolved = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                    var resolved = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+
                     if (resolved is null)
                     {
                         throw new ParleyValidationException(
@@ -270,7 +276,8 @@ public static class ParleyPaths
                             "path_traversal");
                     }
 
-                    string resolvedFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved.FullName));
+                    var resolvedFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolved.FullName));
+
                     if (!resolvedFull.StartsWith(rootWithSep, pathComparison)
                         && !string.Equals(resolvedFull, rootFull, pathComparison))
                     {
@@ -287,8 +294,9 @@ public static class ParleyPaths
 
     private static bool IsWindowsReservedDeviceSegment(string segment)
     {
-        int dotIndex = segment.IndexOf('.');
-        ReadOnlySpan<char> stem = dotIndex >= 0 ? segment.AsSpan(0, dotIndex) : segment.AsSpan();
+        var dotIndex = segment.IndexOf('.');
+        var stem = dotIndex >= 0 ? segment.AsSpan(0, dotIndex) : segment.AsSpan();
+
         if (stem.Length is < 3 or > 7)
         {
             return false;
@@ -322,9 +330,11 @@ public static class ParleyPaths
             if (Directory.Exists(fullPath))
             {
                 var dirInfo = new DirectoryInfo(fullPath);
+
                 if (dirInfo.LinkTarget is not null)
                 {
-                    FileSystemInfo? target = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                    var target = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+
                     if (target is not null)
                     {
                         return Path.GetFullPath(target.FullName);
@@ -345,9 +355,9 @@ public static class IdGenerator
 {
     private static readonly char[] CrockfordAlphabet = "0123456789abcdefghjkmnpqrstvwxyz".ToCharArray();
     private static readonly Lock StateLock = new();
-    private static long _lastTimestampMs = -1;
-    private static ulong _randHi;
-    private static ushort _randLo;
+    private static long lastTimestampMs = -1;
+    private static ulong randHi;
+    private static ushort randLo;
 
     public static string NewThreadId() => string.Concat("thr_", NewUlid());
     public static string NewMessageId() => string.Concat("msg_", NewUlid());
@@ -355,10 +365,7 @@ public static class IdGenerator
     public static string NewBatchId() => string.Concat("bat_", NewUlid());
     public static string NewPtySessionId() => string.Concat("pty_", NewUlid());
 
-    public static string NewUlid()
-    {
-        return NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    }
+    public static string NewUlid() => NewUlid(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
     public static string NewUlid(long unixTimeMilliseconds)
     {
@@ -367,39 +374,33 @@ public static class IdGenerator
 
         lock (StateLock)
         {
-            if (unixTimeMilliseconds == _lastTimestampMs)
+            if (unixTimeMilliseconds == lastTimestampMs)
             {
                 unchecked
                 {
-                    _randLo++;
-                    if (_randLo == 0)
+                    IdGenerator.randLo++;
+
+                    if (IdGenerator.randLo == 0)
                     {
-                        _randHi++;
+                        IdGenerator.randHi++;
                     }
                 }
             }
             else
             {
-                _lastTimestampMs = unixTimeMilliseconds;
+                lastTimestampMs = unixTimeMilliseconds;
                 Span<byte> randomBytes = stackalloc byte[10];
                 RandomNumberGenerator.Fill(randomBytes);
-                _randHi = ((ulong)randomBytes[0] << 56)
-                    | ((ulong)randomBytes[1] << 48)
-                    | ((ulong)randomBytes[2] << 40)
-                    | ((ulong)randomBytes[3] << 32)
-                    | ((ulong)randomBytes[4] << 24)
-                    | ((ulong)randomBytes[5] << 16)
-                    | ((ulong)randomBytes[6] << 8)
-                    | randomBytes[7];
-                _randLo = (ushort)((randomBytes[8] << 8) | randomBytes[9]);
+                IdGenerator.randHi = ((ulong)randomBytes[0] << 56) | ((ulong)randomBytes[1] << 48) | ((ulong)randomBytes[2] << 40) | ((ulong)randomBytes[3] << 32) | ((ulong)randomBytes[4] << 24) | ((ulong)randomBytes[5] << 16) | ((ulong)randomBytes[6] << 8) | randomBytes[7];
+                IdGenerator.randLo = (ushort)((randomBytes[8] << 8) | randomBytes[9]);
             }
 
-            randHi = _randHi;
-            randLo = _randLo;
+            randHi = IdGenerator.randHi;
+            randLo = IdGenerator.randLo;
         }
 
         Span<byte> src = stackalloc byte[16];
-        ulong ts = (ulong)unixTimeMilliseconds;
+        var ts = (ulong)unixTimeMilliseconds;
         src[0] = (byte)(ts >> 40);
         src[1] = (byte)(ts >> 32);
         src[2] = (byte)(ts >> 24);
@@ -448,6 +449,6 @@ public static class IdGenerator
         chars[24] = CrockfordAlphabet[((src[14] & 0b0000_0011) << 3) | ((src[15] & 0b1110_0000) >> 5)];
         chars[25] = CrockfordAlphabet[src[15] & 0b0001_1111];
 
-        return new string(chars);
+        return new(chars);
     }
 }
