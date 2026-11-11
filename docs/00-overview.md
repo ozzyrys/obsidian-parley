@@ -100,7 +100,7 @@ flowchart LR
 | Sidecar persistence, atomic file writes, schema validation, vault ID mapping | **.NET 10 Daemon (`parley`)** | Single writer eliminates race conditions between Obsidian UI edits and concurrent CLI agent replies. |
 | Fuzzy text re-anchoring, line/word diffing, suggestion patch verification | **.NET 10 Daemon (`parley`)** | `DiffPlex` in compiled C# keeps fuzzy matching and diff computation off the Electron UI thread. |
 | PTY process spawning, ConPTY/POSIX lifecycle, scrollback ring buffering | **.NET 10 Daemon (`parley`)** | Avoids native Node C++ addon (`node-pty`) Electron ABI mismatches across Obsidian updates and survives plugin reloads. |
-| Agent tool execution (`batch get`, `thread reply`, `thread suggest`, `thread resolve`, `mcp`) | **.NET 10 CLI (`parley`)** | Same self-contained binary acts as both background daemon and sub-15ms CLI client invoked by agents inside the PTY. |
+| Agent tool execution (`batch get`, `thread reply`, `thread suggest`, `thread resolve`, `mcp`) | **.NET 10 CLI (`parley`)** | Same self-contained binary acts as both background daemon and sub-15ms CLI client invoked by agents inside the PTY. Thread resolution is authorship-gated: an agent may only resolve threads it created; user-created threads are resolved from the Obsidian UI. |
 
 ---
 

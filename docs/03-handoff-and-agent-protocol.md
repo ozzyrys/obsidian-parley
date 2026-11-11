@@ -79,7 +79,7 @@ Files:
 - diagrams/failover-flow.excalidraw.md (1 thread: thr_01jcda99...)
 
 Run `parley batch get bat_01jcda9r2t5y8u1i3o5p7a9s1d` to inspect all anchored quotes, line context, and conversation history.
-Respond in place using `parley thread reply`, `parley thread suggest`, or `parley thread resolve`. Do NOT edit vault files directly unless explicitly asked in a comment.
+Respond in place using `parley thread reply` or `parley thread suggest`. You may resolve a thread only if YOU created it (e.g. a question the user has now answered) — never resolve threads the user created. Do NOT edit vault files directly unless explicitly asked in a comment.
 ```
 
 #### PTY Injection Mechanics
@@ -131,9 +131,10 @@ parley thread suggest <thread-id> --replace <replacement-text> [--body <rational
 parley thread suggest <thread-id> --replace-file <temp-path> [--body <rationale>]
 parley thread suggest <thread-id> --stdin [--body <rationale>]
 
-# 5. Resolve (or reopen) a thread
+# 5. Resolve (or reopen) a thread — agent-role; only succeeds on threads YOU created.
 parley thread resolve <thread-id> [--body <closing-note>]
 parley thread reopen <thread-id>
+#    The daemon rejects agent-role resolution of user-created threads (400 agent_resolve_forbidden).
 
 # 6. Agent-initiated proactive review comments (e.g., "review specs/auth.md and leave comments")
 parley thread add --file <vault-relpath> \
@@ -212,7 +213,7 @@ NEVER directly edit vault `.md`, `.excalidraw.md`, or image files when answering
 4. For wording, prose, or code-block improvements on `markdown_text` threads:
    `parley thread suggest <thread-id> --body "Short rationale" --stdin <<'EOF'`
    Pass ONLY the exact replacement for the `Anchored Quote` span on stdin (not the whole file or surrounding lines).
-5. Resolve threads only if the user asked you to close resolved items (`parley thread resolve <thread-id>`).
+5. Resolve ONLY threads you created yourself (e.g. a question the user has now answered): `parley thread resolve <thread-id>`. Never resolve a thread the user created — the daemon rejects it.
 
 ## Proactive Document Review
 When asked to review a vault file and leave inline comments:
@@ -237,6 +238,6 @@ Built with the official C# `ModelContextProtocol` SDK over `stdio`, `parley mcp`
 | :--- | :--- | :--- |
 | `get_review_batch` | Structured equivalent of `parley batch get` | Non-blocking |
 | `list_threads` / `get_thread` | Query open, pending, or file-scoped threads | Non-blocking |
-| `reply_thread` / `suggest_edit` / `create_thread` / `resolve_thread` | Create replies, diff suggestions, or new anchored comments | Non-blocking |
+| `reply_thread` / `suggest_edit` / `create_thread` / `resolve_thread` | Create replies, diff suggestions, or new anchored comments; `resolve_thread` is authorship-gated (agent-created threads only) | Non-blocking |
 | `ask_question` | Creates or appends an agent question thread on a specific passage/diagram, pops a toast in Obsidian, and **awaits** the user's in-thread reply | **Blocking** (`TaskCompletionSource` tied to WS `thread.updated`, cancellable via MCP `notifications/cancelled`) |
 | `request_review` | Submits 1..N inline `suggestion` items across a spec and **blocks** until the user clicks **Accept** / **Reject** (or replies with counter-feedback) on every item, returning `{ accepted, rejected, user_feedback[] }` | **Blocking** (`md-redline` redline-approval loop) |

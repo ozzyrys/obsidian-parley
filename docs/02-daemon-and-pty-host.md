@@ -14,7 +14,7 @@ The backend ships as a single self-contained `.NET 10` executable (`parley` / `p
 | Invocation | Mode | Transport | Lifecycle |
 | :--- | :--- | :--- | :--- |
 | `parley serve [--idle-timeout <sec>]` | **Daemon Host** | `127.0.0.1:<ephemeral>` HTTP/1.1 + WebSocket | Long-lived background process owning `ICommentStore`, file watchers, and active PTY child processes. |
-| `parley <verb> [args]` (e.g., `batch get`, `thread reply`, `thread suggest`, `thread resolve`, `thread list`) | **Thin CLI Client** | Loopback HTTP to `serve` using `runtime.json` | Short-lived (<25 ms startup via ReadyToRun); formats output as compact agent-friendly text or `--json`. Auto-spawns `serve` if not running. |
+| `parley <verb> [args]` (e.g., `batch get`, `thread reply`, `thread suggest`, `thread resolve`, `thread list`) | **Thin CLI Client** | Loopback HTTP to `serve` using `runtime.json` | Short-lived (<25 ms startup via ReadyToRun); formats output as compact agent-friendly text or `--json`. Auto-spawns `serve` if not running. `thread resolve`/`reopen` are agent-role and only succeed on threads the agent itself created (see guardrail below). |
 | `parley mcp [--vault <id-or-path>]` | **MCP Server** | `stdio` JSON-RPC (`ModelContextProtocol` SDK) | Spawned on demand by MCP-capable agents; proxies all reads/mutations over loopback HTTP to the single `serve` authority so active Obsidian UI tabs receive live WebSocket events. |
 
 All JSON serialization across `runtime.json`, REST payloads, WebSocket envelopes, and `.threads.json` uses source-generated `System.Text.Json` (`JsonSerializerContext`) with explicit `[JsonPropertyName("...")]` attributes on every property.
@@ -160,7 +160,7 @@ All request and response bodies are UTF-8 JSON (`application/json`) using `snake
 | `POST /v1/vaults/{vault_id}/threads/{thread_id}/comments` | Plugin, CLI | Appends a user comment or agent reply (`author_kind`: `"user"` \| `"agent"`). |
 | `POST /v1/vaults/{vault_id}/threads/{thread_id}/suggestions` | CLI, MCP | Attaches a structured replacement suggestion + precomputed `DiffPlex` hunks without modifying the vault file. |
 | `POST /v1/vaults/{vault_id}/threads/{thread_id}/suggestions/{suggestion_id}/decision` | Plugin | `{"action":"accept"\|"reject"}`. On `"accept"`, verifies target span hash/anchor, atomically patches the vault file (or returns patch payload if an unsaved CM6 buffer owns the file), and marks suggestion `accepted`. |
-| `POST /v1/vaults/{vault_id}/threads/{thread_id}/resolve` | Plugin, CLI | Marks thread `resolved` or `open` (reopened). |
+| `POST /v1/vaults/{vault_id}/threads/{thread_id}/resolve` | Plugin, CLI | Marks thread `resolved` or `open` (reopened). **Guardrail:** an agent-role request only succeeds if the thread was created by an agent (authorship = first message's role); user-created threads can only be resolved/reopened by the user. |
 | `POST /v1/vaults/{vault_id}/anchors/reconcile` | Plugin | Sends in-memory unsaved editor text for a path so daemon returns updated live anchor offsets without waiting for disk save. |
 | `POST /v1/vaults/{vault_id}/batches` | Plugin | Creates an Orca-style review batch from selected `draft`/`open` thread IDs, marks them `pending_agent`, and optionally injects the handoff prompt into `target_pty_session_id`. |
 | `GET /v1/vaults/{vault_id}/batches/{batch_id}` | CLI, Plugin | Full batch payload with file paths, anchors, surrounding context lines, and thread history (`parley batch get`). |
