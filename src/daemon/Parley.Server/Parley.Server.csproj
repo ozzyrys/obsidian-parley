@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Parley.Server</RootNamespace>
+    <AssemblyName>Parley.Server</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\Parley.Core\Parley.Core.csproj" />
+    <ProjectReference Include="..\Parley.Pty\Parley.Pty.csproj" />
+  </ItemGroup>
+</Project>

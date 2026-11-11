@@ -1,0 +1,872 @@
+using System.Globalization;
+using System.Text.Json;
+using Parley.Core;
+using Parley.Core.Models;
+using Parley.Core.Paths;
+using Parley.Core.Serialization;
+using Parley.Server;
+
+namespace Parley.Cli;
+
+public static class CliRunner
+{
+    public static Task<int> RunAsync(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken ct) =>
+        RunAsync(args, stdout, stderr, options: null, ct);
+
+    public static async Task<int> RunAsync(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentNullException.ThrowIfNull(stdout);
+        ArgumentNullException.ThrowIfNull(stderr);
+
+        try
+        {
+            if (args.Length == 0 || IsHelpFlag(args[0]))
+            {
+                WriteUsage(stdout);
+                return 0;
+            }
+
+            string topVerb = args[0];
+            return topVerb switch
+            {
+                "serve" => await RunServeAsync(args.AsSpan(1).ToArray(), options, ct).ConfigureAwait(false),
+                "batch" => await RunBatchAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
+                "thread" => await RunThreadAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
+                _ => FailUsage(stderr, $"Unknown command '{topVerb}'. Run 'parley --help' for usage.")
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return 130;
+        }
+        catch (ParleyException pex)
+        {
+            await stderr.WriteLineAsync($"error [{pex.Code}]: {pex.Message}").ConfigureAwait(false);
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            await stderr.WriteLineAsync($"error: {ex.Message}").ConfigureAwait(false);
+            return 1;
+        }
+    }
+
+    private static async Task<int> RunServeAsync(
+        string[] args,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        int idleTimeoutSec = 900;
+        string? appDataDir = options?.AppDataRoot;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--idle-timeout":
+                {
+                    string val = RequireOptionValue(args, ref i, "--idle-timeout");
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out idleTimeoutSec) || idleTimeoutSec < 0)
+                    {
+                        throw new ParleyValidationException("Option '--idle-timeout' requires a non-negative integer in seconds.");
+                    }
+
+                    break;
+                }
+
+                case "--app-data":
+                    appDataDir = RequireOptionValue(args, ref i, "--app-data");
+                    break;
+
+                default:
+                    throw new ParleyValidationException($"Unknown option '{arg}' for 'parley serve'.");
+            }
+        }
+
+        string resolvedAppData = ParleyPaths.ResolveAppDataRoot(appDataDir);
+        TimeSpan idleTimeout = idleTimeoutSec == 0
+            ? Timeout.InfiniteTimeSpan
+            : TimeSpan.FromSeconds(idleTimeoutSec);
+
+        ParleyServerOptions serverOptions = new(
+            AppDataRoot: resolvedAppData,
+            Port: 0,
+            FixedToken: null,
+            IdleTimeout: idleTimeout);
+
+        await using ParleyServerApp server = ParleyServerApp.Create(serverOptions);
+        await server.RunUntilStoppedAsync(ct).ConfigureAwait(false);
+        return 0;
+    }
+
+    private static async Task<int> RunBatchAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        if (args.Length == 0 || !string.Equals(args[0], "get", StringComparison.Ordinal))
+        {
+            throw new ParleyValidationException("Usage: parley batch get <batch-id> [--context-lines <N>] [--vault <id-or-path>] [--json]");
+        }
+
+        string? batchId = null;
+        int contextLines = 8;
+        string? vaultArg = null;
+        bool asJson = false;
+
+        for (int i = 1; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--context-lines":
+                {
+                    string val = RequireOptionValue(args, ref i, "--context-lines");
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out contextLines) || contextLines < 0 || contextLines > 200)
+                    {
+                        throw new ParleyValidationException("Option '--context-lines' must be an integer between 0 and 200.");
+                    }
+
+                    break;
+                }
+
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+
+                case "--json":
+                    asJson = true;
+                    break;
+
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley batch get'.");
+                    }
+
+                    if (batchId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    batchId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(batchId))
+        {
+            throw new ParleyValidationException("Missing required <batch-id> argument for 'parley batch get'.");
+        }
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        ReviewBatchManifest manifest = await client.GetBatchAsync(vaultId, batchId, contextLines, ct).ConfigureAwait(false);
+
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(manifest, ParleyJsonContext.Default.ReviewBatchManifest);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            CliTextFormatter.WriteBatch(manifest, stdout);
+        }
+
+        return 0;
+    }
+
+    private static Task<int> RunThreadAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        if (args.Length == 0)
+        {
+            throw new ParleyValidationException("Missing subcommand for 'parley thread' (expected: list, get, reply, suggest, resolve, reopen, add).");
+        }
+
+        string subVerb = args[0];
+        string[] subArgs = args.AsSpan(1).ToArray();
+
+        return subVerb switch
+        {
+            "list" => RunThreadListAsync(subArgs, stdout, options, ct),
+            "get" => RunThreadGetAsync(subArgs, stdout, options, ct),
+            "reply" => RunThreadReplyAsync(subArgs, stdout, options, ct),
+            "suggest" => RunThreadSuggestAsync(subArgs, stdout, options, ct),
+            "resolve" => RunThreadResolveAsync(subArgs, resolved: true, stdout, options, ct),
+            "reopen" => RunThreadResolveAsync(subArgs, resolved: false, stdout, options, ct),
+            "add" => RunThreadAddAsync(subArgs, stdout, options, ct),
+            _ => throw new ParleyValidationException($"Unknown subcommand 'parley thread {subVerb}'.")
+        };
+    }
+
+    private static async Task<int> RunThreadListAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string? file = null;
+        string? status = null;
+        bool pending = false;
+        string? vaultArg = null;
+        bool asJson = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--file":
+                    file = RequireOptionValue(args, ref i, "--file");
+                    break;
+                case "--status":
+                    status = RequireOptionValue(args, ref i, "--status");
+                    break;
+                case "--pending":
+                    pending = true;
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread list'.");
+            }
+        }
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        IReadOnlyList<ThreadSummaryDto> threads = await client
+            .ListThreadsAsync(vaultId, file, status, pending, ct)
+            .ConfigureAwait(false);
+
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(threads, ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            CliTextFormatter.WriteThreadList(threads, stdout);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadGetAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string? threadId = null;
+        string? vaultArg = null;
+        int contextLines = 12;
+        bool asJson = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--context-lines":
+                    string rawCtx = RequireOptionValue(args, ref i, "--context-lines");
+                    if (!int.TryParse(rawCtx, out contextLines) || contextLines < 0 || contextLines > 200)
+                    {
+                        throw new ParleyValidationException($"Invalid --context-lines value '{rawCtx}'.");
+                    }
+
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread get'.");
+                    }
+
+                    if (threadId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    threadId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread get'.");
+        }
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        ThreadSummaryDto summary = await client.GetThreadAsync(vaultId, threadId, contextLines, ct).ConfigureAwait(false);
+
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(summary, ParleyJsonContext.Default.ThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            CliTextFormatter.WriteThreadSummary(summary, stdout);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadReplyAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string? threadId = null;
+        string? body = null;
+        string? bodyFile = null;
+        bool readStdin = false;
+        string author = "agent";
+        string? vaultArg = null;
+        bool asJson = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--body":
+                    body = RequireOptionValue(args, ref i, "--body");
+                    break;
+                case "--body-file":
+                    bodyFile = RequireOptionValue(args, ref i, "--body-file");
+                    break;
+                case "--stdin":
+                    readStdin = true;
+                    break;
+                case "--author":
+                    author = RequireOptionValue(args, ref i, "--author");
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread reply'.");
+                    }
+
+                    if (threadId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    threadId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread reply'.");
+        }
+
+        string resolvedBody = await ResolveInputTextAsync(
+            body,
+            bodyFile,
+            readStdin,
+            options?.Stdin,
+            "reply body (--body, --body-file, or --stdin)",
+            ct).ConfigureAwait(false);
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+
+        AddCommentRequest request = new()
+        {
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = author,
+            Body = resolvedBody,
+            PendingState = PendingState.Idle
+        };
+
+        ThreadSummaryDto updated = await client.AddCommentAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            await stdout.WriteLineAsync($"Replied to thread {updated.Thread.Id} ({updated.FilePath}).").ConfigureAwait(false);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadSuggestAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string? threadId = null;
+        string? replace = null;
+        string? replaceFile = null;
+        bool readStdin = false;
+        string? body = null;
+        string author = "agent";
+        string? vaultArg = null;
+        bool asJson = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--replace":
+                    replace = RequireOptionValue(args, ref i, "--replace");
+                    break;
+                case "--replace-file":
+                    replaceFile = RequireOptionValue(args, ref i, "--replace-file");
+                    break;
+                case "--stdin":
+                    readStdin = true;
+                    break;
+                case "--body":
+                    body = RequireOptionValue(args, ref i, "--body");
+                    break;
+                case "--author":
+                    author = RequireOptionValue(args, ref i, "--author");
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread suggest'.");
+                    }
+
+                    if (threadId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    threadId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread suggest'.");
+        }
+
+        string resolvedReplacement = await ResolveInputTextAsync(
+            replace,
+            replaceFile,
+            readStdin,
+            options?.Stdin,
+            "replacement text (--replace, --replace-file, or --stdin)",
+            ct,
+            preserveWhitespace: true).ConfigureAwait(false);
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+
+        AddSuggestionRequest request = new()
+        {
+            AuthorName = author,
+            ReplacementText = resolvedReplacement,
+            Body = body
+        };
+
+        ThreadSummaryDto updated = await client.AddSuggestionAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            string sugId = updated.Thread.Suggestion?.Id ?? "sug";
+            await stdout.WriteLineAsync($"Added suggestion {sugId} on thread {updated.Thread.Id} ({updated.FilePath}).").ConfigureAwait(false);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadResolveAsync(
+        string[] args,
+        bool resolved,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string verbName = resolved ? "resolve" : "reopen";
+        string? threadId = null;
+        string? body = null;
+        string author = "agent";
+        string? vaultArg = null;
+        bool asJson = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--body":
+                    body = RequireOptionValue(args, ref i, "--body");
+                    break;
+                case "--author":
+                    author = RequireOptionValue(args, ref i, "--author");
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread {verbName}'.");
+                    }
+
+                    if (threadId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    threadId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new ParleyValidationException($"Missing required <thread-id> argument for 'parley thread {verbName}'.");
+        }
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+
+        ResolveThreadRequest request = new()
+        {
+            Resolved = resolved,
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = author,
+            ClosingBody = body
+        };
+
+        ThreadSummaryDto updated = await client.ResolveThreadAsync(vaultId, threadId, request, ct).ConfigureAwait(false);
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            string stateWord = resolved ? "Resolved" : "Reopened";
+            await stdout.WriteLineAsync($"{stateWord} thread {updated.Thread.Id} ({updated.FilePath}).").ConfigureAwait(false);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadAddAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string? filePath = null;
+        string? quote = null;
+        string? prefix = null;
+        string? suffix = null;
+        int? lineHint = null;
+        string? elementsRaw = null;
+        string? regionRaw = null;
+        string? body = null;
+        string? bodyFile = null;
+        bool readStdin = false;
+        string? suggest = null;
+        string author = "agent";
+        string? vaultArg = null;
+        bool asJson = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            switch (arg)
+            {
+                case "--file":
+                    filePath = RequireOptionValue(args, ref i, "--file");
+                    break;
+                case "--quote":
+                    quote = RequireOptionValue(args, ref i, "--quote");
+                    break;
+                case "--prefix":
+                    prefix = RequireOptionValue(args, ref i, "--prefix");
+                    break;
+                case "--suffix":
+                    suffix = RequireOptionValue(args, ref i, "--suffix");
+                    break;
+                case "--line":
+                {
+                    string val = RequireOptionValue(args, ref i, "--line");
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedLine) || parsedLine < 1)
+                    {
+                        throw new ParleyValidationException("Option '--line' must be a positive 1-based line number.");
+                    }
+
+                    lineHint = parsedLine;
+                    break;
+                }
+
+                case "--elements":
+                    elementsRaw = RequireOptionValue(args, ref i, "--elements");
+                    break;
+                case "--region":
+                    regionRaw = RequireOptionValue(args, ref i, "--region");
+                    break;
+                case "--body":
+                    body = RequireOptionValue(args, ref i, "--body");
+                    break;
+                case "--body-file":
+                    bodyFile = RequireOptionValue(args, ref i, "--body-file");
+                    break;
+                case "--stdin":
+                    readStdin = true;
+                    break;
+                case "--suggest":
+                    suggest = RequireOptionValue(args, ref i, "--suggest");
+                    break;
+                case "--author":
+                    author = RequireOptionValue(args, ref i, "--author");
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread add'.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            throw new ParleyValidationException("Option '--file <relpath>' is required for 'parley thread add'.");
+        }
+
+        string resolvedBody = await ResolveInputTextAsync(
+            body,
+            bodyFile,
+            readStdin,
+            options?.Stdin,
+            "comment body (--body, --body-file, or --stdin)",
+            ct).ConfigureAwait(false);
+
+        ThreadAnchor? explicitAnchor = null;
+        if (!string.IsNullOrWhiteSpace(elementsRaw))
+        {
+            string[] ids = elementsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ids.Length == 0)
+            {
+                throw new ParleyValidationException("Option '--elements' requires at least one element ID.");
+            }
+
+            explicitAnchor = new ExcalidrawElementsAnchor
+            {
+                Status = AnchorStatus.Attached,
+                ElementIds = ids,
+                FallbackBounds = new BoundingBox { X = 0, Y = 0, W = 0, H = 0 }
+            };
+        }
+        else if (!string.IsNullOrWhiteSpace(regionRaw))
+        {
+            string[] parts = regionRaw.Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length != 4 ||
+                !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) ||
+                !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) ||
+                !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double w) ||
+                !double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double h))
+            {
+                throw new ParleyValidationException("Option '--region' expects normalized 'x,y,w,h' coordinates.");
+            }
+
+            explicitAnchor = new ImageRegionAnchor
+            {
+                Status = AnchorStatus.Attached,
+                X = x,
+                Y = y,
+                W = w,
+                H = h
+            };
+        }
+
+        using DaemonClient client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        string vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+
+        CreateThreadRequest request = new()
+        {
+            FilePath = filePath,
+            Anchor = explicitAnchor,
+            Quote = quote,
+            Prefix = prefix,
+            Suffix = suffix,
+            LineHint = lineHint,
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = author,
+            Body = resolvedBody,
+            PendingState = PendingState.Idle,
+            SuggestedReplacement = suggest
+        };
+
+        ThreadSummaryDto created = await client.CreateThreadAsync(vaultId, request, ct).ConfigureAwait(false);
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(created, ParleyJsonContext.Default.ThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            await stdout.WriteLineAsync($"Created thread {created.Thread.Id} on {created.FilePath}.").ConfigureAwait(false);
+        }
+
+        return 0;
+    }
+
+    private static async Task<string> ResolveInputTextAsync(
+        string? inlineValue,
+        string? filePath,
+        bool useStdin,
+        TextReader? overrideStdin,
+        string label,
+        CancellationToken ct,
+        bool preserveWhitespace = false)
+    {
+        int sources = (inlineValue is not null ? 1 : 0) +
+                      (!string.IsNullOrWhiteSpace(filePath) ? 1 : 0) +
+                      (useStdin ? 1 : 0);
+
+        if (sources == 0)
+        {
+            throw new ParleyValidationException($"Missing {label}.");
+        }
+
+        if (sources > 1)
+        {
+            throw new ParleyValidationException($"Specify only one input source for {label}.");
+        }
+
+        string raw;
+        if (inlineValue is not null)
+        {
+            raw = inlineValue;
+        }
+        else if (!string.IsNullOrWhiteSpace(filePath))
+        {
+            if (!File.Exists(filePath))
+            {
+                throw new ParleyNotFoundException($"Input file '{filePath}' does not exist.");
+            }
+
+            raw = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            TextReader reader = overrideStdin ?? Console.In;
+            raw = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+            if (preserveWhitespace && raw.EndsWith("\r\n", StringComparison.Ordinal))
+            {
+                raw = raw[..^2];
+            }
+            else if (preserveWhitespace && raw.EndsWith('\n'))
+            {
+                raw = raw[..^1];
+            }
+        }
+
+        if (!preserveWhitespace)
+        {
+            raw = raw.Trim();
+            if (raw.Length == 0)
+            {
+                throw new ParleyValidationException($"Provided {label} cannot be empty.");
+            }
+        }
+
+        return raw;
+    }
+
+    private static string RequireOptionValue(string[] args, ref int index, string optionName)
+    {
+        if (index + 1 >= args.Length)
+        {
+            throw new ParleyValidationException($"Option '{optionName}' requires a value.");
+        }
+
+        index++;
+        return args[index];
+    }
+
+    private static bool IsHelpFlag(string arg) =>
+        string.Equals(arg, "--help", StringComparison.Ordinal) ||
+        string.Equals(arg, "-h", StringComparison.Ordinal) ||
+        string.Equals(arg, "help", StringComparison.Ordinal);
+
+    private static int FailUsage(TextWriter stderr, string message)
+    {
+        stderr.WriteLine($"error [usage]: {message}");
+        return 2;
+    }
+
+    private static void WriteUsage(TextWriter writer)
+    {
+        writer.WriteLine("parley — Obsidian Vault Review Daemon & Agent CLI");
+        writer.WriteLine();
+        writer.WriteLine("Commands:");
+        writer.WriteLine("  parley serve [--idle-timeout <sec>] [--app-data <dir>]");
+        writer.WriteLine("  parley batch get <batch-id> [--context-lines <N>] [--vault <id-or-path>] [--json]");
+        writer.WriteLine("  parley thread list [--file <relpath>] [--status open|resolved|all] [--pending] [--vault <id-or-path>] [--json]");
+        writer.WriteLine("  parley thread get <thread-id> [--vault <id-or-path>] [--json]");
+        writer.WriteLine("  parley thread reply <thread-id> [--body <text> | --body-file <path> | --stdin] [--author <name>] [--json]");
+        writer.WriteLine("  parley thread suggest <thread-id> [--replace <text> | --replace-file <path> | --stdin] [--body <rationale>] [--author <name>] [--json]");
+        writer.WriteLine("  parley thread resolve <thread-id> [--body <closing-note>] [--json]");
+        writer.WriteLine("  parley thread reopen <thread-id> [--json]");
+        writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--body <text> | --stdin] [--suggest <replacement>] [--author <name>] [--json]");
+    }
+}

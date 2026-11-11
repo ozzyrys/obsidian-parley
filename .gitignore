@@ -1,0 +1,29 @@
+# Binaries & build outputs
+bin/
+obj/
+dist/
+out/
+publish/
+artifacts/
+
+# Node / Obsidian plugin outputs
+node_modules/
+src/plugin/main.js
+src/plugin/main.js.map
+src/plugin/.obsidian-sandbox/
+
+# IDE & OS
+.vs/
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Test results & coverage
+TestResults/
+coverage/
+*.trx

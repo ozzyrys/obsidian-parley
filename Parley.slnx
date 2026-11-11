@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/daemon/Parley.Core/Parley.Core.csproj" />
+    <Project Path="src/daemon/Parley.Pty/Parley.Pty.csproj" />
+    <Project Path="src/daemon/Parley.Server/Parley.Server.csproj" />
+    <Project Path="src/daemon/Parley.Cli/Parley.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Daemon.UnitTests/Daemon.UnitTests.csproj" />
+    <Project Path="tests/Daemon.IntegrationTests/Daemon.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

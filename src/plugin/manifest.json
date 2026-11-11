@@ -1,0 +1,9 @@
+{
+  "id": "parley",
+  "name": "Parley",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.0",
+  "description": "Two-way sidecar comment threads and integrated CLI agent terminals for Markdown, Excalidraw, and images without mutating vault files.",
+  "author": "Parley",
+  "isDesktopOnly": true
+}

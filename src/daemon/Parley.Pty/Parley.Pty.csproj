@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Parley.Pty</RootNamespace>
+    <AssemblyName>Parley.Pty</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Parley.Core\Parley.Core.csproj" />
+  </ItemGroup>
+</Project>
