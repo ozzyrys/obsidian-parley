@@ -339,12 +339,53 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         Assert.DoesNotContain("Retries use fixed 100ms intervals.", diskAfterAccept, StringComparison.Ordinal);
         Assert.Contains("The lease expires after 30 seconds without heartbeat.", diskAfterAccept, StringComparison.Ordinal);
 
-        // 8. Verify `parley thread resolve` and `parley thread list`
-        (int resolveExit, string _, string resolveErr) = await RunCliAsync(
-            ["thread", "resolve", thread2.Thread.Id, "--body", "Suggestion accepted."],
+        // 8. Guardrail: agents can never resolve user-created threads.
+        byte[] agentResolveBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new ResolveThreadRequest { Resolved = true, AuthorRole = AuthorRole.Agent },
+            ParleyJsonContext.Compact.ResolveThreadRequest);
+        using HttpRequestMessage agentResolveReq = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/threads/{thread2.Thread.Id}/resolve")
+        {
+            Content = new ByteArrayContent(agentResolveBytes)
+        };
+        agentResolveReq.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        agentResolveReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+        agentResolveReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+        using HttpResponseMessage agentResolveResp = await httpClient.SendAsync(agentResolveReq);
+        Assert.Equal(HttpStatusCode.BadRequest, agentResolveResp.StatusCode);
+
+        // 9. Agents CAN resolve threads they created themselves (via the CLI verb).
+        ThreadSummaryDto agentThread = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new CreateThreadRequest
+            {
+                FilePath = specRelPath,
+                Quote = "Clients renew every 10s.",
+                Body = "Question: what is the retry budget under contention?",
+                AuthorRole = AuthorRole.Agent,
+                AuthorName = "omp",
+                PendingState = PendingState.Idle
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        (int agentResolveExit, string _, string agentResolveErr) = await RunCliAsync(
+            ["thread", "resolve", agentThread.Thread.Id, "--body", "Answered in thread."],
             cliOptions);
-        Assert.Equal(0, resolveExit);
-        Assert.Equal(string.Empty, resolveErr);
+        Assert.Equal(0, agentResolveExit);
+        Assert.Equal(string.Empty, agentResolveErr);
+
+        // 10. Resolve user-created thread via REST (user role), then verify `parley thread list`
+        ThreadSummaryDto resolvedThread = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads/{thread2.Thread.Id}/resolve",
+            new ResolveThreadRequest
+            {
+                Resolved = true,
+                AuthorRole = AuthorRole.User,
+                ClosingBody = "Suggestion accepted."
+            },
+            ParleyJsonContext.Compact.ResolveThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+        Assert.Equal(ThreadStatus.Resolved, resolvedThread.Thread.Status);
 
         (int listExit, string listOut, string listErr) = await RunCliAsync(
             ["thread", "list", "--file", specRelPath, "--status", "open"],
@@ -353,6 +394,214 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         Assert.Equal(string.Empty, listErr);
         Assert.Contains(thread1.Thread.Id, listOut, StringComparison.Ordinal);
         Assert.DoesNotContain(thread2.Thread.Id, listOut, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DeleteThread_RemovesLastThreadSidecar_EmitsEventAnd404sWhenAbsent()
+    {
+        VaultRegistrationEntry vault = await RegisterVaultViaRestAsync();
+        string mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        using ClientWebSocket ws = new();
+        ws.Options.SetRequestHeader("Origin", "app://obsidian.md");
+        ws.Options.AddSubProtocol("parley.v1");
+        ws.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri wsUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}");
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        await ws.ConnectAsync(wsUri, cts.Token);
+
+        DomainEventEnvelope hello = await ReceiveNextWsEnvelopeAsync(ws, cts.Token);
+        Assert.Equal("hello", hello.Event);
+
+        ThreadSummaryDto created = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new CreateThreadRequest
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        _ = await ReceiveUntilEventAsync(ws, "thread.created", cts.Token);
+
+        // Deleting the only thread must remove the entire .threads.json sidecar.
+        using (HttpRequestMessage delReq = new(HttpMethod.Delete, $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}"))
+        {
+            delReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+            delReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using HttpResponseMessage delResp = await httpClient.SendAsync(delReq);
+            Assert.Equal(HttpStatusCode.OK, delResp.StatusCode);
+
+            string body = await delResp.Content.ReadAsStringAsync();
+            using JsonDocument doc = JsonDocument.Parse(body);
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        }
+
+        Assert.Empty(Directory.GetFiles(appDataRoot, "*.threads.json", SearchOption.AllDirectories));
+
+        DomainEventEnvelope deletedEvt = await ReceiveUntilEventAsync(ws, "thread.deleted", cts.Token);
+        Assert.Equal(created.Thread.Id, deletedEvt.ThreadId);
+        Assert.Equal("notes.md", deletedEvt.FilePath);
+
+        // Deleting again -> 404 thread_not_found
+        using (HttpRequestMessage del2Req = new(HttpMethod.Delete, $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}"))
+        {
+            del2Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+            del2Req.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using HttpResponseMessage del2Resp = await httpClient.SendAsync(del2Req);
+            Assert.Equal(HttpStatusCode.NotFound, del2Resp.StatusCode);
+
+            string body2 = await del2Resp.Content.ReadAsStringAsync();
+            using JsonDocument doc2 = JsonDocument.Parse(body2);
+            Assert.Equal("thread_not_found", doc2.RootElement.GetProperty("code").GetString());
+        }
+
+        // Same operation through the CLI verb: parley thread delete <id> --json
+        ThreadSummaryDto second = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new CreateThreadRequest
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Second draft."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        var cliOptions = new CliEnvironmentOptions
+        {
+            AppDataRoot = appDataRoot,
+            WorkingDirectory = vaultRoot,
+            DaemonUrl = server.BaseUri.ToString(),
+            DaemonToken = server.BearerToken,
+            AllowAutoSpawnDaemon = false
+        };
+
+        (int delExit, string delOut, string delErr) = await RunCliAsync(
+            ["thread", "delete", second.Thread.Id, "--json"],
+            cliOptions);
+
+        Assert.Equal(0, delExit);
+        Assert.Equal(string.Empty, delErr);
+        Assert.Contains("{\"ok\":true}", delOut, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SetThreadUnread_FlipsUnreadFlagAndEmitsThreadUpdated()
+    {
+        VaultRegistrationEntry vault = await RegisterVaultViaRestAsync();
+        string mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        using ClientWebSocket ws = new();
+        ws.Options.SetRequestHeader("Origin", "app://obsidian.md");
+        ws.Options.AddSubProtocol("parley.v1");
+        ws.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri wsUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}");
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(10));
+        await ws.ConnectAsync(wsUri, cts.Token);
+
+        DomainEventEnvelope hello = await ReceiveNextWsEnvelopeAsync(ws, cts.Token);
+        Assert.Equal("hello", hello.Event);
+
+        ThreadSummaryDto created = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new CreateThreadRequest
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.False(created.Thread.Unread);
+        _ = await ReceiveUntilEventAsync(ws, "thread.created", cts.Token);
+
+        ThreadSummaryDto markedUnread = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}/read",
+            new SetThreadUnreadRequest { Unread = true },
+            ParleyJsonContext.Compact.SetThreadUnreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.True(markedUnread.Thread.Unread);
+
+        DomainEventEnvelope firstUpdate = await ReceiveUntilEventAsync(ws, "thread.updated", cts.Token);
+        Assert.Equal(created.Thread.Id, firstUpdate.ThreadId);
+
+        ThreadSummaryDto markedRead = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}/read",
+            new SetThreadUnreadRequest { Unread = false },
+            ParleyJsonContext.Compact.SetThreadUnreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.False(markedRead.Thread.Unread);
+
+        DomainEventEnvelope secondUpdate = await ReceiveUntilEventAsync(ws, "thread.updated", cts.Token);
+        Assert.Equal(created.Thread.Id, secondUpdate.ThreadId);
+        Assert.True(secondUpdate.Seq > firstUpdate.Seq);
+    }
+
+    [Fact]
+    public async Task VaultFileWatcher_DiskEditOutsideObsidian_ReconcilesAnchorsAndEmitsEvent()
+    {
+        VaultRegistrationEntry vault = await RegisterVaultViaRestAsync();
+        string mdPath = Path.Combine(vaultRoot, "notes.md");
+
+        const string originalContent = "# Title\nThe lease expires after 30 seconds.\nThird line.\n";
+        await File.WriteAllTextAsync(mdPath, originalContent);
+
+        ThreadSummaryDto created = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new CreateThreadRequest
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        MarkdownTextAnchor attachedAnchor = Assert.IsType<MarkdownTextAnchor>(created.Thread.Anchor);
+        Assert.Equal(2, attachedAnchor.StartLine);
+
+        using ClientWebSocket ws = new();
+        ws.Options.SetRequestHeader("Origin", "app://obsidian.md");
+        ws.Options.AddSubProtocol("parley.v1");
+        ws.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri wsUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}");
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(15));
+        await ws.ConnectAsync(wsUri, cts.Token);
+
+        DomainEventEnvelope hello = await ReceiveNextWsEnvelopeAsync(ws, cts.Token);
+        Assert.Equal("hello", hello.Event);
+
+        // Prepend 3 lines directly on disk (e.g. git pull) — outside Obsidian's reconcile loop.
+        await File.WriteAllTextAsync(mdPath, "A\nB\nC\n" + originalContent);
+
+        DomainEventEnvelope reconciledEvt = await ReceiveUntilEventAsync(ws, "anchors.reconciled", cts.Token);
+        Assert.Equal("notes.md", reconciledEvt.FilePath);
+
+        // GET /files/... must reflect the shifted anchor (line 2 -> line 5).
+        using HttpRequestMessage getReq = new(HttpMethod.Get, $"/v1/vaults/{vault.VaultId}/files/notes.md");
+        getReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", server.BearerToken);
+        getReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+        using HttpResponseMessage getResp = await httpClient.SendAsync(getReq, cts.Token);
+        Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+
+        await using Stream getBody = await getResp.Content.ReadAsStreamAsync(cts.Token);
+        FileThreadsDocument doc = (await JsonSerializer.DeserializeAsync(
+            getBody,
+            ParleyJsonContext.Default.FileThreadsDocument,
+            cts.Token))!;
+
+        CommentThread? stored = doc.Threads.FirstOrDefault(t => string.Equals(t.Id, created.Thread.Id, StringComparison.Ordinal));
+        Assert.NotNull(stored);
+        MarkdownTextAnchor shiftedAnchor = Assert.IsType<MarkdownTextAnchor>(stored!.Anchor);
+        Assert.Equal(5, shiftedAnchor.StartLine);
     }
 
     private Task<VaultRegistrationEntry> RegisterVaultViaRestAsync() =>
@@ -491,6 +740,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
 
         public Task<IPtySession> CreateSessionAsync(
             string vaultId,
+            string vaultRoot,
             string workingDirectory,
             string? shellOrCommand,
             string? label,
@@ -515,11 +765,14 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             return Task.FromResult(false);
         }
 
+        public event Action<IPtySession>? SessionStateChanged { add { } remove { } }
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class FakePtySession(string sessionId, string vaultId, string workingDirectory) : IPtySession
     {
+        private readonly CancellationTokenSource stoppingCts = new();
         public string SessionId { get; } = sessionId;
         public string VaultId { get; } = vaultId;
         public string Label => "omp";
@@ -529,6 +782,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         public bool IsRunning { get; private set; } = true;
         public int? ExitCode { get; private set; }
         public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
+        public CancellationToken Stopping => stoppingCts.Token;
 
         public List<(string PromptText, bool AutoSubmit)> InjectedPrompts { get; } = [];
 
@@ -548,12 +802,32 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             Rows = rows;
         }
 
+        public void SendSignal(string signalName) { }
+
+        public IDisposable SubscribeOutput(Action<ReadOnlyMemory<byte>> onOutput, Action<int>? onExited, out byte[] replaySnapshot)
+        {
+            replaySnapshot = [];
+            return NoopDisposable.Instance;
+        }
+
+        private sealed class NoopDisposable : IDisposable
+        {
+            public static NoopDisposable Instance { get; } = new();
+            public void Dispose() { }
+        }
+
         public void MarkExited(int code)
         {
             IsRunning = false;
             ExitCode = code;
+            stoppingCts.Cancel();
         }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            stoppingCts.Cancel();
+            stoppingCts.Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 }

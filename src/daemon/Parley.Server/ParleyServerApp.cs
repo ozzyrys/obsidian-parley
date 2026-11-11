@@ -17,9 +17,12 @@ using Parley.Core.Models;
 using Parley.Core.Paths;
 using Parley.Core.Serialization;
 using Parley.Core.Services;
+using Parley.Core.Skills;
+using Parley.Core.Watching;
 using Parley.Pty;
 using Parley.Server.Events;
 using Parley.Server.Models;
+using Parley.Server.Pty;
 using Parley.Server.Runtime;
 using Parley.Server.Security;
 
@@ -33,7 +36,8 @@ public sealed class ParleyServerApp(
     IPtyManager ptyManager,
     string bearerToken,
     bool ownsWorkspaceService,
-    bool ownsPtyManager) : IAsyncDisposable
+    bool ownsPtyManager,
+    VaultFileWatcherManager watcherManager) : IAsyncDisposable
 {
     private readonly long startTimestamp = Stopwatch.GetTimestamp();
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
@@ -68,10 +72,16 @@ public sealed class ParleyServerApp(
             bool ownsWorkspace = workspaceService is null;
             IParleyWorkspaceService workspace = workspaceService ?? new ParleyWorkspaceService(resolvedAppData, hub);
 
-            bool ownsPty = ptyManager is null;
-            IPtyManager pty = ptyManager ?? new NullPtyManager();
-
             string token = string.IsNullOrWhiteSpace(normalizedOptions.FixedToken) ? RuntimeLockManager.GenerateBearerToken() : normalizedOptions.FixedToken;
+
+            ParleyServerApp? serverRef = null;
+            bool ownsPty = ptyManager is null;
+            IPtyManager pty = ptyManager ?? new PtyManager(() => serverRef?.BaseUri.ToString() ?? "http://127.0.0.1", token);
+
+            pty.SessionStateChanged += session =>
+            {
+                hub.Publish(session.VaultId, "pty.session_changed", payload: BuildPtySessionChangedPayload(session));
+            };
 
             WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
@@ -145,6 +155,8 @@ public sealed class ParleyServerApp(
                 }
             });
 
+            VaultFileWatcherManager watcherManager = new(workspace);
+
             ParleyServerApp serverApp = new(
                 app,
                 lockManager,
@@ -153,7 +165,10 @@ public sealed class ParleyServerApp(
                 pty,
                 token,
                 ownsWorkspace,
-                ownsPty);
+                ownsPty,
+                watcherManager);
+
+            serverRef = serverApp;
 
             serverApp.MapRoutes(app);
 
@@ -196,6 +211,22 @@ public sealed class ParleyServerApp(
         };
 
         lockManager.WriteRuntimeInfo(info);
+
+        if (app.Services.GetRequiredService<ParleyServerOptions>().AutoInstallSkills)
+        {
+            try
+            {
+                AgentSkillInstaller skillInstaller = new(GetBinaryVersion());
+                await skillInstaller.InstallOrUpdateAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Skill installation failure must not block daemon startup.
+                // Broad on purpose: a malformed PARLEY_SKILLS_HOME throws ArgumentException
+                // from Path.GetFullPath inside the installer constructor.
+            }
+        }
+
         started = true;
     }
 
@@ -245,6 +276,7 @@ public sealed class ParleyServerApp(
         }
         finally
         {
+            watcherManager.Dispose();
             await eventHub.DisposeAsync().ConfigureAwait(false);
             await app.DisposeAsync().ConfigureAwait(false);
 
@@ -291,6 +323,17 @@ public sealed class ParleyServerApp(
             return Results.Json(response, ParleyJsonContext.Default.HealthResponse);
         });
 
+        AgentSkillInstaller skillInstaller = new(GetBinaryVersion());
+
+        v1.MapGet("/skills/status", () =>
+            Results.Json(skillInstaller.GetStatus(), ParleyJsonContext.Default.SkillInstallStatusDto));
+
+        v1.MapPost("/skills/install", async (HttpContext ctx) =>
+            Results.Json(await skillInstaller.InstallOrUpdateAsync(ctx.RequestAborted).ConfigureAwait(false), ParleyJsonContext.Default.SkillInstallStatusDto));
+
+        v1.MapDelete("/skills", async (HttpContext ctx) =>
+            Results.Json(await skillInstaller.RemoveAllAsync(ctx.RequestAborted).ConfigureAwait(false), ParleyJsonContext.Default.SkillInstallStatusDto));
+
         v1.MapPost("/vaults/register", async Task<IResult> (HttpContext ctx) =>
         {
             RegisterVaultRequest request = await ReadJsonBodyAsync(
@@ -298,6 +341,7 @@ public sealed class ParleyServerApp(
                 ParleyJsonContext.Default.RegisterVaultRequest).ConfigureAwait(false);
 
             VaultRegistrationEntry entry = await workspaceService.RegisterVaultAsync(request, ctx.RequestAborted).ConfigureAwait(false);
+            watcherManager.EnsureWatching(entry.VaultId, entry.CanonicalPath);
 
             return Results.Json(entry, ParleyJsonContext.Default.VaultRegistrationEntry);
         });
@@ -464,6 +508,27 @@ public sealed class ParleyServerApp(
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
 
+        v1.MapDelete("/vaults/{vaultId}/threads/{threadId}", async (string vaultId, string threadId, HttpContext ctx) =>
+        {
+            bool deleted = await workspaceService.DeleteThreadAsync(vaultId, threadId, ctx.RequestAborted).ConfigureAwait(false);
+
+            if (!deleted)
+            {
+                throw new ParleyNotFoundException($"Thread '{threadId}' not found.", "thread_not_found");
+            }
+
+            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+        });
+
+        v1.MapPost("/vaults/{vaultId}/threads/{threadId}/read", async (string vaultId, string threadId, HttpContext ctx) =>
+        {
+            SetThreadUnreadRequest request = await ReadJsonBodyAsync(ctx, ParleyJsonContext.Default.SetThreadUnreadRequest).ConfigureAwait(false);
+
+            ThreadSummaryDto updated = await workspaceService.SetThreadUnreadAsync(vaultId, threadId, request.Unread, ctx.RequestAborted).ConfigureAwait(false);
+
+            return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+        });
+
         v1.MapPost("/vaults/{vaultId}/anchors/reconcile", async (
             string vaultId,
             HttpContext ctx) =>
@@ -577,6 +642,125 @@ public sealed class ParleyServerApp(
                 ParleyServerJsonContext.Default.IReadOnlyListPtySessionInfoDto);
         });
 
+        v1.MapPost("/pty/sessions", async Task<IResult> (HttpContext ctx) =>
+        {
+            CreatePtySessionRequest request = await ReadJsonBodyAsync(
+                ctx,
+                ParleyServerJsonContext.Default.CreatePtySessionRequest).ConfigureAwait(false);
+
+            if (string.IsNullOrWhiteSpace(request.VaultId))
+            {
+                throw new ParleyValidationException("Field 'vault_id' is required.");
+            }
+
+            ParleyPaths.ValidateIdentifier(request.VaultId, "vault_id");
+
+            VaultRegistrationEntry? vault = await workspaceService.GetVaultAsync(request.VaultId, ctx.RequestAborted).ConfigureAwait(false);
+
+            if (vault is null)
+            {
+                throw new ParleyNotFoundException($"Vault '{request.VaultId}' is not registered.", "vault_not_found");
+            }
+
+            string vaultRoot = Path.GetFullPath(vault.CanonicalPath);
+            string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
+                ? vaultRoot
+                : Path.GetFullPath(Path.Combine(vaultRoot, request.WorkingDirectory));
+            StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(Path.TrimEndingDirectorySeparator(workingDirectory), Path.TrimEndingDirectorySeparator(vaultRoot), pathComparison))
+            {
+                workingDirectory = ParleyPaths.EnsureInsideRoot(vaultRoot, workingDirectory);
+            }
+
+            IPtySession session = await ptyManager.CreateSessionAsync(
+                request.VaultId,
+                vault.CanonicalPath,
+                workingDirectory,
+                request.Command,
+                request.Label,
+                request.Columns,
+                request.Rows,
+                null,
+                ctx.RequestAborted).ConfigureAwait(false);
+
+            PtySessionInfoDto created = new()
+            {
+                SessionId = session.SessionId,
+                VaultId = session.VaultId,
+                Label = session.Label,
+                WorkingDirectory = session.WorkingDirectory,
+                Columns = session.Columns,
+                Rows = session.Rows,
+                IsRunning = session.IsRunning,
+                ExitCode = session.ExitCode,
+                CreatedAtUtc = session.CreatedAtUtc
+            };
+
+            return Results.Json(created, ParleyServerJsonContext.Default.PtySessionInfoDto, statusCode: StatusCodes.Status201Created);
+        });
+
+        v1.MapDelete("/pty/sessions/{sessionId}", async Task<IResult> (string sessionId, HttpContext ctx) =>
+        {
+            bool terminated = await ptyManager.TerminateSessionAsync(sessionId, ctx.RequestAborted).ConfigureAwait(false);
+
+            if (!terminated)
+            {
+                throw new ParleyNotFoundException($"PTY session '{sessionId}' was not found.", "pty_session_not_found");
+            }
+
+            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+        });
+
+        v1.MapPost("/pty/sessions/{sessionId}/inject", async Task<IResult> (string sessionId, HttpContext ctx) =>
+        {
+            InjectPtyPromptRequest request = await ReadJsonBodyAsync(
+                ctx,
+                ParleyServerJsonContext.Default.InjectPtyPromptRequest).ConfigureAwait(false);
+
+            IPtySession? session = ptyManager.GetSession(sessionId);
+
+            if (session is null)
+            {
+                throw new ParleyNotFoundException($"PTY session '{sessionId}' was not found.", "pty_session_not_found");
+            }
+
+            if (!session.IsRunning)
+            {
+                throw new ParleyConflictException($"PTY session '{sessionId}' is not running.");
+            }
+
+            await session.InjectPromptAsync(request.PromptText, request.AutoSubmit, ctx.RequestAborted).ConfigureAwait(false);
+
+            return Results.Json(new OkStatusResponse { Ok = true }, ParleyServerJsonContext.Default.OkStatusResponse);
+        });
+
+        v1.Map("/pty/{sessionId}/stream", async (string sessionId, HttpContext ctx) =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest)
+            {
+                throw new ParleyValidationException("Endpoint '/v1/pty/{sessionId}/stream' requires a WebSocket upgrade request.");
+            }
+
+            IPtySession? session = ptyManager.GetSession(sessionId);
+
+            if (session is null)
+            {
+                throw new ParleyNotFoundException($"PTY session '{sessionId}' was not found.", "pty_session_not_found");
+            }
+
+            bool replay = ParseBoolQuery(ctx.Request.Query["replay"].FirstOrDefault());
+
+            string? subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out object? selectedObj) ? selectedObj as string : null;
+
+            using WebSocket ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+
+            using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                ctx.RequestAborted,
+                app.Lifetime.ApplicationStopping);
+
+            await PtyWebSocketHandler.HandleAsync(ws, session, replay, linkedCts.Token).ConfigureAwait(false);
+        });
+
         v1.Map("/events", async (HttpContext ctx) =>
         {
             if (!ctx.WebSockets.IsWebSocketRequest)
@@ -656,6 +840,37 @@ public sealed class ParleyServerApp(
                string.Equals(value, "1", StringComparison.Ordinal);
     }
 
+    private static byte[] BuildPtySessionChangedPayload(IPtySession session)
+    {
+        var stream = new MemoryStream();
+        var writer = new Utf8JsonWriter(stream);
+
+        writer.WriteStartObject();
+        writer.WritePropertyName("session_id");
+        writer.WriteStringValue(session.SessionId);
+        writer.WritePropertyName("state");
+        writer.WriteStringValue(session.IsRunning ? "started" : "exited");
+
+        if (!session.IsRunning)
+        {
+            writer.WritePropertyName("exit_code");
+
+            if (session.ExitCode.HasValue)
+            {
+                writer.WriteNumberValue(session.ExitCode.Value);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+        }
+
+        writer.WriteEndObject();
+        writer.Flush();
+
+        return stream.ToArray();
+    }
+
     private static (int StatusCode, ErrorResponse Error) MapException(Exception ex)
     {
         return ex switch
@@ -693,7 +908,7 @@ public sealed class ParleyServerApp(
         throw new InvalidOperationException("Failed to determine bound Kestrel port.");
     }
 
-    private static string GetBinaryVersion()
+    public static string GetBinaryVersion()
     {
         Assembly asm = typeof(ParleyServerApp).Assembly;
         string? infoVersion = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;

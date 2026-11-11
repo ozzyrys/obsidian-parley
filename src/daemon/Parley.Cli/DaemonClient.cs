@@ -177,6 +177,17 @@ public sealed class DaemonClient : IDisposable
         return GetAsync(path, ParleyJsonContext.Default.ReviewBatchManifest, cancellationToken);
     }
 
+    public async Task DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken)
+    {
+        string path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}";
+        using HttpResponseMessage response = await httpClient.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            await ReadResponseOrThrowAsync(response, ParleyJsonContext.Default.ErrorResponse, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     public Task<IReadOnlyList<ThreadSummaryDto>> ListThreadsAsync(
         string vaultId,
         string? file,

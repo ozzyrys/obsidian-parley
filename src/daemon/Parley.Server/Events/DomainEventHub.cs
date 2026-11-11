@@ -24,7 +24,8 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         string eventName,
         string? filePath = null,
         string? threadId = null,
-        string? batchId = null)
+        string? batchId = null,
+        byte[]? payload = null)
     {
         if (disposed || string.IsNullOrWhiteSpace(vaultId))
         {
@@ -32,7 +33,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         }
 
         VaultEventStream stream = streams.GetOrAdd(vaultId, static id => new VaultEventStream(id));
-        stream.Publish(eventName, filePath, threadId, batchId);
+        stream.Publish(eventName, filePath, threadId, batchId, payload);
     }
 
     public async Task HandleWebSocketAsync(
@@ -192,7 +193,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         private int writeIndex;
         private int count;
 
-        public void Publish(string eventName, string? filePath, string? threadId, string? batchId)
+        public void Publish(string eventName, string? filePath, string? threadId, string? batchId, byte[]? payload = null)
         {
             byte[] utf8Payload;
             ChannelWriter<byte[]>[] targets;
@@ -208,7 +209,8 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                     Event = eventName,
                     FilePath = filePath,
                     ThreadId = threadId,
-                    BatchId = batchId
+                    BatchId = batchId,
+                    Payload = payload is not null ? JsonDocument.Parse(payload).RootElement.Clone() : null
                 };
 
                 utf8Payload = JsonSerializer.SerializeToUtf8Bytes(

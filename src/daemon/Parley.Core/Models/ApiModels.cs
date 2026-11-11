@@ -281,6 +281,39 @@ public sealed record ThreadSummaryDto
     public int? ContextEndLine { get; init; }
 }
 
+public sealed record SetThreadUnreadRequest
+{
+    [JsonPropertyName("unread")]
+    public required bool Unread { get; init; }
+}
+
+public sealed record SkillTargetStatusDto
+{
+    [JsonPropertyName("agent")]
+    public required string Agent { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("installed")]
+    public bool Installed { get; init; }
+
+    [JsonPropertyName("installed_version")]
+    public string? InstalledVersion { get; init; }
+
+    [JsonPropertyName("up_to_date")]
+    public bool UpToDate { get; init; }
+}
+
+public sealed record SkillInstallStatusDto
+{
+    [JsonPropertyName("binary_version")]
+    public required string BinaryVersion { get; init; }
+
+    [JsonPropertyName("targets")]
+    public required IReadOnlyList<SkillTargetStatusDto> Targets { get; init; }
+}
+
 public sealed record DomainEventEnvelope
 {
     [JsonPropertyName("seq")]
@@ -303,6 +336,9 @@ public sealed record DomainEventEnvelope
 
     [JsonPropertyName("batch_id")]
     public string? BatchId { get; init; }
+
+    [JsonPropertyName("payload")]
+    public System.Text.Json.JsonElement? Payload { get; init; }
 }
 
 public sealed record ErrorResponse

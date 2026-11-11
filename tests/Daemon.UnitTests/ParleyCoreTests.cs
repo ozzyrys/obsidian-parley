@@ -215,6 +215,52 @@ public sealed class ParleyCoreTests : IDisposable
             vault.VaultId, t2.Thread.Id, conflictSug.Thread.Suggestion!.Id, new SuggestionDecisionRequest { Action = "accept" }));
     }
 
+    [Fact]
+    public async Task ResolveThread_AgentAuthorshipGuard_AllowsOwnRejectsUserCreated()
+    {
+        string notePath = Path.Combine(vaultDir, "resolve-guard.md");
+        await File.WriteAllTextAsync(notePath, "# Note\n\nAnchored sentence here.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        VaultRegistrationEntry vault = await svc.RegisterVaultAsync(new RegisterVaultRequest { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        // User-created thread: agent resolve is rejected, user resolve succeeds.
+        ThreadSummaryDto userThread = await svc.CreateThreadAsync(vault.VaultId, new CreateThreadRequest
+        {
+            FilePath = "resolve-guard.md",
+            Quote = "Anchored sentence here.",
+            Body = "User question."
+        });
+
+        await Assert.ThrowsAsync<ParleyValidationException>(() => svc.ResolveThreadAsync(
+            vault.VaultId, userThread.Thread.Id, new ResolveThreadRequest { Resolved = true, AuthorRole = AuthorRole.Agent }));
+
+        ThreadSummaryDto userResolved = await svc.ResolveThreadAsync(vault.VaultId, userThread.Thread.Id, new ResolveThreadRequest { Resolved = true });
+        Assert.Equal(ThreadStatus.Resolved, userResolved.Thread.Status);
+
+        // Agent-created thread: agent resolve and reopen succeed.
+        ThreadSummaryDto agentThread = await svc.CreateThreadAsync(vault.VaultId, new CreateThreadRequest
+        {
+            FilePath = "resolve-guard.md",
+            Quote = "Anchored sentence here.",
+            Body = "Agent question.",
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = "omp"
+        });
+
+        ThreadSummaryDto agentResolved = await svc.ResolveThreadAsync(vault.VaultId, agentThread.Thread.Id, new ResolveThreadRequest
+        {
+            Resolved = true,
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = "omp",
+            ClosingBody = "Answered."
+        });
+        Assert.Equal(ThreadStatus.Resolved, agentResolved.Thread.Status);
+
+        ThreadSummaryDto reopened = await svc.ResolveThreadAsync(vault.VaultId, agentThread.Thread.Id, new ResolveThreadRequest { Resolved = false, AuthorRole = AuthorRole.Agent });
+        Assert.Equal(ThreadStatus.Open, reopened.Thread.Status);
+    }
+
     private static CommentThread MakeThread(string id, DateTimeOffset ts, ThreadAnchor anchor) => new()
     {
         Id = id,

@@ -4,6 +4,7 @@ using Parley.Core;
 using Parley.Core.Models;
 using Parley.Core.Paths;
 using Parley.Core.Serialization;
+using Parley.Core.Skills;
 using Parley.Server;
 
 namespace Parley.Cli;
@@ -44,6 +45,7 @@ public static class CliRunner
                 "serve" => await RunServeAsync(args.AsSpan(1).ToArray(), options, ct).ConfigureAwait(false),
                 "batch" => await RunBatchAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
                 "thread" => await RunThreadAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
+                "skill" => await RunSkillAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
                 _ => FailUsage(stderr, $"Unknown command '{topVerb}'. Run 'parley --help' for usage.")
             };
         }
@@ -102,10 +104,65 @@ public static class CliRunner
             AppDataRoot: resolvedAppData,
             Port: 0,
             FixedToken: null,
-            IdleTimeout: idleTimeout);
+            IdleTimeout: idleTimeout,
+            AutoInstallSkills: true);
 
         await using var server = ParleyServerApp.Create(serverOptions);
         await server.RunUntilStoppedAsync(ct).ConfigureAwait(false);
+
+        return 0;
+    }
+
+    private static async Task<int> RunSkillAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        if (args.Length == 0)
+        {
+            throw new ParleyValidationException("Missing subcommand for 'parley skill' (expected: status, install, remove).");
+        }
+
+        var subVerb = args[0];
+        var asJson = false;
+
+        for (var i = 1; i < args.Length; i++)
+        {
+            var arg = args[i];
+
+            if (arg == "--json")
+            {
+                asJson = true;
+            }
+            else
+            {
+                throw new ParleyValidationException($"Unknown option '{arg}' for 'parley skill {subVerb}'.");
+            }
+        }
+
+        AgentSkillInstaller installer = new(ParleyServerApp.GetBinaryVersion());
+        SkillInstallStatusDto status = subVerb switch
+        {
+            "status" => installer.GetStatus(),
+            "install" => await installer.InstallOrUpdateAsync(ct).ConfigureAwait(false),
+            "remove" => await installer.RemoveAllAsync(ct).ConfigureAwait(false),
+            _ => throw new ParleyValidationException($"Unknown subcommand 'parley skill {subVerb}'.")
+        };
+
+        if (asJson)
+        {
+            string json = JsonSerializer.Serialize(status, ParleyJsonContext.Default.SkillInstallStatusDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            foreach (SkillTargetStatusDto target in status.Targets)
+            {
+                string state = !target.Installed ? "missing" : target.UpToDate ? "up-to-date" : $"stale ({target.InstalledVersion})";
+                await stdout.WriteLineAsync($"[{state}] {target.Agent}: {target.Path}").ConfigureAwait(false);
+            }
+        }
 
         return 0;
     }
@@ -198,7 +255,7 @@ public static class CliRunner
     {
         if (args.Length == 0)
         {
-            throw new ParleyValidationException("Missing subcommand for 'parley thread' (expected: list, get, reply, suggest, resolve, reopen, add).");
+            throw new ParleyValidationException("Missing subcommand for 'parley thread' (expected: list, get, reply, suggest, resolve, reopen, add, delete).");
         }
 
         var subVerb = args[0];
@@ -213,6 +270,7 @@ public static class CliRunner
             "resolve" => RunThreadResolveAsync(subArgs, resolved: true, stdout, options, ct),
             "reopen" => RunThreadResolveAsync(subArgs, resolved: false, stdout, options, ct),
             "add" => RunThreadAddAsync(subArgs, stdout, options, ct),
+            "delete" => RunThreadDeleteAsync(subArgs, stdout, options, ct),
             _ => throw new ParleyValidationException($"Unknown subcommand 'parley thread {subVerb}'.")
         };
     }
@@ -337,6 +395,65 @@ public static class CliRunner
         else
         {
             CliTextFormatter.WriteThreadSummary(summary, stdout);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadDeleteAsync(
+        string[] args,
+        TextWriter stdout,
+        CliEnvironmentOptions? options,
+        CancellationToken ct)
+    {
+        string? threadId = null;
+        string? vaultArg = null;
+        var asJson = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+
+            switch (arg)
+            {
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread delete'.");
+                    }
+
+                    if (threadId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    threadId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread delete'.");
+        }
+
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+        await client.DeleteThreadAsync(vaultId, threadId, ct).ConfigureAwait(false);
+
+        if (asJson)
+        {
+            await stdout.WriteLineAsync("{\"ok\":true}").ConfigureAwait(false);
+        }
+        else
+        {
+            await stdout.WriteLineAsync($"Deleted thread {threadId}.").ConfigureAwait(false);
         }
 
         return 0;

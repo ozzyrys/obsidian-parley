@@ -203,6 +203,38 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var (result, reconciled) = await LoadFileThreadsWithReconciliationAsync(vault, relativeFilePath, cancellationToken).ConfigureAwait(false);
+
+        if (reconciled)
+        {
+            eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: result.FilePath);
+        }
+
+        return result;
+    }
+
+    public async Task<bool> ReconcileDiskFileIfTrackedAsync(
+        string vaultId,
+        string relativeFilePath,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var (_, reconciled) = await LoadFileThreadsWithReconciliationAsync(vault, relativeFilePath, cancellationToken).ConfigureAwait(false);
+
+        if (reconciled)
+        {
+            eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: relativeFilePath);
+        }
+
+        return reconciled;
+    }
+
+    private async Task<(FileThreadsDocument Doc, bool Reconciled)> LoadFileThreadsWithReconciliationAsync(
+        VaultRegistrationEntry vault,
+        string relativeFilePath,
+        CancellationToken cancellationToken)
+    {
         var diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, relativeFilePath, out var normalizedRel);
 
         var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
@@ -218,14 +250,14 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             if (stored is null)
             {
                 // Return empty document without creating empty sidecar on disk!
-                return new()
+                return (new()
                 {
                     SchemaVersion = 1,
                     FilePath = normalizedRel,
                     FileSha256 = currentSha,
                     UpdatedAt = DateTimeOffset.UtcNow,
                     Threads = []
-                };
+                }, false);
             }
 
             IndexThreads(vault.VaultId, normalizedRel, stored.Threads);
@@ -250,12 +282,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             gate.Release();
         }
 
-        if (reconciled)
-        {
-            eventSink.Publish(vault.VaultId, "anchors.reconciled", filePath: normalizedRel);
-        }
-
-        return result;
+        return (result, reconciled);
     }
 
     public async Task<IReadOnlyList<ThreadSummaryDto>> ListThreadsAsync(
@@ -1072,6 +1099,19 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             int idx = FindThreadIndexOrThrow(doc, threadId);
             CommentThread current = doc.Threads[idx];
 
+            // Guardrail: an agent may only resolve/reopen threads it created itself
+            // (authorship = first message's role). User-created threads are user-only.
+            if (request.AuthorRole == AuthorRole.Agent)
+            {
+                bool createdByAgent = current.Messages.Count > 0 && current.Messages[0].Role == AuthorRole.Agent;
+                if (!createdByAgent)
+                {
+                    throw new ParleyValidationException(
+                        "Agents can only resolve or reopen threads they created themselves.",
+                        "agent_resolve_forbidden");
+                }
+            }
+
             DateTimeOffset now = DateTimeOffset.UtcNow;
             IReadOnlyList<ThreadMessage> nextMessages = current.Messages;
             bool isAgent = request.AuthorRole == AuthorRole.Agent;
@@ -1124,6 +1164,127 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         {
             eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
         }
+
+        return new ThreadSummaryDto
+        {
+            FilePath = normalizedRel,
+            Thread = updatedThread
+        };
+    }
+
+    public async Task<bool> DeleteThreadAsync(
+        string vaultId,
+        string threadId,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
+
+        VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        string? normalizedRel = await FindFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
+        if (normalizedRel is null)
+        {
+            return false;
+        }
+
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        bool deleted = false;
+
+        try
+        {
+            FileThreadsDocument? doc = await store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+
+            if (doc is not null)
+            {
+                int idx = -1;
+
+                for (int i = 0; i < doc.Threads.Count; i++)
+                {
+                    if (string.Equals(doc.Threads[i].Id, threadId, StringComparison.Ordinal))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+
+                if (idx >= 0)
+                {
+                    if (doc.Threads.Count == 1)
+                    {
+                        await store.DeleteFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var remaining = new List<CommentThread>(doc.Threads.Count - 1);
+
+                        for (int i = 0; i < doc.Threads.Count; i++)
+                        {
+                            if (i != idx)
+                            {
+                                remaining.Add(doc.Threads[i]);
+                            }
+                        }
+
+                        FileThreadsDocument nextDoc = doc with { UpdatedAt = DateTimeOffset.UtcNow, Threads = remaining };
+                        await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    threadIndex.TryRemove(threadId, out _);
+                    deleted = true;
+                }
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        if (deleted)
+        {
+            eventSink.Publish(vault.VaultId, "thread.deleted", filePath: normalizedRel, threadId: threadId);
+        }
+
+        return deleted;
+    }
+
+    public async Task<ThreadSummaryDto> SetThreadUnreadAsync(
+        string vaultId,
+        string threadId,
+        bool unread,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
+
+        VaultRegistrationEntry vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        string normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
+        SemaphoreSlim gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        CommentThread updatedThread;
+
+        try
+        {
+            FileThreadsDocument doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+            int idx = FindThreadIndexOrThrow(doc, threadId);
+            CommentThread current = doc.Threads[idx];
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+
+            updatedThread = current with
+            {
+                Unread = unread,
+                UpdatedAt = current.Unread != unread ? now : current.UpdatedAt
+            };
+
+            FileThreadsDocument nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, updatedThread.UpdatedAt);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
 
         return new ThreadSummaryDto
         {
@@ -1611,7 +1772,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         }
 
         sb.Append("\nRun `parley batch get ")
-          .Append(batchId).Append("` to inspect all anchored quotes, line context, and conversation history.\n").Append("Respond in place using `parley thread reply`, `parley thread suggest`, or `parley thread resolve`. Do NOT edit vault files directly unless explicitly asked in a comment.");
+          .Append(batchId).Append("` to inspect all anchored quotes, line context, and conversation history.\n").Append("Respond in place using `parley thread reply` or `parley thread suggest`. You may resolve a thread only if YOU created it (e.g. a question the user has now answered) — never resolve threads the user created. Do NOT edit vault files directly unless explicitly asked in a comment.");
 
         return sb.ToString();
     }

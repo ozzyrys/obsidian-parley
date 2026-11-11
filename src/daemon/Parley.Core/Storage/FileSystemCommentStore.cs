@@ -26,6 +26,11 @@ public interface ICommentStore
         FileThreadsDocument document,
         CancellationToken cancellationToken = default);
 
+    Task DeleteFileThreadsAsync(
+        VaultRegistrationEntry vault,
+        string normalizedRelativePath,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<FileThreadsDocument>> ReadAllVaultDocumentsAsync(
         VaultRegistrationEntry vault,
         CancellationToken cancellationToken = default);
@@ -185,6 +190,22 @@ public sealed class FileSystemCommentStore : ICommentStore
         ArgumentNullException.ThrowIfNull(document);
         string sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
         await AtomicWriteJsonAsync(sidecarPath, document, ParleyJsonContext.Default.FileThreadsDocument, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task DeleteFileThreadsAsync(
+        VaultRegistrationEntry vault,
+        string normalizedRelativePath,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
+
+        if (File.Exists(sidecarPath))
+        {
+            File.Delete(sidecarPath);
+        }
+
+        return Task.CompletedTask;
     }
 
     public async Task<IReadOnlyList<FileThreadsDocument>> ReadAllVaultDocumentsAsync(

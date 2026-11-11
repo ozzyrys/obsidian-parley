@@ -18,7 +18,10 @@ public interface IParleyWorkspaceService : IAsyncDisposable
     Task<ThreadSummaryDto> DecideSuggestionAsync(string vaultId, string threadId, string suggestionId, SuggestionDecisionRequest request, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> ResolveThreadAsync(string vaultId, string threadId, ResolveThreadRequest request, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> ReanchorThreadAsync(string vaultId, string threadId, ReanchorThreadRequest request, CancellationToken cancellationToken = default);
+    Task<bool> DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken = default);
+    Task<ThreadSummaryDto> SetThreadUnreadAsync(string vaultId, string threadId, bool unread, CancellationToken cancellationToken = default);
     Task<FileThreadsDocument> ReconcileBufferAsync(string vaultId, ReconcileBufferRequest request, CancellationToken cancellationToken = default);
+    Task<bool> ReconcileDiskFileIfTrackedAsync(string vaultId, string relativeFilePath, CancellationToken cancellationToken = default);
     Task RenamePathAsync(string vaultId, RenameFileRequest request, CancellationToken cancellationToken = default);
 
     Task<ReviewBatchManifest> CreateBatchAsync(string vaultId, CreateBatchRequest request, CancellationToken cancellationToken = default);
@@ -27,11 +30,11 @@ public interface IParleyWorkspaceService : IAsyncDisposable
 
 public interface IDomainEventSink
 {
-    void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null);
+    void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null, byte[]? payload = null);
 }
 
 public sealed class NullDomainEventSink : IDomainEventSink
 {
     public static NullDomainEventSink Instance { get; } = new();
-    public void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null) { }
+    public void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null, byte[]? payload = null) { }
 }

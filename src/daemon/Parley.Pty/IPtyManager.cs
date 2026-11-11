@@ -2,7 +2,6 @@ namespace Parley.Pty;
 
 /// <summary>
 /// Contract for cross-platform OS pseudo-terminal sessions (ConPTY on Windows, openpty on Unix).
-/// Concrete OS implementations arrive in Phase 2.
 /// </summary>
 public interface IPtySession : IAsyncDisposable
 {
@@ -16,9 +15,26 @@ public interface IPtySession : IAsyncDisposable
     int? ExitCode { get; }
     DateTimeOffset CreatedAtUtc { get; }
 
+    /// <summary>Signals disposal or child exit before the remaining native output is drained.</summary>
+    CancellationToken Stopping { get; }
+
     ValueTask WriteInputAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default);
     ValueTask InjectPromptAsync(string promptText, bool autoSubmit, CancellationToken cancellationToken = default);
     void Resize(int columns, int rows);
+
+    /// <summary>
+    /// Sends a named signal to the session process ("SIGINT", "SIGTERM", "SIGHUP").
+    /// Windows ConPTY maps SIGINT to an injected Ctrl-C byte; Unix delivers it to the process group.
+    /// </summary>
+    void SendSignal(string signalName);
+
+    /// <summary>
+    /// Subscribes to live PTY output. The snapshot is captured under the ring-buffer lock at subscribe time,
+    /// so replayed bytes and live chunks are strictly ordered with no gap or duplication.
+    /// <paramref name="onExited"/> fires exactly once after the final output chunk.
+    /// Disposing the returned handle unsubscribes.
+    /// </summary>
+    IDisposable SubscribeOutput(Action<ReadOnlyMemory<byte>> onOutput, Action<int>? onExited, out byte[] replaySnapshot);
 }
 
 public interface IPtyManager : IAsyncDisposable
@@ -27,6 +43,7 @@ public interface IPtyManager : IAsyncDisposable
     IPtySession? GetSession(string sessionId);
     Task<IPtySession> CreateSessionAsync(
         string vaultId,
+        string vaultRoot,
         string workingDirectory,
         string? shellOrCommand,
         string? label,
@@ -35,27 +52,7 @@ public interface IPtyManager : IAsyncDisposable
         IReadOnlyDictionary<string, string>? environmentOverrides,
         CancellationToken cancellationToken = default);
     Task<bool> TerminateSessionAsync(string sessionId, CancellationToken cancellationToken = default);
-}
 
-public sealed class NullPtyManager : IPtyManager
-{
-    public IReadOnlyList<IPtySession> ListSessions(string? vaultId = null) => [];
-
-    public IPtySession? GetSession(string sessionId) => null;
-
-    public Task<IPtySession> CreateSessionAsync(
-        string vaultId,
-        string workingDirectory,
-        string? shellOrCommand,
-        string? label,
-        int columns,
-        int rows,
-        IReadOnlyDictionary<string, string>? environmentOverrides,
-        CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException("OS PTY host is scheduled for Phase 2.");
-
-    public Task<bool> TerminateSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
-        Task.FromResult(false);
-
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    /// <summary>Raised after a session is created (started) and again when it exits.</summary>
+    event Action<IPtySession>? SessionStateChanged;
 }
