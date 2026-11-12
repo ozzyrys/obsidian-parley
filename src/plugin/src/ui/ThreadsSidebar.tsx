@@ -35,6 +35,8 @@ export interface ParleyThreadsController {
   reanchorToSelection(filePath: string, threadId: string): Promise<void>;
   deleteThread(filePath: string, threadId: string): Promise<void>;
   markThreadRead(filePath: string, threadId: string): Promise<void>;
+  /** Closes the inline thread card in every editor view showing this file. */
+  closeInlineThread(filePath: string): void;
   dispatchBatch(
     threadIds: readonly string[],
     target: BatchTarget,

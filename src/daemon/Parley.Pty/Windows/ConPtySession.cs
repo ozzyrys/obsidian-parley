@@ -195,6 +195,10 @@ public sealed class ConPtySession : IPtySession
                     throw new Win32Exception(ConPtyNative.GetLastWin32Error(), "Failed to protect the ConPTY process with its job object.");
                 }
 
+                // Force UTF-8 code pages on the pseudoconsole while the agent is still
+                // suspended, so every console I/O conversion from this point on is UTF-8.
+                ForceUtf8ConsoleCodePages();
+
                 if (ConPtyNative.ResumeThread(hThread) == uint.MaxValue)
                 {
                     throw new Win32Exception(ConPtyNative.GetLastWin32Error(), "ResumeThread failed.");
@@ -214,6 +218,95 @@ public sealed class ConPtySession : IPtySession
 
             Marshal.FreeHGlobal(attributeList);
         }
+    }
+
+    /// <summary>
+    /// Force UTF-8 (code page 65001) on the pseudoconsole by spawning a silent helper
+    /// (<c>parley pty-cpset</c>) attached to the same console. The default OEM/ANSI code
+    /// pages corrupt non-ASCII console I/O (e.g. a UTF-8 em dash decoded as CP850 becomes
+    /// mojibake for ReadConsoleW-based readers), and SetConsoleOutputCP rejects pseudoconsole
+    /// handles from the parent, so the page must be set from inside the console. Code pages
+    /// are per-console properties and persist for the agent that starts afterwards.
+    /// Best effort: on any failure the session continues with default code page behavior.
+    /// </summary>
+    private unsafe void ForceUtf8ConsoleCodePages()
+    {
+        var helperCommand = BuildCpSetHelperCommandLine();
+        if (helperCommand is null)
+        {
+            return;
+        }
+
+        nuint attributeSize = 0;
+        ConPtyNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, (IntPtr)(&attributeSize));
+        var attributeList = Marshal.AllocHGlobal(checked((int)attributeSize));
+        var helperProcess = IntPtr.Zero;
+
+        try
+        {
+            if (!ConPtyNative.InitializeProcThreadAttributeList(attributeList, 1, 0, (IntPtr)(&attributeSize)) ||
+                !ConPtyNative.UpdateProcThreadAttribute(
+                    attributeList, 0, ConPtyNative.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    hPseudoConsole, (nuint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+            {
+                return;
+            }
+
+            var startupInfo = stackalloc ConPtyNative.StartInfoExW[1];
+            *startupInfo = default;
+            (*startupInfo).startInfo.cb = (uint)sizeof(ConPtyNative.StartInfoExW);
+            (*startupInfo).startInfo.dwFlags = ConPtyNative.STARTF_USESTDHANDLES;
+            (*startupInfo).lpAttributeList = attributeList;
+
+            var processInfoBuffer = stackalloc ConPtyNative.ProcessInfo[1];
+            if (!ConPtyNative.CreateProcessW(
+                    null, helperCommand, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero,
+                    workingDirectory, (IntPtr)startupInfo, (IntPtr)processInfoBuffer))
+            {
+                return;
+            }
+
+            helperProcess = processInfoBuffer->hProcess;
+            if (ConPtyNative.WaitForSingleObject(helperProcess, 3000) == 259u) // WAIT_TIMEOUT
+            {
+                ConPtyNative.TerminateProcess(helperProcess, 1);
+            }
+        }
+        finally
+        {
+            if (helperProcess != IntPtr.Zero)
+            {
+                ConPtyNative.CloseHandle(helperProcess);
+            }
+
+            ConPtyNative.DeleteProcThreadAttributeList(attributeList);
+            Marshal.FreeHGlobal(attributeList);
+        }
+    }
+
+    /// <summary>Builds the command line of the silent code-page helper, or null when it cannot run.</summary>
+    private static string? BuildCpSetHelperCommandLine()
+    {
+        var exe = Environment.ProcessPath;
+        if (exe is null)
+        {
+            return null;
+        }
+
+        // Apphost build (parley.exe): the binary itself carries the verb.
+        if (Path.GetFileName(exe).Contains("parley", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"\"{exe}\" pty-cpset";
+        }
+
+        // dotnet-hosted build (tests, `dotnet run`): invoke the CLI assembly explicitly.
+        var assembly = Path.Combine(AppContext.BaseDirectory, "Parley.Cli.dll");
+        if (!File.Exists(assembly))
+        {
+            return null;
+        }
+
+        return $"\"{exe}\" \"{assembly}\" pty-cpset";
     }
 
     private void ReadLoop()

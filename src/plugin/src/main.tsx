@@ -37,7 +37,7 @@ import {
   type OpenEditorHandle,
 } from "./anchors/acceptSuggestion";
 import { buildMarkdownAnchorFromDoc } from "./anchors/utf16Offsets";
-import { createParleyCm6Extension, setParleyEditorThreads } from "./anchors/cm6Extension";
+import { createParleyCm6Extension, setParleyEditorThreads, setParleyInlineThread } from "./anchors/cm6Extension";
 import {
   AgentPresetSuggestModal,
   PARLEY_TERMINAL_VIEW_TYPE,
@@ -242,6 +242,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       onBufferChanged: (filePath, docText) => {
         void this.reconcileBufferFromEditor(filePath, docText);
       },
+      inlineCardController: this,
       onEditorAttached: (filePath, cm6View) => {
         if (filePath === null) {
           return;
@@ -987,6 +988,16 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
           selectedThreadId: state.selectedThreadId,
         }),
       });
+    }
+  }
+
+  closeInlineThread(filePath: string): void {
+    const views = this.cm6Views.get(filePath);
+    if (!views) {
+      return;
+    }
+    for (const cm6View of views) {
+      cm6View.dispatch({ effects: setParleyInlineThread.of(null) });
     }
   }
 

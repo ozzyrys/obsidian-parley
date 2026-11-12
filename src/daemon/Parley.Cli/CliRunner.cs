@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Parley.Core;
 using Parley.Core.Models;
@@ -37,6 +38,7 @@ public static class CliRunner
                 "batch" => await RunBatchAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
                 "thread" => await RunThreadAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
                 "skill" => await RunSkillAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
+                "pty-cpset" => RunPtyCpSet(),
                 _ => FailUsage(stderr, $"Unknown command '{topVerb}'. Run 'parley --help' for usage.")
             };
         }
@@ -55,6 +57,30 @@ public static class CliRunner
 
             return 1;
         }
+    }
+
+    /// <summary>
+    /// Internal: force UTF-8 (code page 65001) code pages on the console this process is
+    /// attached to. Spawned by Parley.Pty into a fresh pseudoconsole before the agent
+    /// starts, because SetConsoleOutputCP rejects pseudoconsole handles from the parent.
+    /// Must stay silent and fast; failures degrade to default code page behavior.
+    /// </summary>
+    private static int RunPtyCpSet()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return 0;
+        }
+
+        PtyCpSetNative.SetConsoleCP(65001);
+
+        var hOut = PtyCpSetNative.GetStdHandle(-11); // STD_OUTPUT_HANDLE
+        if (hOut != IntPtr.Zero && hOut != new IntPtr(-1))
+        {
+            PtyCpSetNative.SetConsoleOutputCP(hOut, 65001);
+        }
+
+        return 0;
     }
 
     private static async Task<int> RunServeAsync(string[] args, CliEnvironmentOptions? options, CancellationToken ct)
@@ -879,8 +905,18 @@ public static class CliRunner
         }
         else
         {
-            var reader = overrideStdin ?? Console.In;
-            raw = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+            if (overrideStdin is not null)
+            {
+                raw = await overrideStdin.ReadToEndAsync(ct).ConfigureAwait(false);
+            }
+            else
+            {
+                // Explicit UTF-8: Console.In decodes with the console code page, which corrupts non-ASCII input.
+                using var stdinStream = Console.OpenStandardInput();
+                using var stdinBuffer = new MemoryStream();
+                await stdinStream.CopyToAsync(stdinBuffer, ct).ConfigureAwait(false);
+                raw = Encoding.UTF8.GetString(stdinBuffer.ToArray());
+            }
 
             if (preserveWhitespace && raw.EndsWith("\r\n", StringComparison.Ordinal))
             {

@@ -13,9 +13,27 @@ $repoRoot = Split-Path $PSScriptRoot -Parent
 if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $repoRoot ".tmp/obsidian-smoke" }
 
 # Kill any leftover demo daemon/Obsidian from a previous manual session (demo profile only).
-Get-CimInstance Win32_Process -Filter "Name = 'Obsidian.exe'" -ErrorAction SilentlyContinue |
-  Where-Object { $_.CommandLine -like "*$root/profile*" } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# Retry: Electron child processes (gpu/renderer/utility) can outlive the main process kill.
+$killed = 0
+for ($attempt = 1; $attempt -le 5; $attempt++) {
+  $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "Obsidian*" -and $_.CommandLine -like "*$root/profile*" }
+  if (@($procs).Count -eq 0) {
+    break
+  }
+  foreach ($p in $procs) {
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    $killed++
+  }
+  Start-Sleep -Milliseconds 300
+}
+$leftover = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -like "Obsidian*" -and $_.CommandLine -like "*$root/profile*" })
+if ($leftover.Count -gt 0) {
+  Write-Warning ("Could not stop {0} demo Obsidian process(es): {1}" -f $leftover.Count, (($leftover | ForEach-Object ProcessId) -join ", "))
+} else {
+  Write-Output ("Stopped {0} leftover demo Obsidian process(es)." -f $killed)
+}
 $runtimePath = Join-Path $root "daemon-data/runtime.json"
 if (Test-Path $runtimePath) {
   try {
@@ -23,6 +41,11 @@ if (Test-Path $runtimePath) {
     Stop-Process -Id $info.pid -Force -ErrorAction SilentlyContinue
   } catch { }
 }
+# runtime.json may be missing/stale (e.g. after a partial wipe): also match the daemon by command line.
+$rootLeaf = Split-Path $root -Leaf
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -like "parley*" -and $_.CommandLine -like "*$rootLeaf*" } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 500
 
 if ($NoLaunch) {

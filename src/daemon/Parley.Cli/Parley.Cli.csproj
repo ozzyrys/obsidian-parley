@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>Parley.Cli</RootNamespace>
     <AssemblyName>parley</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Parley.Core\Parley.Core.csproj" />

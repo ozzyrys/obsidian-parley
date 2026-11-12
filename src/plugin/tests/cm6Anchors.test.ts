@@ -5,8 +5,11 @@ import type { CommentThread, ThreadAnchor } from "../src/protocol";
 import {
   createParleyCm6Extension,
   setParleyEditorThreads,
+  setParleyInlineThread,
 } from "../src/anchors/cm6Extension";
 import { buildMarkdownAnchorFromDoc, CONTEXT_RADIUS_UTF16 } from "../src/anchors/utf16Offsets";
+import type { ParleyStore } from "../src/state/store";
+import type { ParleyThreadsController } from "../src/ui/ThreadsSidebar";
 
 const fileAnchor: ThreadAnchor = { kind: "file", status: "attached" };
 
@@ -334,5 +337,147 @@ describe("parley CM6 StateField", () => {
       ranges.push([from, to]);
     });
     expect(ranges).toContainEqual([3, 8]);
+  });
+});
+
+describe("parley CM6 inline thread card", () => {
+  const threadA: CommentThread = {
+    ...makeThread({ id: "thr_a" }),
+    anchor: {
+      kind: "markdown_text",
+      status: "attached",
+      exact: "34567",
+      current_text: "34567",
+      prefix: "012",
+      suffix: "89",
+      start_offset: 3,
+      end_offset: 8,
+      start_line: 1,
+      end_line: 1,
+    },
+  };
+
+  function makeCardController(): ParleyThreadsController {
+    // State-level tests never render the widget DOM, so the store is unused.
+    return {
+      store: null as unknown as ParleyStore,
+      getPresets: () => [],
+      getDefaultAutoSubmit: () => false,
+      openCommentForActiveSelection: () => {},
+      openFileCommentForActiveNote: () => {},
+      jumpToThread: async () => {},
+      replyToThread: async () => {},
+      acceptSuggestion: async () => {},
+      rejectSuggestion: async () => {},
+      setResolved: async () => {},
+      reanchorToSelection: async () => {},
+      deleteThread: async () => {},
+      markThreadRead: async () => {},
+      closeInlineThread: () => {},
+      dispatchBatch: async () => {},
+    };
+  }
+
+  function makeCardExtension(controller?: ParleyThreadsController) {
+    return createParleyCm6Extension({
+      onSelectThread: () => {},
+      onAcceptSuggestion: () => {},
+      onRejectSuggestion: () => {},
+      onBufferChanged: () => {},
+      inlineCardController: controller,
+    });
+  }
+
+  function widgetRanges(deco: DecorationSet, docLength: number): Array<{ from: number; side: number }> {
+    const found: Array<{ from: number; side: number }> = [];
+    deco.between(0, docLength, (from, _to, value) => {
+      const spec = (value as unknown as { spec?: { widget?: unknown; side?: number } }).spec;
+      if (spec?.widget) {
+        found.push({ from, side: spec.side ?? 0 });
+      }
+    });
+    return found;
+  }
+
+  function pushThreads(state: EditorState, threads: readonly CommentThread[]): EditorState {
+    return state.update({
+      effects: setParleyEditorThreads.of({ filePath: "notes/a.md", threads, selectedThreadId: null }),
+    }).state;
+  }
+
+  it("adds a block card widget at the end of the anchored line when opened inline", () => {
+    const { extension, anchorField } = makeCardExtension(makeCardController());
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+    state = pushThreads(state, [threadA]);
+
+    expect(widgetRanges(state.field(anchorField).deco, 10)).toEqual([]);
+
+    state = state.update({ effects: setParleyInlineThread.of("thr_a") }).state;
+    const data = state.field(anchorField);
+    expect(data.openInlineThreadId).toBe("thr_a");
+    // Anchor ends mid-line (offset 8 of 10): the card goes after the whole line.
+    expect(widgetRanges(data.deco, 10)).toEqual([{ from: 10, side: 1 }]);
+  });
+
+  it("places the card below the last anchored line, not mid-line", () => {
+    const threadB: CommentThread = {
+      ...makeThread({ id: "thr_b" }),
+      anchor: {
+        kind: "markdown_text",
+        status: "attached",
+        exact: "ef",
+        current_text: "ef",
+        prefix: "abc\nd",
+        suffix: "\n",
+        start_offset: 5,
+        end_offset: 7,
+        start_line: 2,
+        end_line: 2,
+      },
+    };
+    const { extension, anchorField } = makeCardExtension(makeCardController());
+    let state = EditorState.create({ doc: "abc\ndef\n", extensions: [extension] });
+    state = pushThreads(state, [threadB]);
+    state = state.update({ effects: setParleyInlineThread.of("thr_b") }).state;
+
+    // Anchor spans offsets 5..7 inside line 2; Line.to is the trailing-newline
+    // position (7), so the widget sits just before it -> its own line below "def".
+    expect(widgetRanges(state.field(anchorField).deco, 8)).toEqual([{ from: 7, side: 1 }]);
+  });
+
+  it("removes the card widget when closed", () => {
+    const { extension, anchorField } = makeCardExtension(makeCardController());
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+    state = pushThreads(state, [threadA]);
+    state = state.update({ effects: setParleyInlineThread.of("thr_a") }).state;
+
+    state = state.update({ effects: setParleyInlineThread.of(null) }).state;
+    const data = state.field(anchorField);
+    expect(data.openInlineThreadId).toBeNull();
+    expect(widgetRanges(data.deco, 10)).toEqual([]);
+  });
+
+  it("clears a stale open id when the thread set no longer contains the thread", () => {
+    const { extension, anchorField } = makeCardExtension(makeCardController());
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+    state = pushThreads(state, [threadA]);
+    state = state.update({ effects: setParleyInlineThread.of("thr_a") }).state;
+
+    // Store re-push without the thread (resolved or deleted).
+    state = pushThreads(state, []);
+    const data = state.field(anchorField);
+    expect(data.openInlineThreadId).toBeNull();
+    expect(widgetRanges(data.deco, 10)).toEqual([]);
+  });
+
+  it("records the open id but renders no widget without a controller (bare test editors)", () => {
+    const { extension, anchorField } = makeCardExtension();
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+    state = pushThreads(state, [threadA]);
+    state = state.update({ effects: setParleyInlineThread.of("thr_a") }).state;
+
+    const data = state.field(anchorField);
+    expect(data.openInlineThreadId).toBe("thr_a");
+    expect(widgetRanges(data.deco, 10)).toEqual([]);
   });
 });

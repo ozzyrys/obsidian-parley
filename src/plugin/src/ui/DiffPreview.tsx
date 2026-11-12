@@ -1,4 +1,5 @@
 import type { ThreadSuggestion } from "../protocol";
+import { CheckIcon, CloseIcon } from "./icons";
 
 export interface DiffPreviewProps {
   readonly suggestion: ThreadSuggestion;
@@ -32,13 +33,25 @@ export function DiffPreview({ suggestion, onAccept, onReject }: DiffPreviewProps
       {suggestion.status === "pending" && (onAccept || onReject) && (
         <span className="parley-diff-actions">
           {onAccept && (
-            <button type="button" className="parley-btn parley-btn-accept" onClick={onAccept}>
-              Accept
+            <button
+              type="button"
+              className="parley-btn parley-btn-accept parley-icon-btn"
+              title="Accept suggestion"
+              aria-label="Accept suggestion"
+              onClick={onAccept}
+            >
+              <CheckIcon />
             </button>
           )}
           {onReject && (
-            <button type="button" className="parley-btn parley-btn-reject" onClick={onReject}>
-              Reject
+            <button
+              type="button"
+              className="parley-btn parley-btn-reject parley-icon-btn"
+              title="Reject suggestion"
+              aria-label="Reject suggestion"
+              onClick={onReject}
+            >
+              <CloseIcon />
             </button>
           )}
         </span>

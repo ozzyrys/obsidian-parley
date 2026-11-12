@@ -14,13 +14,18 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
+import { createRoot, type Root } from "react-dom/client";
 import type { CommentThread, MarkdownTextAnchor } from "../protocol";
+import { InlineThreadCard } from "../ui/InlineThreadCard";
+import type { ParleyThreadsController } from "../ui/ThreadsSidebar";
 
 export interface ParleyCm6Callbacks {
   onSelectThread(threadId: string): void;
   onAcceptSuggestion(filePath: string, thread: CommentThread): void;
   onRejectSuggestion(filePath: string, thread: CommentThread): void;
   onBufferChanged(filePath: string, docText: string): void;
+  /** Host controller for the inline thread card; optional so bare test editors can omit it. */
+  inlineCardController?: ParleyThreadsController;
   /** Obsidian core fields are absent in bare test editors; optional by design. */
   onEditorAttached?(filePath: string | null, cm6View: EditorView): void;
   onEditorDetached?(filePath: string | null, cm6View: EditorView): void;
@@ -35,6 +40,9 @@ export interface ParleyEditorThreadsPayload {
 /** Pushes the thread set for one editor (replaces all previous mappings). */
 export const setParleyEditorThreads = StateEffect.define<ParleyEditorThreadsPayload>();
 
+/** Opens (threadId) or closes (null) the inline thread card for one editor. */
+export const setParleyInlineThread = StateEffect.define<string | null>();
+
 interface MappedThreadSpan {
   readonly thread: CommentThread;
   readonly from: number;
@@ -44,6 +52,8 @@ interface MappedThreadSpan {
 export interface ParleyFieldData {
   readonly filePath: string | null;
   readonly selectedThreadId: string | null;
+  /** Thread whose card is expanded inline in the document flow (at most one per view). */
+  readonly openInlineThreadId: string | null;
   readonly items: readonly MappedThreadSpan[];
   readonly deco: DecorationSet;
 }
@@ -127,6 +137,65 @@ class InlineSuggestionWidget extends WidgetType {
   }
 }
 
+/**
+ * Block widget rendering the full thread card in the document flow at the
+ * anchor start. Content is a React tree (ThreadCard) that subscribes to the
+ * store itself, so eq() only needs the thread id: data changes re-render
+ * inside the existing DOM instead of forcing CM6 to rebuild it.
+ */
+class InlineThreadCardWidget extends WidgetType {
+  readonly isBlock = true;
+
+  private reactRoot: Root | null = null;
+
+  constructor(
+    private readonly threadId: string,
+    private readonly filePath: string,
+    private readonly controller: ParleyThreadsController,
+  ) {
+    super();
+  }
+
+  eq(other: InlineThreadCardWidget): boolean {
+    return other.threadId === this.threadId;
+  }
+
+  toDOM(): HTMLElement {
+    const container = document.createElement("div");
+    container.className = "parley-inline-thread-card";
+    container.setAttribute("data-parley-inline-card", this.threadId);
+
+    // Keep pointer events inside the card from reaching CM6/Obsidian handlers,
+    // which would move the editor cursor and preventDefault the mousedown so
+    // the reply textarea can never take focus. Stopping the bubble (without
+    // preventDefault) leaves native behavior intact: the textarea still gets
+    // focused on mousedown, and button click listeners on descendants fire
+    // before this container-level handler runs.
+    const stop = (event: Event): void => event.stopPropagation();
+    container.addEventListener("mousedown", stop);
+    container.addEventListener("click", stop);
+
+    // One React root for the whole card chrome (header + body). The header's
+    // resolve/delete/close buttons need live thread status, so they render in
+    // React rather than plain DOM.
+    this.reactRoot = createRoot(container);
+    this.reactRoot.render(
+      <InlineThreadCard filePath={this.filePath} threadId={this.threadId} controller={this.controller} />,
+    );
+
+    return container;
+  }
+
+  destroy(): void {
+    this.reactRoot?.unmount();
+    this.reactRoot = null;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 function buildItems(payload: ParleyEditorThreadsPayload, state: EditorState): readonly MappedThreadSpan[] {
   const docLength = state.doc.length;
   const items: MappedThreadSpan[] = [];
@@ -166,7 +235,12 @@ function buildDecorationSet(
       classes.push("parley-cm-anchor-selected");
     }
 
-    decorations.push(Decoration.mark({ class: classes.join(" ") }).range(item.from, item.to));
+    decorations.push(
+      Decoration.mark({
+        class: classes.join(" "),
+        attributes: { "data-parley-thread-id": item.thread.id },
+      }).range(item.from, item.to),
+    );
 
     if (item.thread.suggestion?.status === "pending") {
       decorations.push(
@@ -177,6 +251,22 @@ function buildDecorationSet(
           widget: new InlineSuggestionWidget(item.thread, data.filePath ?? "", callbacks),
           side: 1,
         }).range(item.to),
+      );
+    }
+  }
+
+  const controller = callbacks.inlineCardController;
+  if (controller && data.openInlineThreadId !== null) {
+    const openItem = data.items.find((item) => item.thread.id === data.openInlineThreadId);
+    if (openItem) {
+      // Block widget after the line containing the anchor end: the card takes its
+      // own line directly below the anchored text and scrolls with the document.
+      const lineEnd = state.doc.lineAt(openItem.to).to;
+      decorations.push(
+        Decoration.widget({
+          widget: new InlineThreadCardWidget(openItem.thread.id, data.filePath ?? "", controller),
+          side: 1,
+        }).range(lineEnd),
       );
     }
   }
@@ -196,6 +286,7 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
       const data: ParleyFieldData = {
         filePath: null,
         selectedThreadId: null,
+        openInlineThreadId: null,
         items: [],
         deco: Decoration.none,
       };
@@ -204,6 +295,7 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
     update(data, tr) {
       let next = data;
       let gotNewThreads = false;
+      let inlineChanged = false;
 
       for (const effect of tr.effects) {
         if (effect.is(setParleyEditorThreads)) {
@@ -212,14 +304,19 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
           next = {
             filePath: payload.filePath,
             selectedThreadId: payload.selectedThreadId,
+            // Preserve the open card across store re-pushes; validated below.
+            openInlineThreadId: next.openInlineThreadId,
             items,
             deco: Decoration.none,
           };
           gotNewThreads = true;
+        } else if (effect.is(setParleyInlineThread)) {
+          next = { ...next, openInlineThreadId: effect.value };
+          inlineChanged = true;
         }
       }
 
-      if (!gotNewThreads && !tr.docChanged) {
+      if (!gotNewThreads && !tr.docChanged && !inlineChanged) {
         return data;
       }
 
@@ -233,6 +330,11 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
           }
         }
         next = { ...next, items: mapped };
+      }
+
+      // Drop the card if its thread no longer maps (resolved, deleted, or span collapsed).
+      if (next.openInlineThreadId !== null && !next.items.some((item) => item.thread.id === next.openInlineThreadId)) {
+        next = { ...next, openInlineThreadId: null };
       }
 
       next = { ...next, deco: buildDecorationSet(tr.state, next, callbacks) };
@@ -301,8 +403,11 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
     (view) => new ParleyInteractionValue(callbacks, anchorField, view),
     {
       eventHandlers: {
-        click(event) {
+        click(event, view) {
           const target = event.target as HTMLElement | null;
+          if (target?.closest?.("[data-parley-inline-card]")) {
+            return false; // clicks inside the card are handled by React
+          }
           const anchored = target?.closest?.("[data-parley-thread-id]");
           if (!anchored) {
             return false;
@@ -310,6 +415,7 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
           const threadId = anchored.getAttribute("data-parley-thread-id");
           if (threadId) {
             callbacks.onSelectThread(threadId);
+            view.dispatch({ effects: setParleyInlineThread.of(threadId) });
           }
           return false;
         },

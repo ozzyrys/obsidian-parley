@@ -2,14 +2,17 @@ import { useEffect, useState } from "react";
 import type { CommentThread, ThreadSummaryDto } from "../protocol";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
+import { CheckIcon, DraftIcon, ReanchorIcon, ReopenIcon, SendIcon, TrashIcon } from "./icons";
 
 export interface ThreadCardProps {
   readonly summary: ThreadSummaryDto;
   readonly isSelected: boolean;
   readonly controller: ParleyThreadsController;
+  /** Inline (in-document) variant: resolve/delete live in the card header. */
+  readonly inline?: boolean;
 }
 
-function statusDotClass(thread: CommentThread): string {
+export function statusDotClass(thread: CommentThread): string {
   if (thread.status === "resolved") {
     return "is-resolved";
   }
@@ -43,7 +46,7 @@ function anchorPill(thread: CommentThread): string {
   return anchor.kind;
 }
 
-export function ThreadCard({ summary, isSelected, controller }: ThreadCardProps) {
+export function ThreadCard({ summary, isSelected, controller, inline = false }: ThreadCardProps) {
   const thread = summary.thread;
   const [replyBody, setReplyBody] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -81,27 +84,32 @@ export function ThreadCard({ summary, isSelected, controller }: ThreadCardProps)
 
   return (
     <div className={`parley-thread-card${isSelected ? " is-selected" : ""}`}>
-      <div className="parley-thread-card-header">
-        <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
-        <button
-          type="button"
-          className="parley-anchor-pill"
-          onClick={() => void controller.jumpToThread(summary.file_path, thread)}
-          title="Jump to anchor"
-        >
-          {anchorPill(thread)}
-        </button>
-        {thread.anchor.kind === "markdown_text" && (
+      {/* The inline card sits directly below the anchored text: the line pill,
+          quote and status dot all repeat context the reader already has — the
+          shell header carries the dot instead. */}
+      {!inline && (
+        <div className="parley-thread-card-header">
+          <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
           <button
             type="button"
-            className="parley-thread-quote"
+            className="parley-anchor-pill"
             onClick={() => void controller.jumpToThread(summary.file_path, thread)}
-            title="Quote snippet"
+            title="Jump to anchor"
           >
-            “{thread.anchor.exact.slice(0, 48)}”
+            {anchorPill(thread)}
           </button>
-        )}
-      </div>
+          {thread.anchor.kind === "markdown_text" && (
+            <button
+              type="button"
+              className="parley-thread-quote"
+              onClick={() => void controller.jumpToThread(summary.file_path, thread)}
+              title="Quote snippet"
+            >
+              “{thread.anchor.exact.slice(0, 48)}”
+            </button>
+          )}
+        </div>
+      )}
 
       <ul className="parley-thread-messages">
         {thread.messages.map((message) => (
@@ -130,55 +138,71 @@ export function ThreadCard({ summary, isSelected, controller }: ThreadCardProps)
         <div className="parley-thread-reply-actions">
           <button
             type="button"
-            className="parley-btn"
+            className="parley-btn parley-icon-btn"
+            title="Add draft"
+            aria-label="Add draft"
             disabled={busyAction !== null || replyBody.trim().length === 0}
             onClick={() => handleReply(false)}
           >
-            Add Draft
+            <DraftIcon />
           </button>
           <button
             type="button"
-            className="parley-btn"
+            className="parley-btn parley-icon-btn"
+            title="Send now"
+            aria-label="Send now"
             disabled={busyAction !== null || replyBody.trim().length === 0}
             onClick={() => handleReply(true)}
           >
-            Send Now
+            <SendIcon />
           </button>
         </div>
       </div>
 
-      <div className="parley-thread-card-actions">
-        <button
-          type="button"
-          className="parley-btn"
-          disabled={busyAction !== null}
-          onClick={() =>
-            void runAction("resolve", () =>
-              controller.setResolved(summary.file_path, thread.id, thread.status !== "resolved"),
-            )
-          }
-        >
-          {thread.status === "resolved" ? "Reopen" : "Resolve"}
-        </button>
-        {needsReanchor && (
-          <button
-            type="button"
-            className="parley-btn"
-            disabled={busyAction !== null}
-            onClick={() => void runAction("reanchor", () => controller.reanchorToSelection(summary.file_path, thread.id))}
-          >
-            Re-anchor
-          </button>
-        )}
-        <button
-          type="button"
-          className="parley-btn parley-btn-danger"
-          disabled={busyAction !== null}
-          onClick={() => void runAction("delete", () => controller.deleteThread(summary.file_path, thread.id))}
-        >
-          Delete
-        </button>
-      </div>
+      {(needsReanchor || !inline) && (
+        <div className="parley-thread-card-actions">
+          {!inline && (
+            <button
+              type="button"
+              className="parley-btn parley-icon-btn"
+              title={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
+              aria-label={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
+              disabled={busyAction !== null}
+              onClick={() =>
+                void runAction("resolve", () =>
+                  controller.setResolved(summary.file_path, thread.id, thread.status !== "resolved"),
+                )
+              }
+            >
+              {thread.status === "resolved" ? <ReopenIcon /> : <CheckIcon />}
+            </button>
+          )}
+          {needsReanchor && (
+            <button
+              type="button"
+              className="parley-btn parley-icon-btn"
+              title="Re-anchor to selection"
+              aria-label="Re-anchor to selection"
+              disabled={busyAction !== null}
+              onClick={() => void runAction("reanchor", () => controller.reanchorToSelection(summary.file_path, thread.id))}
+            >
+              <ReanchorIcon />
+            </button>
+          )}
+          {!inline && (
+            <button
+              type="button"
+              className="parley-btn parley-btn-danger parley-icon-btn"
+              title="Delete thread"
+              aria-label="Delete thread"
+              disabled={busyAction !== null}
+              onClick={() => void runAction("delete", () => controller.deleteThread(summary.file_path, thread.id))}
+            >
+              <TrashIcon />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
