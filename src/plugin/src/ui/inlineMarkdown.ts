@@ -11,7 +11,9 @@
  * Security: everything is HTML-escaped before any tag is emitted, so message output can
  * never inject raw HTML (XSS-safe without a sanitizer). Fenced code blocks are unsupported;
  * backticks pair within one line only (unpaired ones stay literal), so multi-line `code`
- * spans degrade to literal text rather than breaking list/heading structure.
+ * spans degrade to literal text rather than breaking list/heading structure. Input line
+ * endings are normalized (CRLF/CR → LF) before block detection; indented bullets and
+ * `N)`-style items stay literal (minimal subset).
  */
 
 const HTML_ESCAPE: Readonly<Record<string, string>> = {
@@ -40,7 +42,8 @@ const NUMBERED_RE = /^\d+\.\s+(.*)$/;
 export function renderInlineMarkdown(source: string): string {
   // Line-first: block structure is detected per line, then each content piece goes through
   // the inline pipeline. This keeps list items intact when they contain code spans.
-  const lines = source.split("\n");
+  // CRLF/CR input is normalized first so $-anchored block regexes match Windows-style bodies.
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
   let i = 0;
   while (i < lines.length) {

@@ -226,4 +226,18 @@ describe("renderInlineMarkdown — block syntax (headings + lists)", () => {
     // breaking list/heading structure — fenced blocks remain unsupported.
     expect(renderInlineMarkdown("`a\nb`")).toBe("`a\nb`");
   });
+
+  it("normalizes CRLF input so block detection works on Windows line endings", () => {
+    expect(renderInlineMarkdown("# H\r\n- a\r\n- b\r")).toBe(
+      "<h1>H</h1>\n<ul><li>a</li><li>b</li></ul>\n",
+    );
+  });
+
+  it("keeps marker-like lines without proper spacing literal", () => {
+    expect(renderInlineMarkdown("-")).toBe("-");
+    expect(renderInlineMarkdown("*")).toBe("*");
+    expect(renderInlineMarkdown("1.")).toBe("1.");
+    expect(renderInlineMarkdown("  - indented stays literal")).toBe("  - indented stays literal");
+    expect(renderInlineMarkdown("-- item")).toBe("-- item");
+  });
 });
