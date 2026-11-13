@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { CommentThread, ThreadSummaryDto } from "../protocol";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
+import { renderInlineMarkdown } from "./inlineMarkdown";
 import { CheckIcon, DraftIcon, ReanchorIcon, ReopenIcon, SendIcon, TrashIcon } from "./icons";
 
 export interface ThreadCardProps {
@@ -115,7 +116,11 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
         {thread.messages.map((message) => (
           <li key={message.id} className={`parley-message is-${message.role}`}>
             <span className="parley-message-author">{message.author_name}</span>
-            <span className="parley-message-body">{message.body}</span>
+            {/* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */}
+            <span
+              className="parley-message-body"
+              dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }}
+            />
           </li>
         ))}
       </ul>

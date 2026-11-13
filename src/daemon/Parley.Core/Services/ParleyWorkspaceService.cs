@@ -109,7 +109,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                             VaultId = vaultId,
                             CanonicalPath = canonicalPath,
                             ObsidianAppId = obsidianAppId,
-                            StorageMode = request.StorageMode ?? StorageMode.ExternalAppData,
+                            StorageMode = request.StorageMode ?? StorageMode.VaultHiddenFolder,
                             UpdatedAtUtc = now
                         };
                         entries.Add(entry);
@@ -122,7 +122,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
 
         if (updatedEntry.StorageMode is StorageMode.VaultHiddenFolder or StorageMode.AdjacentSidecar)
         {
-            store.CleanStaleTempFiles();
+            store.CleanStaleTempFiles(extraRoot: store.ResolveThreadsRootDirectory(updatedEntry));
         }
 
         return updatedEntry;

@@ -67,11 +67,11 @@ sequenceDiagram
     alt protocol_version mismatch
         Plugin->>Daemon: POST /v1/admin/drain-or-upgrade
     end
-    Plugin->>Daemon: WS /v1/events?vault_id=<id>
-    Plugin->>Daemon: GET /v1/pty/sessions?vault_id=<id>
+    Plugin->>Daemon: WS /v1/events (vault_id)
+    Plugin->>Daemon: GET /v1/pty/sessions (vault_id)
     Note over Plugin,PTY: User reloads Obsidian plugin or switches workspace
     Plugin--xDaemon: WebSocket disconnects
-    Note over Daemon,PTY: PTY keeps running; stdout buffered in C# ring buffer
+    Note over Daemon,PTY: PTY keeps running and stdout stays buffered in the C# ring buffer
     Plugin->>Daemon: Reconnect WS /v1/pty/{session_id}/stream?replay=true
     Daemon-->>Plugin: Replay ring buffer + live PTY stream
 ```
@@ -81,7 +81,7 @@ sequenceDiagram
 3. **Idle & orphan reclamation**:
    - The daemon tracks two liveness counters: connected WebSocket clients (`active_ws_count`) and live child PTY processes (`active_pty_count`).
    - While `active_pty_count > 0` or `active_ws_count > 0`, the daemon never exits on idle.
-   - Once `active_ws_count == 0 && active_pty_count == 0` continuously for `idle_timeout` (default `15m`), the daemon flushes stores, deletes `runtime.json`, releases `runtime.lock`, and exits cleanly with code `0`.
+   - Once `active_ws_count == 0 && active_pty_count == 0` continuously for `idle_timeout` (default `60s`), the daemon flushes stores, deletes `runtime.json`, releases `runtime.lock`, and exits cleanly with code `0`.
    - On daemon crash or `SIGKILL`, child PTYs are cleaned up by OS job management when appropriate: on Windows, optional per-PTY close handles are owned by the daemon (using a non-kill-on-close Job Object only if orphan survival is disabled, defaulting to `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so crashed daemons never leak invisible runaway agent processes); on Unix, child shells receive `SIGHUP` automatically when the master PTY fd closes.
 
 ---

@@ -193,7 +193,11 @@ public sealed class ParleyCoreTests : IDisposable
         await svc.DecideSuggestionAsync(vault.VaultId, t1.Thread.Id, sugReject.Thread.Suggestion!.Id, new() { Action = "reject" });
 
         // Vault file is still byte-for-byte untouched across create, batch, reply, suggest, and reject!
-        Assert.Single(Directory.GetFiles(vaultDir, "*", SearchOption.AllDirectories));
+        // Default storage mode confines sidecars to the vault's .parley/ folder.
+        var vaultFiles = Directory.GetFiles(vaultDir, "*", SearchOption.AllDirectories);
+        Assert.Equal(2, vaultFiles.Length);
+        Assert.Contains(specPath, vaultFiles);
+        Assert.Contains(Path.Combine(vaultDir, ".parley", "threads", "spec.md.threads.json"), vaultFiles);
         Assert.Equal(originalBytes, await File.ReadAllBytesAsync(specPath));
 
         var t2Before = Assert.IsType<MarkdownTextAnchor>((await svc.GetThreadByIdAsync(vault.VaultId, t2.Thread.Id))!.Thread.Anchor);

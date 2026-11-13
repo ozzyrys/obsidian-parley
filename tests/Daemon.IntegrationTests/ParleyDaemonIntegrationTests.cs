@@ -317,7 +317,12 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         // 6. Verify .md file on disk is STILL completely untouched (Zero Implicit File Mutation invariant!)
         var diskBeforeAccept = await File.ReadAllTextAsync(specFullPath);
         Assert.Equal(originalMarkdown, diskBeforeAccept);
-        Assert.Empty(Directory.GetFiles(vaultRoot, "*.threads.json", SearchOption.AllDirectories));
+
+        // Default storage mode keeps sidecars confined to the vault's .parley/ folder.
+        var sidecarFiles = Directory.GetFiles(vaultRoot, "*.threads.json", SearchOption.AllDirectories);
+        Assert.NotEmpty(sidecarFiles);
+        Assert.All(sidecarFiles, file =>
+            Assert.Contains(Path.DirectorySeparatorChar + ".parley" + Path.DirectorySeparatorChar, file));
 
         // 7. Accept suggestion via REST -> verify .md file on disk updated cleanly
         var suggestionId = suggestedThread.Thread.Suggestion.Id;
@@ -440,7 +445,8 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
         }
 
-        Assert.Empty(Directory.GetFiles(appDataRoot, "*.threads.json", SearchOption.AllDirectories));
+        // Sidecars live in the vault's .parley/ folder by default; deleting the last thread must remove it.
+        Assert.Empty(Directory.GetFiles(vaultRoot, "*.threads.json", SearchOption.AllDirectories));
 
         var deletedEvt = await ReceiveUntilEventAsync(ws, "thread.deleted", cts.Token);
         Assert.Equal(created.Thread.Id, deletedEvt.ThreadId);

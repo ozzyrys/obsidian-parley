@@ -56,7 +56,7 @@ public interface ICommentStore
         string normalizedRelativePath,
         CancellationToken cancellationToken = default);
 
-    void CleanStaleTempFiles(TimeSpan? maxAge = null);
+    void CleanStaleTempFiles(TimeSpan? maxAge = null, string? extraRoot = null);
 }
 
 public sealed class FileSystemCommentStore : ICommentStore
@@ -337,17 +337,21 @@ public sealed class FileSystemCommentStore : ICommentStore
         return JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.ReviewBatchManifest);
     }
 
-    public void CleanStaleTempFiles(TimeSpan? maxAge = null)
+    public void CleanStaleTempFiles(TimeSpan? maxAge = null, string? extraRoot = null)
     {
         var threshold = maxAge ?? DefaultStaleTempMaxAge;
         var cutoffUtc = DateTime.UtcNow - threshold;
 
-        if (!Directory.Exists(appDataRoot))
+        if (Directory.Exists(appDataRoot))
         {
-            return;
+            CleanTempFilesUnderDirectory(appDataRoot, cutoffUtc);
         }
 
-        CleanTempFilesUnderDirectory(appDataRoot, cutoffUtc);
+        // Vault-local storage modes keep sidecars (and their temp files) inside the vault.
+        if (!string.IsNullOrWhiteSpace(extraRoot) && Directory.Exists(extraRoot))
+        {
+            CleanTempFilesUnderDirectory(extraRoot, cutoffUtc);
+        }
     }
 
     public string ResolveSidecarPath(VaultRegistrationEntry vault, string rawOrNormalizedRelativePath)

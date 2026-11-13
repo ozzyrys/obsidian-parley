@@ -38,7 +38,7 @@ public sealed record VaultRegistrationEntry
     public string? ObsidianAppId { get; init; }
 
     [JsonPropertyName("storage_mode")]
-    public StorageMode StorageMode { get; init; } = StorageMode.ExternalAppData;
+    public StorageMode StorageMode { get; init; } = StorageMode.VaultHiddenFolder;
 
     [JsonPropertyName("updated_at_utc")]
     public required DateTimeOffset UpdatedAtUtc { get; init; }

@@ -7,5 +7,5 @@ public sealed record ParleyServerOptions(
     TimeSpan? IdleTimeout = null,
     bool AutoInstallSkills = false)
 {
-    public TimeSpan EffectiveIdleTimeout => IdleTimeout ?? TimeSpan.FromMinutes(15);
+    public TimeSpan EffectiveIdleTimeout => IdleTimeout ?? TimeSpan.FromSeconds(60);
 }

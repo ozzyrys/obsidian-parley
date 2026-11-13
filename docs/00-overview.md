@@ -19,7 +19,7 @@ Obsidian vaults hold prose notes (`.md`), architecture diagrams (`.excalidraw.md
 
 1. **Zero Vault Pollution & Zero Implicit Mutation (v1)**:
    - Vault files (`.md`, `.excalidraw.md`, images) are **never** modified to embed comment markers, anchor IDs, or discussion threads.
-   - By default, `.threads.json` sidecars live outside the vault tree (external OS app-data directory keyed by vault ID, or hidden `.obsidian/plugins/parley/data/threads/`), remaining invisible to Obsidian's file explorer, link indexer, and vault Git working tree.
+   - By default, `.threads.json` sidecars live in a hidden `<vault>/.parley/threads/` folder (VaultHiddenFolder mode), invisible to Obsidian's file explorer, link indexer, and search index; per-vault `StorageMode` can move them to external OS app-data or beside the notes. Git users track or ignore `.parley/` per vault.
    - Vault files are mutated **only** when the user explicitly clicks **Accept** on a proposed diff suggestion (or intentionally asks an agent to perform direct file edits outside the review workflow).
 2. **Arbitrary CLI Agent Support in Real PTYs**:
    - Agents run inside native OS pseudo-terminals (Windows ConPTY / Unix POSIX PTY) managed by the .NET daemon, rendered in Obsidian via `@xterm/xterm`. Any interactive TUI/CLI (`omp`, `pi`, `copilot`, `claude`, `codex`, custom scripts) works unmodified with full ANSI, bracketed paste, and tool access.
@@ -63,7 +63,7 @@ flowchart LR
     end
 
     subgraph Storage["Thread Storage (Zero Vault Pollution)"]
-        SIDECAR[".threads.json Sidecars\n(%LOCALAPPDATA%/Parley/vaults/<id>/...)"]
+        SIDECAR[".threads.json Sidecars\n(<vault>/.parley/threads/...)"]
         LOCK["runtime.json\n(PID, Port, Bearer Token)"]
     end
 

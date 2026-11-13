@@ -530,6 +530,50 @@
   color: var(--interactive-accent);
 }
 
+.parley-message-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.parley-message-body code {
+  font-family: var(--font-monospace, monospace);
+  font-size: 0.9em;
+  background-color: var(--background-secondary);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.parley-message-body a {
+  color: var(--interactive-accent);
+  text-decoration: none;
+}
+
+.parley-message-body a:hover {
+  text-decoration: underline;
+}
+
+/* Block-level markdown (headings + lists) — sized down for card context. */
+.parley-message-body h1,
+.parley-message-body h2,
+.parley-message-body h3,
+.parley-message-body h4,
+.parley-message-body h5,
+.parley-message-body h6 {
+  margin: 0.45em 0 0.2em;
+  font-size: 1.08em;
+  font-weight: 600;
+}
+
+.parley-message-body ul,
+.parley-message-body ol {
+  margin: 0.2em 0;
+  padding-left: 1.4em;
+}
+
+.parley-message-body li {
+  margin: 0.1em 0;
+}
+
 .parley-thread-reply {
   display: flex;
   align-items: center;

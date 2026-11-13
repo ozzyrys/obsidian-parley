@@ -10,7 +10,7 @@ Related documents:
 ## 1. Core Storage Invariants
 
 1. **Zero Vault Mutation from Comments**: Adding, replying to, resolving, or re-anchoring threads NEVER modifies `.md`, `.excalidraw.md`, or image files in the vault. A vault file is modified only when the user explicitly clicks **Accept** on a pending edit suggestion.
-2. **Zero Vault Footprint in v1**: By default, `.threads.json` sidecar files live outside the vault directory in OS user-local application data. Nothing appears in Obsidian's file explorer, quick switcher, backlink graph, search index, or `git status`.
+2. **Vault-local Sidecar Storage (v1 default)**: By default, `.threads.json` sidecar files live in a hidden `<vault>/.parley/threads/` folder inside the vault directory (user decision 2026-11-13). They are invisible to Obsidian's file explorer, quick switcher, backlink graph, and search index; `git status` shows the `.parley/` folder (track or ignore per vault).
 3. **Format Portability**: Switching storage locations moves `.threads.json` files verbatim without altering schema or IDs.
 
 ---
@@ -21,8 +21,8 @@ Persistence is abstracted behind `ICommentStore`, configured per vault via `Stor
 
 | `StorageMode` | Phase | Root Path Pattern | Git / Sync Visibility | Primary Use Case |
 | :--- | :--- | :--- | :--- | :--- |
-| `ExternalAppData` | **v1 (Default)** | `<AppDataRoot>/vaults/<vault-id>/threads/<relpath>.threads.json` | Outside vault; zero `git status` noise | Solo authoring and local AI review with untouched vault tree |
-| `VaultHiddenFolder` | Phase 2 (Opt-in) | `<vault-root>/.parley/threads/<relpath>.threads.json` | Inside vault hidden dir; git-trackable | Sharing comment threads across machines or teammates via Git |
+| `ExternalAppData` | Opt-in | `<AppDataRoot>/vaults/<vault-id>/threads/<relpath>.threads.json` | Outside vault; zero `git status` noise | Keeping the vault tree completely untouched (incl. no hidden dir) |
+| `VaultHiddenFolder` | **v1 (Default)** | `<vault-root>/.parley/threads/<relpath>.threads.json` | Inside vault hidden dir; git-trackable | Default: threads travel with the vault across machines via Git/sync |
 | `AdjacentSidecar` | Phase 2 (Opt-in) | `<vault-root>/<relpath>.threads.json` | Beside source notes; visible to Git | Explicit co-located archival alongside documents |
 
 ### Platform Paths for `ExternalAppData`
@@ -43,11 +43,11 @@ Persistence is abstracted behind `ICommentStore`, configured per vault via `Stor
   "schema_version": 1,
   "vaults": [
     {
-      "vault_id": "vlt_8f3a91c2e4b0",
+      "vault_id": "v_8f3a91c2e4b0d5f6",
       "obsidian_app_id": "4d92b71c8a0f1234",
       "canonical_path": "C:/Users/me/Documents/EngineeringVault",
-      "storage_mode": "external_app_data",
-      "last_opened_at": "2026-11-11T09:30:00Z"
+      "storage_mode": "vault_hidden_folder",
+      "updated_at_utc": "2026-11-11T09:30:00Z"
     }
   ]
 }

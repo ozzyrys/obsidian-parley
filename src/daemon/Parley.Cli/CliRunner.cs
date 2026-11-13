@@ -85,7 +85,7 @@ public static class CliRunner
 
     private static async Task<int> RunServeAsync(string[] args, CliEnvironmentOptions? options, CancellationToken ct)
     {
-        var idleTimeoutSec = 900;
+        var idleTimeoutSec = 60;
         var appDataDir = options?.AppDataRoot;
 
         for (var i = 0; i < args.Length; i++)

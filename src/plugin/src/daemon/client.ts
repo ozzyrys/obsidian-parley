@@ -152,6 +152,7 @@ export class ParleyDaemonClient {
     return this.requestJson<RegisterVaultResponseDto>("POST", "/v1/vaults/register", {
       vault_path: vaultPath,
       obsidian_app_id: obsidianAppId ?? null,
+      storage_mode: "vault_hidden_folder",
     });
   }
 
