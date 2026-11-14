@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Buffers;
+using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -24,19 +27,44 @@ public sealed record CliEnvironmentOptions
 
 public sealed class DaemonClient : IDisposable
 {
-    private readonly HttpClient httpClient;
+    // httpClient/baseUri/bearerToken are mutable on purpose: RefreshEndpointAsync re-resolves them
+    // from the runtime lockfile after repeated connect failures (daemon restart → new port/token).
+    // Only StreamEventsAsync's reconnect path mutates them, so no locking is required.
+    private HttpClient httpClient;
+    private Uri baseUri;
+    private string bearerToken;
     private readonly string appDataRoot;
     private readonly string workingDirectory;
     private readonly string? envVaultId;
     private readonly string? envVaultRoot;
+    private readonly string? envDaemonUrl;
+    private readonly string? envDaemonToken;
 
-    private DaemonClient(HttpClient httpClient, string appDataRoot, string workingDirectory, string? envVaultId, string? envVaultRoot)
+    public Uri BaseUri => baseUri;
+    public string BearerToken => bearerToken;
+    public string AppDataRoot => appDataRoot;
+    public string WorkingDirectory => workingDirectory;
+
+    private DaemonClient(
+        HttpClient httpClient,
+        Uri baseUri,
+        string bearerToken,
+        string appDataRoot,
+        string workingDirectory,
+        string? envVaultId,
+        string? envVaultRoot,
+        string? envDaemonUrl,
+        string? envDaemonToken)
     {
         this.httpClient = httpClient;
+        this.baseUri = baseUri;
+        this.bearerToken = bearerToken;
         this.appDataRoot = appDataRoot;
         this.workingDirectory = workingDirectory;
         this.envVaultId = envVaultId;
         this.envVaultRoot = envVaultRoot;
+        this.envDaemonUrl = envDaemonUrl;
+        this.envDaemonToken = envDaemonToken;
     }
 
     public static async Task<DaemonClient> ConnectAsync(CliEnvironmentOptions? options, CancellationToken cancellationToken)
@@ -52,16 +80,17 @@ public sealed class DaemonClient : IDisposable
         if (!string.IsNullOrWhiteSpace(daemonUrl) && !string.IsNullOrWhiteSpace(daemonToken))
         {
             var directClient = CreateAuthenticatedClient(daemonUrl, daemonToken);
+            var directUri = directClient.BaseAddress!;
 
-            return new(directClient, appDataRoot, workingDir, vaultId, vaultRoot);
+            return new(directClient, directUri, daemonToken, appDataRoot, workingDir, vaultId, vaultRoot, daemonUrl, daemonToken);
         }
 
         var runtimeLockPath = ParleyPaths.GetRuntimeLockPath(appDataRoot);
-        var activeClient = await TryConnectViaLockfileAsync(runtimeLockPath, cancellationToken).ConfigureAwait(false);
+        var activeConn = await TryConnectViaLockfileAsync(runtimeLockPath, cancellationToken).ConfigureAwait(false);
 
-        if (activeClient is not null)
+        if (activeConn is { } conn)
         {
-            return new(activeClient, appDataRoot, workingDir, vaultId, vaultRoot);
+            return new(conn.Client, conn.BaseUri, conn.Token, appDataRoot, workingDir, vaultId, vaultRoot, daemonUrl, daemonToken);
         }
 
         var allowSpawn = options?.AllowAutoSpawnDaemon ?? true;
@@ -78,15 +107,41 @@ public sealed class DaemonClient : IDisposable
         while (sw.Elapsed < TimeSpan.FromSeconds(5))
         {
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);
-            activeClient = await TryConnectViaLockfileAsync(runtimeLockPath, cancellationToken).ConfigureAwait(false);
+            activeConn = await TryConnectViaLockfileAsync(runtimeLockPath, cancellationToken).ConfigureAwait(false);
 
-            if (activeClient is not null)
+            if (activeConn is { } spawnedConn)
             {
-                return new(activeClient, appDataRoot, workingDir, vaultId, vaultRoot);
+                return new(spawnedConn.Client, spawnedConn.BaseUri, spawnedConn.Token, appDataRoot, workingDir, vaultId, vaultRoot, daemonUrl, daemonToken);
             }
         }
 
         throw new ParleyException($"Timed out waiting for background 'parley serve' to initialize '{runtimeLockPath}'.", "daemon_start_timeout");
+    }
+
+    /// <summary>
+    /// Re-resolves the daemon endpoint from the runtime lockfile. Called by the event-stream reconnect
+    /// path after repeated connect failures, e.g. when the daemon was restarted with a new port/token.
+    /// No-op when the caller pinned PARLEY_DAEMON_URL/PARLEY_DAEMON_TOKEN explicitly.
+    /// </summary>
+    public async Task RefreshEndpointAsync(CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(envDaemonUrl) || !string.IsNullOrWhiteSpace(envDaemonToken))
+        {
+            return; // Explicitly pinned endpoint — nothing to re-resolve.
+        }
+
+        var runtimeLockPath = ParleyPaths.GetRuntimeLockPath(appDataRoot);
+        var activeConn = await TryConnectViaLockfileAsync(runtimeLockPath, cancellationToken).ConfigureAwait(false);
+
+        if (activeConn is not { } conn)
+        {
+            throw new ParleyException($"Parley daemon is not reachable (checked '{runtimeLockPath}').", "daemon_unreachable");
+        }
+
+        httpClient.Dispose();
+        httpClient = conn.Client;
+        baseUri = conn.BaseUri;
+        bearerToken = conn.Token;
     }
 
     public async Task<string> ResolveVaultIdAsync(string? explicitVaultArg, CancellationToken cancellationToken)
@@ -156,6 +211,18 @@ public sealed class DaemonClient : IDisposable
     {
         var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/batches/{Uri.EscapeDataString(batchId)}?context_lines={contextLines}";
         return GetAsync(path, ParleyJsonContext.Default.ReviewBatchManifest, cancellationToken);
+    }
+
+    public Task<ReviewBatchManifest> CreateBatchAsync(string vaultId, CreateBatchRequest request, CancellationToken cancellationToken)
+    {
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/batches";
+
+        return PostAsync(
+            path,
+            request,
+            ParleyJsonContext.Compact.CreateBatchRequest,
+            ParleyJsonContext.Default.ReviewBatchManifest,
+            cancellationToken);
     }
 
     public async Task DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken)
@@ -247,6 +314,235 @@ public sealed class DaemonClient : IDisposable
             ParleyJsonContext.Compact.ResolveThreadRequest,
             ParleyJsonContext.Default.ThreadSummaryDto,
             cancellationToken);
+    }
+
+    public async Task<ClientWebSocket> ConnectEventWebSocketAsync(string vaultId, long? sinceSeq, CancellationToken cancellationToken)
+    {
+        var wsScheme = string.Equals(baseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+        StringBuilder sb = new();
+        sb.Append(wsScheme).Append("://").Append(baseUri.Authority)
+          .Append("/v1/events?vault_id=").Append(Uri.EscapeDataString(vaultId));
+
+        if (sinceSeq is { } seq && seq >= 0)
+        {
+            sb.Append("&since_seq=").Append(seq);
+        }
+
+        ClientWebSocket ws = new();
+        ws.Options.UseDefaultCredentials = false;
+        ws.Options.Proxy = null;
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
+        ws.Options.AddSubProtocol("parley.v1");
+        ws.Options.AddSubProtocol($"bearer.{bearerToken}");
+
+        try
+        {
+            await ws.ConnectAsync(new(sb.ToString()), cancellationToken).ConfigureAwait(false);
+
+            return ws;
+        }
+        catch
+        {
+            ws.Dispose();
+            throw;
+        }
+    }
+
+    public static async Task<DomainEventEnvelope?> ReceiveEventEnvelopeAsync(WebSocket ws, CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(8192);
+        using MemoryStream ms = new();
+
+        try
+        {
+            while (true)
+            {
+                var result = await ws.ReceiveAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    return null;
+                }
+
+                if (result.Count > 0)
+                {
+                    ms.Write(buffer, 0, result.Count);
+                }
+
+                if (result.EndOfMessage)
+                {
+                    break;
+                }
+            }
+
+            if (ms.Length == 0)
+            {
+                return null;
+            }
+
+            return JsonSerializer.Deserialize(ms.GetBuffer().AsSpan(0, (int)ms.Length), ParleyJsonContext.Default.DomainEventEnvelope);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    public async IAsyncEnumerable<DomainEventEnvelope> StreamEventsAsync(
+        string vaultId,
+        long? initialSinceSeq = null,
+        bool reconnectOnDisconnect = true,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var lastSeq = initialSinceSeq;
+        var backoffMs = 150;
+        string? lastInstanceId = null;
+        var consecutiveConnectFailures = 0;
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            ClientWebSocket? ws = null;
+            try
+            {
+                ws = await ConnectEventWebSocketAsync(vaultId, lastSeq, cancellationToken).ConfigureAwait(false);
+                backoffMs = 150;
+                consecutiveConnectFailures = 0;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                ws?.Dispose();
+                yield break;
+            }
+            catch
+            {
+                ws?.Dispose();
+
+                if (!reconnectOnDisconnect)
+                {
+                    throw;
+                }
+
+                // After repeated failures, re-resolve the endpoint from the runtime lockfile —
+                // the daemon may have restarted with a new port and token.
+                consecutiveConnectFailures++;
+
+                if (consecutiveConnectFailures >= 3)
+                {
+                    try
+                    {
+                        await RefreshEndpointAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Keep retrying the current endpoint.
+                    }
+
+                    consecutiveConnectFailures = 0;
+                }
+
+                await Task.Delay(backoffMs, cancellationToken).ConfigureAwait(false);
+                backoffMs = Math.Min(backoffMs * 2, 2000);
+                continue;
+            }
+
+            try
+            {
+                while (ws.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
+                {
+                    DomainEventEnvelope? envelope;
+                    try
+                    {
+                        envelope = await ReceiveEventEnvelopeAsync(ws, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        yield break;
+                    }
+                    catch (WebSocketException)
+                    {
+                        if (!reconnectOnDisconnect)
+                        {
+                            throw;
+                        }
+
+                        break;
+                    }
+
+                    if (envelope is null)
+                    {
+                        break;
+                    }
+
+                    // Incarnation detection: a restarted daemon has a new instance_id and its seq ring
+                    // restarts at 1. On either signal, reset the cursor so the next reconnect replays
+                    // from the new ring start instead of skipping ahead with a stale since_seq.
+                    var incarnationChanged = false;
+
+                    if (string.Equals(envelope.Event, "hello", StringComparison.Ordinal) &&
+                        envelope.Payload is { ValueKind: JsonValueKind.Object } helloPayload)
+                    {
+                        var instanceId = helloPayload.TryGetProperty("instance_id", out var iid) && iid.ValueKind == JsonValueKind.String
+                            ? iid.GetString()
+                            : null;
+
+                        if (instanceId is not null)
+                        {
+                            if (lastInstanceId is not null && !string.Equals(instanceId, lastInstanceId, StringComparison.Ordinal))
+                            {
+                                incarnationChanged = true;
+                            }
+
+                            lastInstanceId = instanceId;
+                        }
+                    }
+
+                    if (!incarnationChanged && envelope.Seq < (lastSeq ?? -1))
+                    {
+                        // Defensive fallback for daemons without instance_id in hello: seq only ever
+                        // regresses across daemon incarnations.
+                        incarnationChanged = true;
+                    }
+
+                    if (incarnationChanged)
+                    {
+                        lastSeq = 0;
+                        break; // Reconnect with since_seq=0 to replay the new ring from the start.
+                    }
+
+                    if (envelope.Seq > (lastSeq ?? -1))
+                    {
+                        lastSeq = envelope.Seq;
+                    }
+
+                    yield return envelope;
+                }
+            }
+            finally
+            {
+                if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    try
+                    {
+                        using CancellationTokenSource closeCts = new(TimeSpan.FromSeconds(1));
+                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", closeCts.Token).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Best-effort close.
+                    }
+                }
+
+                ws.Dispose();
+            }
+
+            if (!reconnectOnDisconnect)
+            {
+                yield break;
+            }
+
+            await Task.Delay(backoffMs, cancellationToken).ConfigureAwait(false);
+            backoffMs = Math.Min(backoffMs * 2, 2000);
+        }
     }
 
     public void Dispose() => httpClient.Dispose();
@@ -361,7 +657,7 @@ public sealed class DaemonClient : IDisposable
         return null;
     }
 
-    private static async Task<HttpClient?> TryConnectViaLockfileAsync(string runtimeLockPath, CancellationToken cancellationToken)
+    private static async Task<(HttpClient Client, Uri BaseUri, string Token)?> TryConnectViaLockfileAsync(string runtimeLockPath, CancellationToken cancellationToken)
     {
         if (!File.Exists(runtimeLockPath))
         {
@@ -395,7 +691,7 @@ public sealed class DaemonClient : IDisposable
 
             if (healthResp.IsSuccessStatusCode)
             {
-                return client;
+                return (client, client.BaseAddress!, info.Token);
             }
         }
         catch

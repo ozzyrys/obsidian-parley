@@ -14,6 +14,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
     public const int RingCapacity = 1024;
 
     private readonly ConcurrentDictionary<string, VaultEventStream> streams = new(StringComparer.Ordinal);
+    private readonly string instanceId = Guid.NewGuid().ToString("N");
     private int activeWsCount;
     private volatile bool disposed;
 
@@ -58,12 +59,17 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         {
             var (currentSeq, replayFrames) = stream.SubscribeWithReplay(subscriberId, outbound.Writer, sinceSeq);
 
+            var helloPayloadElement = JsonSerializer.SerializeToElement(
+                new HelloPayload { InstanceId = instanceId },
+                ParleyJsonContext.Compact.HelloPayload);
+
             DomainEventEnvelope hello = new()
             {
                 Seq = currentSeq,
                 TimestampUtc = DateTimeOffset.UtcNow,
                 VaultId = vaultId,
-                Event = "hello"
+                Event = "hello",
+                Payload = helloPayloadElement
             };
             var helloBytes = JsonSerializer.SerializeToUtf8Bytes(hello, ParleyJsonContext.Compact.DomainEventEnvelope);
 

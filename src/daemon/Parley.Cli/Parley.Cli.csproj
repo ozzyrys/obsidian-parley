@@ -10,4 +10,7 @@
     <ProjectReference Include="..\Parley.Pty\Parley.Pty.csproj" />
     <ProjectReference Include="..\Parley.Server\Parley.Server.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+  </ItemGroup>
 </Project>

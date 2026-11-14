@@ -33,6 +33,9 @@ namespace Parley.Core.Serialization;
 [JsonSerializable(typeof(CreateBatchRequest))]
 [JsonSerializable(typeof(ReviewBatchManifest))]
 [JsonSerializable(typeof(DomainEventEnvelope))]
+[JsonSerializable(typeof(BatchDispatchedPayload))]
+[JsonSerializable(typeof(QuestionAskedPayload))]
+[JsonSerializable(typeof(HelloPayload))]
 [JsonSerializable(typeof(ErrorResponse))]
 public partial class ParleyJsonContext : JsonSerializerContext
 {

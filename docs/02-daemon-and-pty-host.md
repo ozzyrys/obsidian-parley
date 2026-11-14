@@ -203,4 +203,6 @@ Obsidian plugin instances maintain one persistent text/JSON WebSocket per open v
 | `suggestion.decided` | User accepts or rejects suggestion | Collapses diff card into accepted/rejected audit state; updates anchor `exact` text if accepted. |
 | `anchors.reconciled` | Vault file changed on disk (`FileSystemWatcher`) or reconciled | Updates anchor `status` (`attached` \| `drifted` \| `orphaned`) and line/offset hints in open views. |
 | `batch.updated` | Batch created, agent starts processing, or all items addressed | Updates batch progress pill in sidebar and terminal tab header. |
+| `batch.dispatched` | Batch created (Phase 5) — payload carries the `BatchDispatchedPayload` summary (`batch_id`, `target_pty_session_id`, `thread_count`, `thread_ids`, `files`) | Consumed by headless consumers: `parley watch` NDJSON/`--exec`, MCP `wait_for_batch`, and `parley://vault/batches/latest` resource push. Plugin ignores it (uses `batch.updated`). |
+| `thread.question_asked` | Agent posts a question with `notify_user = true` (Phase 5) — payload carries `{ thread_id, file_path, author_name, preview }` | Refreshes the thread in place and pops a clickable Obsidian `Notice` toast that jumps to the thread. |
 | `pty.session_changed` | PTY spawned, title changed, or process exited | Updates terminal tab bar status indicator (`running` / `exited (code)`). |

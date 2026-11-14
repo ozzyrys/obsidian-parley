@@ -1,3 +1,4 @@
+import { Notice } from "obsidian";
 import { useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { stageDrafts } from "../state/store";
@@ -28,6 +29,7 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
   const options: Array<{ value: string; label: string }> = [
     ...runningSessions.map((session) => ({ value: `existing:${session.session_id}`, label: session.label })),
     ...presets.map((preset) => ({ value: `spawn:${preset.id}`, label: `New: ${preset.label}` })),
+    { value: "headless", label: "External Watcher / MCP (no terminal)" },
   ];
 
   const firstOption = options.length > 0 ? options[0] : undefined;
@@ -36,24 +38,32 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
       ? targetValue
       : (firstOption?.value ?? "");
 
+  const isHeadless = resolvedTargetValue === "headless";
   const handleSend = async () => {
     if (resolvedTargetValue.length === 0 || staged.items.length === 0) {
       return;
     }
     setBusy(true);
     try {
-      const separator = resolvedTargetValue.indexOf(":");
-      const kind = separator > 0 ? resolvedTargetValue.slice(0, separator) : "";
-      const id = separator > 0 ? resolvedTargetValue.slice(separator + 1) : "";
-      const target: BatchTarget =
-        kind === "spawn" && id.length > 0
-          ? { kind: "spawn", presetId: id }
-          : { kind: "existing", sessionId: id };
+      let target: BatchTarget;
+      if (isHeadless) {
+        target = { kind: "headless" };
+      } else {
+        const separator = resolvedTargetValue.indexOf(":");
+        const kind = separator > 0 ? resolvedTargetValue.slice(0, separator) : "";
+        const id = separator > 0 ? resolvedTargetValue.slice(separator + 1) : "";
+        target =
+          kind === "spawn" && id.length > 0
+            ? { kind: "spawn", presetId: id }
+            : { kind: "existing", sessionId: id };
+      }
       await controller.dispatchBatch(
         staged.items.map((summary) => summary.thread.id),
         target,
-        autoSubmit,
+        isHeadless ? false : autoSubmit,
       );
+    } catch (error) {
+      new Notice(`Send batch failed: ${error instanceof Error ? error.message : String(error)}`, 10_000);
     } finally {
       setBusy(false);
     }
@@ -102,14 +112,16 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
               ))}
             </select>
 
-            <label className="parley-batch-autosubmit">
-              <input
-                type="checkbox"
-                checked={autoSubmit}
-                onChange={(event) => setAutoSubmit(event.target.checked)}
-              />
-              Auto-submit
-            </label>
+            {!isHeadless && (
+              <label className="parley-batch-autosubmit">
+                <input
+                  type="checkbox"
+                  checked={autoSubmit}
+                  onChange={(event) => setAutoSubmit(event.target.checked)}
+                />
+                Auto-submit
+              </label>
+            )}
           </div>
 
           <button

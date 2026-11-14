@@ -117,6 +117,9 @@ public sealed record CreateThreadRequest
 
     [JsonPropertyName("suggested_replacement")]
     public string? SuggestedReplacement { get; init; }
+
+    [JsonPropertyName("notify_user")]
+    public bool NotifyUser { get; init; }
 }
 
 public sealed record AddCommentRequest
@@ -132,6 +135,9 @@ public sealed record AddCommentRequest
 
     [JsonPropertyName("pending_state")]
     public PendingState? PendingState { get; init; }
+
+    [JsonPropertyName("notify_user")]
+    public bool NotifyUser { get; init; }
 }
 
 public sealed record AddSuggestionRequest
@@ -339,6 +345,55 @@ public sealed record DomainEventEnvelope
 
     [JsonPropertyName("payload")]
     public System.Text.Json.JsonElement? Payload { get; init; }
+}
+
+public sealed record BatchDispatchedPayload
+{
+    [JsonPropertyName("batch_id")]
+    public required string BatchId { get; init; }
+
+    [JsonPropertyName("vault_id")]
+    public required string VaultId { get; init; }
+
+    [JsonPropertyName("target_pty_session_id")]
+    public string? TargetPtySessionId { get; init; }
+
+    [JsonPropertyName("thread_count")]
+    public required int ThreadCount { get; init; }
+
+    [JsonPropertyName("thread_ids")]
+    public required IReadOnlyList<string> ThreadIds { get; init; }
+
+    [JsonPropertyName("files")]
+    public required IReadOnlyList<string> Files { get; init; }
+
+    [JsonPropertyName("created_at_utc")]
+    public required DateTimeOffset CreatedAtUtc { get; init; }
+}
+
+public sealed record QuestionAskedPayload
+{
+    [JsonPropertyName("thread_id")]
+    public required string ThreadId { get; init; }
+
+    [JsonPropertyName("file_path")]
+    public required string FilePath { get; init; }
+
+    [JsonPropertyName("author_name")]
+    public required string AuthorName { get; init; }
+
+    [JsonPropertyName("preview")]
+    public required string Preview { get; init; }
+}
+
+/// <summary>
+/// Payload of the per-connection "hello" envelope. Carries the daemon incarnation id so clients can
+/// detect a restarted daemon (new port/token, seq ring reset) and replay from the new ring start.
+/// </summary>
+public sealed record HelloPayload
+{
+    [JsonPropertyName("instance_id")]
+    public required string InstanceId { get; init; }
 }
 
 public sealed record ErrorResponse

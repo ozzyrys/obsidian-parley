@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Parley.Cli.Mcp;
 using Parley.Core;
 using Parley.Core.Models;
 using Parley.Core.Paths;
@@ -38,6 +39,8 @@ public static class CliRunner
                 "batch" => await RunBatchAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
                 "thread" => await RunThreadAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
                 "skill" => await RunSkillAsync(args.AsSpan(1).ToArray(), stdout, options, ct).ConfigureAwait(false),
+                "watch" => await WatchRunner.RunAsync(args.AsSpan(1).ToArray(), stdout, stderr, options, ct).ConfigureAwait(false),
+                "mcp" => await ParleyMcpServer.RunCliAsync(args.AsSpan(1).ToArray(), stderr, options, ct).ConfigureAwait(false),
                 "pty-cpset" => RunPtyCpSet(),
                 _ => FailUsage(stderr, $"Unknown command '{topVerb}'. Run 'parley --help' for usage.")
             };
@@ -978,5 +981,7 @@ public static class CliRunner
         writer.WriteLine("  parley thread resolve <thread-id> [--body <closing-note>] [--json]");
         writer.WriteLine("  parley thread reopen <thread-id> [--json]");
         writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--body <text> | --stdin] [--suggest <replacement>] [--author <name>] [--json]");
+        writer.WriteLine("  parley watch [--vault <id-or-path>] [--auto-claim] [--json] [--exec <command-template>] [--once] [--since-seq <seq>]");
+        writer.WriteLine("  parley mcp [--vault <id-or-path>]");
     }
 }

@@ -222,22 +222,61 @@ When asked to review a vault file and leave inline comments:
 
 ---
 
-## 5. Phase 2+ Protocol Extensions
+## 5. Headless / Structured Protocol Extensions (Phases 5 & 6)
 
-The daemon's internal `ICommentService` and event bus are transport-agnostic, enabling two headless/structured extensions without changing `.threads.json` or Obsidian UI code:
+The daemon's internal `ICommentService` and event bus are transport-agnostic, enabling three headless/structured extensions without changing `.threads.json` or Obsidian UI code. **§5.1 and §5.2 implemented in Phase 5 (2026-11-14)** — see [`../progress/14-phase5-watch-and-mcp.md`](../progress/14-phase5-watch-and-mcp.md); §5.3 remains deferred to Phase 6.
 
 ### 5.1 `parley watch` — Continuous Autonomous Loop Mode
-For background reviewer agents or custom automation scripts that should react to batches without PTY stdin paste injection:
-- `parley watch [--auto-claim] [--json]` opens a persistent WebSocket stream to `/v1/events?vault_id=<id>`.
-- Emits one NDJSON event per dispatched batch (`{ "batch_id": "bat_...", "thread_count": 3, "files": [...] }`) or invokes `parley watch --exec "<agent-headless-cmd> {batch_id}"` sequentially with single-flight backpressure.
+**Status: implemented (Phase 5).** For background reviewer agents or custom automation scripts that should react to batches without PTY stdin paste injection:
+- `parley watch [--vault <id-or-path>] [--auto-claim] [--json] [--exec "<agent-headless-cmd> {batch_id}"] [--once] [--since-seq <n>]` opens a persistent WebSocket stream to `/v1/events?vault_id=<id>` with automatic reconnect and ring-buffer catch-up (`?since_seq=`).
+- Emits one compact NDJSON event per dispatched batch — the `batch.dispatched` payload `{ "batch_id", "vault_id", "target_pty_session_id", "thread_count", "thread_ids", "files", "created_at_utc" }` (published by the daemon alongside `batch.updated`) — or invokes `--exec "<cmd> {batch_id}"` sequentially with single-flight backpressure: a background event reader keeps draining the WS while one consumer runs child processes strictly one at a time, and already-seen batch IDs are deduplicated so reconnect replays never double-run.
+- `--auto-claim` skips batches already bound to a specific PTY session (`target_pty_session_id != null`) and processes only headless batches — the kind dispatched from the Obsidian Review Batch Bar's **"External Watcher / MCP (no terminal)"** target.
+- Executed children receive `PARLEY_BATCH_ID`, `PARLEY_VAULT_ID`, `PARLEY_DAEMON_URL`, and `PARLEY_DAEMON_TOKEN` in their environment (plus a `PATH` prepend of the daemon binary directory); `{batch_id}` is validated as an identifier before substitution, so no shell metacharacters can be injected through it.
 
 ### 5.2 `parley mcp` — `md-redline`-Style Stdio MCP Server
-Built with the official C# `ModelContextProtocol` SDK over `stdio`, `parley mcp` runs as a lightweight stdio bridge forwarding calls to the active per-vault daemon over loopback HTTP/WebSocket:
+**Status: implemented (Phase 5)** with the official C# `ModelContextProtocol` SDK v2.4.0 over `stdio`. `parley mcp [--vault <id-or-path>]` runs as a lightweight stdio bridge forwarding calls to the active per-vault daemon over loopback HTTP/WebSocket (also constructible over in-memory stream pairs for deterministic testing). Daemon errors surface as MCP tool errors carrying the daemon's `[code]`:
 
 | MCP Tool | Behavior | Blocking Mode |
 | :--- | :--- | :--- |
 | `get_review_batch` | Structured equivalent of `parley batch get` | Non-blocking |
 | `list_threads` / `get_thread` | Query open, pending, or file-scoped threads | Non-blocking |
 | `reply_thread` / `suggest_edit` / `create_thread` / `resolve_thread` | Create replies, diff suggestions, or new anchored comments; `resolve_thread` is authorship-gated (agent-created threads only) | Non-blocking |
-| `ask_question` | Creates or appends an agent question thread on a specific passage/diagram, pops a toast in Obsidian, and **awaits** the user's in-thread reply | **Blocking** (`TaskCompletionSource` tied to WS `thread.updated`, cancellable via MCP `notifications/cancelled`) |
-| `request_review` | Submits 1..N inline `suggestion` items across a spec and **blocks** until the user clicks **Accept** / **Reject** (or replies with counter-feedback) on every item, returning `{ accepted, rejected, user_feedback[] }` | **Blocking** (`md-redline` redline-approval loop) |
+| `ask_question` | Creates or appends an agent question thread on a specific passage/diagram with `notify_user = true` (daemon emits `thread.question_asked` → clickable Obsidian toast), and **awaits** the user's in-thread reply; returns `{ status: answered \| resolved_without_reply \| thread_deleted, user_reply, ... }` | **Blocking** (per-waiter WS event channel registered *before* the REST write, cancellable via MCP `notifications/cancelled`) |
+| `request_review` | Submits 1..N inline `suggestion` items across a spec and **blocks** until the user clicks **Accept** / **Reject** (or replies with counter-feedback) on every item, returning `{ accepted, rejected, counter_feedback_count, user_feedback[], items[] }` | **Blocking** (`md-redline` redline-approval loop) |
+| `wait_for_batch` | Blocks on the live WS stream until the next review batch is dispatched (headless-only by default), then returns the full batch manifest; returns immediately if a batch was already dispatched since this server connected — one held-open call replaces N polls (user-requested stretch goal, 2026-11-11) | **Blocking** |
+
+Additionally, the server exposes MCP resource `parley://vault/batches/latest` (`application/json`, latest dispatched batch summary **regardless of target** — PTY session or headless) with `resources/subscribe` support: every `batch.dispatched` pushes a `notifications/resources/updated` notification to subscribed clients — the same push channel as `wait_for_batch`, for clients that prefer resources over blocking tools.
+
+### 5.3 ACP Session Mode (Deferred)
+
+**Status**: **Phase 6 — deferred**. Design record only, not scheduled. Revisit when a build trigger below fires.
+
+**Background**: The Agent Client Protocol (ACP) is a JSON-RPC 2.0 protocol over stdio (nd-json framing) connecting coding agents to editor/IDE clients (originated by Zed). `omp` implements it natively (`omp acp`); Claude Code and Gemini CLI are reachable via community ACP adapters. The agent isolates its stdout for the protocol channel (stray output is detoured to stderr), so an ACP session has **no TUI** — the client renders structured conversation updates instead of terminal bytes.
+
+**Why it does not replace skill+CLI/MCP**: ACP is a *session/conversation* protocol, not a domain API. It knows nothing about threads, batches, anchors, or suggestions — those are Parley-specific. Even in a full-ACP world the agent posts replies via its shell tool calling `parley` (or MCP tools). The domain channel (§3 CLI / §5.2 MCP) is unchanged; ACP only replaces the *conversation transport* (PTY stdin bracketed paste + TUI scraping) for ACP-capable agents.
+
+**Design shape** (if built):
+
+1. **New session type `acp`** alongside `pty` in the daemon's session registry (doc 02). The daemon acts as the ACP *client*: spawns `<agent> acp` (e.g. `omp acp`) with the same `PARLEY_*` env injection and `PATH` prepend as PTY sessions, and speaks nd-json JSON-RPC over the child's stdio.
+2. **Wire surface** (verified against oh-my-pi `f0200abf`, `packages/coding-agent/src/modes/acp/`):
+   - Agent-side requests handled by the daemon: `initialize` (protocol version, capabilities; `_meta.steering.supported`), `session/new | load | resume`, `unstable_session/fork`, `session/close`, `session/list`, `session/prompt` (`ContentBlock[]`: text / image / resource), `session/request_cancel`, `set_session_mode`, `set_session_config_option` (`model` / `thinking` / `mode`), `_session/steering` (extension method; omp routes it to its follow-up queue).
+   - Client-side requests the daemon must answer: **permission requests** → Obsidian approve/deny modal routed back over the connection; **`createTerminal`** → spawn a PTY session in the existing host and return `terminalId`, so the agent's shell-tool output renders in an xterm tab (reuses doc 02 ring buffer + binary WS); **elicitation / dialog** (`askDialog`) → React form in the sidebar.
+3. **Event flow**: agent `session/update` notifications (assistant message chunks; tool calls with kinds `read | edit | execute | search | fetch | think`) → daemon event bus → new WS session events → a chat view in the plugin (React, reusing thread-card rendering). No xterm for the conversation itself.
+4. **Batch handoff**: "Send Batch to Agent" targeting an ACP session sends the compact pointer prompt (§2 Step 3) via `session/prompt` — no bracketed paste, no 40 ms settle delay, no TUI input-parser fragility. The agent then works exactly as today: `parley batch get` → `parley thread reply/suggest/resolve`.
+5. **C# ACP client**: no official .NET SDK exists; the daemon implements a minimal client — schema DTOs via `JsonSerializerContext`, an nd-json connection loop, and the three client-side handlers above. Bounded but real surface area.
+
+**Trade-offs / why deferred**:
+
+| Cost | Detail |
+| :--- | :--- |
+| Narrower agent support | Only ACP-capable agents (`omp` native; Claude Code / Gemini via adapters). PTY mode stays the universal path — ACP is additive, never a replacement (invariant #2 untouched). |
+| New plugin UI surface | Conversation renders in a chat view, not xterm scrollback; permission modals + elicitation forms are new React surfaces to build and maintain. |
+| Second session backend | Two backends (`pty`, `acp`) to test across spawn/resize/replay/shutdown paths. |
+| Protocol drift risk | ACP is evolving (`_session/steering` is an extension method; `unstable_session/fork` is unstable); the C# client tracks a moving schema. |
+
+**Build triggers** (revisit when any holds):
+- omp becomes the de-facto primary agent and TUI-in-tab stops being a core value prop; or
+- users ask for permission routing to Obsidian UI / mid-turn steering; or
+- PTY prompt injection proves unreliable on a common agent's TUI input parser.
+
+**Explicitly out of scope**: replacing `parley` CLI/MCP as the domain channel; removing PTY sessions; ACP support for agents without an ACP server (no shim — such agents simply use PTY mode).

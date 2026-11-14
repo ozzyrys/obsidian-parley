@@ -873,6 +873,15 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       throw new Error("Parley daemon is not connected.");
     }
 
+    if (target.kind === "headless") {
+      await client.createBatch(vaultId, threadIds, undefined, false);
+      this.store.getState().clearExcludeOnDispatch(threadIds);
+      new Notice(
+        `Review batch of ${threadIds.length} thread${threadIds.length === 1 ? "" : "s"} dispatched for external watcher / MCP.`,
+      );
+      return;
+    }
+
     let sessionId: string | null = null;
     if (target.kind === "spawn") {
       const preset =
@@ -1172,6 +1181,52 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
           }
           this.store.getState().upsertThread(summary.file_path, summary.thread);
           this.pushEditorThreadsForFile(summary.file_path);
+        } catch {
+          // Thread may have been deleted concurrently.
+        }
+        return;
+      }
+
+      case "thread.question_asked": {
+        if (!envelope.thread_id) {
+          return;
+        }
+        try {
+          const summary = await client.getThread(vaultId, envelope.thread_id);
+          if (!isCurrent()) {
+            return;
+          }
+          this.store.getState().upsertThread(summary.file_path, summary.thread);
+          this.pushEditorThreadsForFile(summary.file_path);
+
+          const payload = envelope.payload;
+          const authorName =
+            typeof payload === "object" &&
+            payload !== null &&
+            "author_name" in payload &&
+            typeof payload.author_name === "string" &&
+            payload.author_name.length > 0
+              ? payload.author_name
+              : "agent";
+          const preview =
+            typeof payload === "object" &&
+            payload !== null &&
+            "preview" in payload &&
+            typeof payload.preview === "string"
+              ? payload.preview
+              : "";
+
+          const notice = new Notice(
+            `${authorName} asked on ${summary.file_path}${preview ? ": " + preview : ""} (click to open)`,
+            12000,
+          );
+          if (notice.noticeEl) {
+            notice.noticeEl.style.cursor = "pointer";
+            notice.noticeEl.addEventListener("click", () => {
+              void this.jumpToThread(summary.file_path, summary.thread);
+              notice.hide?.();
+            });
+          }
         } catch {
           // Thread may have been deleted concurrently.
         }

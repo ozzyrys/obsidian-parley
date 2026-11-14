@@ -16,7 +16,40 @@ export class Plugin {
 }
 
 export class ItemView {}
-export class Notice {}
+class MockNoticeElement {
+  readonly style: { cursor: string } = { cursor: "" };
+  private readonly listeners = new Map<string, Array<() => void>>();
+
+  addEventListener(type: string, listener: () => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  click(): void {
+    for (const listener of this.listeners.get("click") ?? []) {
+      listener();
+    }
+  }
+}
+
+export class Notice {
+  static readonly instances: Notice[] = [];
+
+  readonly noticeEl = new MockNoticeElement();
+  hidden = false;
+
+  constructor(
+    readonly message?: unknown,
+    readonly duration?: number,
+  ) {
+    Notice.instances.push(this);
+  }
+
+  hide(): void {
+    this.hidden = true;
+  }
+}
 export class App {}
 export class PluginSettingTab {}
 export class Setting {}

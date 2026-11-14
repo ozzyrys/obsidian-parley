@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Parley.Core.Anchoring;
 using Parley.Core.Diffing;
 using Parley.Core.Models;
 using Parley.Core.Paths;
+using Parley.Core.Serialization;
 using Parley.Core.Storage;
 
 namespace Parley.Core.Services;
@@ -532,6 +534,11 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             eventSink.Publish(vault.VaultId, "suggestion.added", filePath: normalizedRel, threadId: createdThread.Id);
         }
 
+        if (request.NotifyUser && request.AuthorRole == AuthorRole.Agent)
+        {
+            PublishQuestionAsked(vault.VaultId, normalizedRel, createdThread.Id, createdThread.Messages[^1].AuthorName, request.Body);
+        }
+
         return new()
         {
             FilePath = normalizedRel,
@@ -630,6 +637,11 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         if (completedBatchId is not null)
         {
             eventSink.Publish(vault.VaultId, "batch.updated", filePath: normalizedRel, threadId: threadId, batchId: completedBatchId);
+        }
+
+        if (request.NotifyUser && request.AuthorRole == AuthorRole.Agent)
+        {
+            PublishQuestionAsked(vault.VaultId, normalizedRel, threadId, updatedThread.Messages[^1].AuthorName, request.Body);
         }
 
         return new()
@@ -1596,6 +1608,20 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             eventSink.Publish(vault.VaultId, "thread.updated", filePath: item.FilePath, threadId: item.ThreadId, batchId: batchId);
         }
 
+        var distinctFiles = items.Select(static i => i.FilePath).Distinct(StringComparer.Ordinal).ToArray();
+        BatchDispatchedPayload dispatchedPayload = new()
+        {
+            BatchId = batchId,
+            VaultId = vault.VaultId,
+            TargetPtySessionId = request.TargetPtySessionId,
+            ThreadCount = items.Count,
+            ThreadIds = distinctIds,
+            Files = distinctFiles,
+            CreatedAtUtc = now
+        };
+        var dispatchedBytes = JsonSerializer.SerializeToUtf8Bytes(dispatchedPayload, ParleyJsonContext.Compact.BatchDispatchedPayload);
+
+        eventSink.Publish(vault.VaultId, "batch.dispatched", batchId: batchId, payload: dispatchedBytes);
         eventSink.Publish(vault.VaultId, "batch.updated", batchId: batchId);
 
         return manifest;
@@ -2053,4 +2079,19 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
 
     private static int CountNewlines(string lfText)
         => lfText.Count(ch => ch == '\n');
+
+    private void PublishQuestionAsked(string vaultId, string filePath, string threadId, string authorName, string body)
+    {
+        var singleLine = body.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var preview = singleLine.Length > 120 ? string.Concat(singleLine.AsSpan(0, 117), "...") : singleLine;
+        QuestionAskedPayload payload = new()
+        {
+            ThreadId = threadId,
+            FilePath = filePath,
+            AuthorName = authorName,
+            Preview = preview
+        };
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, ParleyJsonContext.Compact.QuestionAskedPayload);
+        eventSink.Publish(vaultId, "thread.question_asked", filePath: filePath, threadId: threadId, payload: bytes);
+    }
 }

@@ -250,6 +250,23 @@ export interface PtySessionChangedPayloadDto {
   readonly exit_code?: number | null;
 }
 
+export interface BatchDispatchedPayloadDto {
+  readonly batch_id: string;
+  readonly vault_id: string;
+  readonly target_pty_session_id: string | null;
+  readonly thread_count: number;
+  readonly thread_ids: readonly string[];
+  readonly files: readonly string[];
+  readonly created_at_utc: string;
+}
+
+export interface QuestionAskedPayloadDto {
+  readonly thread_id: string;
+  readonly file_path: string;
+  readonly author_name: string;
+  readonly preview: string;
+}
+
 export interface DomainEventEnvelopeDto {
   readonly seq: number;
   readonly timestamp_utc: string;

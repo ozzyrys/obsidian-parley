@@ -14,7 +14,8 @@ import { ThreadCard } from "./ThreadCard";
 
 export type BatchTarget =
   | { kind: "existing"; sessionId: string }
-  | { kind: "spawn"; presetId: string };
+  | { kind: "spawn"; presetId: string }
+  | { kind: "headless" };
 
 /**
  * Host capabilities the sidebar needs. Implemented by the plugin in
