@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -12,6 +11,7 @@ using Parley.Core.Models;
 using Parley.Server;
 using Parley.Core.Serialization;
 using Parley.Pty;
+using Parley.Server.Models;
 using Parley.Server.Pty;
 using Xunit;
 
@@ -676,8 +676,8 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
             if (data[0] == 0x00)
             {
                 var state = ReadStates.GetValue(ws, _ => new());
-                state.received += data.Length - 1;
-                var ack = Encoding.UTF8.GetBytes($"\u0001{{\"type\":\"ack\",\"bytes\":{state.received}}}");
+                state.Received += data.Length - 1;
+                var ack = Encoding.UTF8.GetBytes($"\u0001{{\"type\":\"ack\",\"bytes\":{state.Received}}}");
                 await ws.SendAsync(ack, WebSocketMessageType.Binary, true, ct);
             }
             return (data[0], data[1..]);
@@ -826,7 +826,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
 
     private sealed class ReadState
     {
-        public long received;
+        public long Received;
     }
 
     private sealed class StreamSession : IPtySession

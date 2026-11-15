@@ -11,22 +11,126 @@ namespace Parley.Server.Events;
 
 public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
 {
-    public const int RingCapacity = 1024;
+    private sealed class VaultEventStream(string vaultId)
+    {
+        private readonly Lock gate = new();
+        private readonly RingEntry[] ring = new RingEntry[RingCapacity];
+        private readonly Dictionary<Guid, ChannelWriter<byte[]>> subscribers = [];
+        private long seq;
+        private int writeIndex;
+        private int count;
 
+        public void Publish(string eventName, string? filePath, string? threadId, string? batchId, byte[]? payload = null)
+        {
+            byte[] utf8Payload;
+            ChannelWriter<byte[]>[] targets;
+
+            lock (gate)
+            {
+                var nextSeq = ++seq;
+                DomainEventEnvelope envelope = new()
+                {
+                    Seq = nextSeq,
+                    TimestampUtc = DateTimeOffset.UtcNow,
+                    VaultId = vaultId,
+                    Event = eventName,
+                    FilePath = filePath,
+                    ThreadId = threadId,
+                    BatchId = batchId,
+                    Payload = payload is not null ? JsonDocument.Parse(payload).RootElement.Clone() : null
+                };
+
+                utf8Payload = JsonSerializer.SerializeToUtf8Bytes(envelope, ParleyJsonContext.Compact.DomainEventEnvelope);
+
+                ring[writeIndex] = new(nextSeq, utf8Payload);
+                writeIndex = (writeIndex + 1) % RingCapacity;
+
+                if (count < RingCapacity)
+                {
+                    count++;
+                }
+
+                if (subscribers.Count == 0)
+                {
+                    return;
+                }
+
+                targets = new ChannelWriter<byte[]>[subscribers.Count];
+                subscribers.Values.CopyTo(targets, 0);
+            }
+
+            foreach(var target in targets)
+            {
+                target.TryWrite(utf8Payload);
+            }
+        }
+
+        public (long CurrentSeq, List<byte[]> ReplayFrames) SubscribeWithReplay(Guid subscriberId, ChannelWriter<byte[]> writer, long? sinceSeq)
+        {
+            lock (gate)
+            {
+                subscribers[subscriberId] = writer;
+                List<byte[]> replay = [];
+
+                if(sinceSeq is not { } threshold || count <= 0)
+                {
+                    return (seq, replay);
+                }
+
+                var start = (writeIndex - count + RingCapacity) % RingCapacity;
+
+                for (var i = 0; i < count; i++)
+                {
+                    var entry = ring[(start + i) % RingCapacity];
+
+                    if (entry.Seq > threshold)
+                    {
+                        replay.Add(entry.Payload);
+                    }
+                }
+
+                return (seq, replay);
+            }
+        }
+
+        public void Unsubscribe(Guid subscriberId)
+        {
+            lock (gate)
+            {
+                subscribers.Remove(subscriberId);
+            }
+        }
+
+        public void CompleteAll()
+        {
+            ChannelWriter<byte[]>[] writers;
+
+            lock (gate)
+            {
+                writers = new ChannelWriter<byte[]>[subscribers.Count];
+                subscribers.Values.CopyTo(writers, 0);
+                subscribers.Clear();
+            }
+
+            foreach(var writer in writers)
+            {
+                writer.TryComplete();
+            }
+        }
+
+        private readonly record struct RingEntry(long Seq, byte[] Payload);
+    }
+
+    private const int RingCapacity = 1024;
     private readonly ConcurrentDictionary<string, VaultEventStream> streams = new(StringComparer.Ordinal);
     private readonly string instanceId = Guid.NewGuid().ToString("N");
+
     private int activeWsCount;
     private volatile bool disposed;
 
     public int ActiveWebSocketCount => Volatile.Read(ref activeWsCount);
 
-    public void Publish(
-        string vaultId,
-        string eventName,
-        string? filePath = null,
-        string? threadId = null,
-        string? batchId = null,
-        byte[]? payload = null)
+    public void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null, byte[]? payload = null)
     {
         if (disposed || string.IsNullOrWhiteSpace(vaultId))
         {
@@ -37,11 +141,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         stream.Publish(eventName, filePath, threadId, batchId, payload);
     }
 
-    public async Task HandleWebSocketAsync(
-        WebSocket webSocket,
-        string vaultId,
-        long? sinceSeq,
-        CancellationToken cancellationToken)
+    public async Task HandleWebSocketAsync(WebSocket webSocket, string vaultId, long? sinceSeq, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref activeWsCount);
         var stream = streams.GetOrAdd(vaultId, static id => new(id));
@@ -183,118 +283,5 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         streams.Clear();
 
         return ValueTask.CompletedTask;
-    }
-
-    private sealed class VaultEventStream(string vaultId)
-    {
-        private readonly Lock gate = new();
-        private readonly RingEntry[] ring = new RingEntry[RingCapacity];
-        private readonly Dictionary<Guid, ChannelWriter<byte[]>> subscribers = [];
-        private long seq;
-        private int writeIndex;
-        private int count;
-
-        public void Publish(string eventName, string? filePath, string? threadId, string? batchId, byte[]? payload = null)
-        {
-            byte[] utf8Payload;
-            ChannelWriter<byte[]>[] targets;
-
-            lock (gate)
-            {
-                var nextSeq = ++seq;
-                DomainEventEnvelope envelope = new()
-                {
-                    Seq = nextSeq,
-                    TimestampUtc = DateTimeOffset.UtcNow,
-                    VaultId = vaultId,
-                    Event = eventName,
-                    FilePath = filePath,
-                    ThreadId = threadId,
-                    BatchId = batchId,
-                    Payload = payload is not null ? JsonDocument.Parse(payload).RootElement.Clone() : null
-                };
-
-                utf8Payload = JsonSerializer.SerializeToUtf8Bytes(envelope, ParleyJsonContext.Compact.DomainEventEnvelope);
-
-                ring[writeIndex] = new(nextSeq, utf8Payload);
-                writeIndex = (writeIndex + 1) % RingCapacity;
-
-                if (count < RingCapacity)
-                {
-                    count++;
-                }
-
-                if (subscribers.Count == 0)
-                {
-                    return;
-                }
-
-                targets = new ChannelWriter<byte[]>[subscribers.Count];
-                subscribers.Values.CopyTo(targets, 0);
-            }
-
-            foreach(var target in targets)
-            {
-                target.TryWrite(utf8Payload);
-            }
-        }
-
-        public (long CurrentSeq, List<byte[]> ReplayFrames) SubscribeWithReplay(
-            Guid subscriberId,
-            ChannelWriter<byte[]> writer,
-            long? sinceSeq)
-        {
-            lock (gate)
-            {
-                subscribers[subscriberId] = writer;
-                List<byte[]> replay = [];
-
-                if(sinceSeq is not { } threshold || count <= 0)
-                {
-                    return (seq, replay);
-                }
-
-                var start = (writeIndex - count + RingCapacity) % RingCapacity;
-
-                for (var i = 0; i < count; i++)
-                {
-                    var entry = ring[(start + i) % RingCapacity];
-
-                    if (entry.Seq > threshold)
-                    {
-                        replay.Add(entry.Payload);
-                    }
-                }
-
-                return (seq, replay);
-            }
-        }
-
-        public void Unsubscribe(Guid subscriberId)
-        {
-            lock (gate)
-            {
-                subscribers.Remove(subscriberId);
-            }
-        }
-
-        public void CompleteAll()
-        {
-            ChannelWriter<byte[]>[] writers;
-
-            lock (gate)
-            {
-                writers = new ChannelWriter<byte[]>[subscribers.Count];
-                subscribers.Values.CopyTo(writers, 0);
-                subscribers.Clear();
-            }
-
-            foreach(var writer in writers)
-            {
-                writer.TryComplete();
-            }
-        }
-
-        private readonly record struct RingEntry(long Seq, byte[] Payload);
     }
 }

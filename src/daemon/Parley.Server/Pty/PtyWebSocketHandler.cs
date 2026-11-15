@@ -14,292 +14,9 @@ namespace Parley.Server.Pty;
 /// </summary>
 public static class PtyWebSocketHandler
 {
-    public const int HighWatermark = 512 * 1024;
-    private const int ResumeWatermark = HighWatermark / 2;
-    private const int ReplayChunkSize = 16 * 384;
-    private const int MaxInboundMessage = 1024 * 1024;
-
-    public static async Task HandleAsync(WebSocket webSocket, IPtySession session, bool replay, CancellationToken cancellationToken)
-    {
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        // A stopped process must not leave native cleanup waiting forever on a client
-        // that no longer reads. Healthy clients still get all output before exited.
-        using var stoppingRegistration = session.Stopping.Register(() => linkedCts.CancelAfter(TimeSpan.FromSeconds(5)));
-        using var backpressure = new BackpressureGate(session.Stopping);
-        var channel = Channel.CreateBounded<OutputChunk>(new BoundedChannelOptions(512)
-        {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleWriter = true,
-            SingleReader = true
-        });
-        var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        IDisposable? subscription = null;
-        var sendTask = Task.CompletedTask;
-        var receiveTask = Task.CompletedTask;
-
-        try
-        {
-            subscription = session.SubscribeOutput(chunk =>
-            {
-                for (var offset = 0; offset < chunk.Length; offset += ReplayChunkSize)
-                {
-                    var length = Math.Min(ReplayChunkSize, chunk.Length - offset);
-                    var buffer = ArrayPool<byte>.Shared.Rent(length + 1);
-                    var queued = false;
-                    try
-                    {
-                        buffer[0] = 0x00;
-                        chunk.Span.Slice(offset, length).CopyTo(buffer.AsSpan(1));
-                        channel.Writer.WriteAsync(new(buffer, length + 1), linkedCts.Token).AsTask().GetAwaiter().GetResult();
-                        queued = true;
-                    }
-                    catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
-                    {
-                        return;
-                    }
-                    catch (ChannelClosedException) when (linkedCts.IsCancellationRequested)
-                    {
-                        return;
-                    }
-                    finally
-                    {
-                        if (!queued)
-                        {
-                            ArrayPool<byte>.Shared.Return(buffer);
-                        }
-                    }
-                }
-            }, code =>
-            {
-                exitedTcs.TrySetResult(code);
-                channel.Writer.TryComplete();
-            }, out var snapshot);
-
-            // Acks must be received during replay too, otherwise a full scrollback can
-            // exhaust the window before the live pump has even started.
-            receiveTask = ReceiveInboundAsync(webSocket, session, backpressure.Ack, linkedCts.Token);
-            sendTask = PumpOutboundAsync(webSocket, session, replay ? snapshot : null, channel.Reader, exitedTcs.Task, backpressure, linkedCts.Token);
-            var completed = await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
-            await completed.ConfigureAwait(false);
-            if (completed == sendTask && !receiveTask.IsCompleted)
-            {
-                try
-                {
-                    await receiveTask.WaitAsync(TimeSpan.FromSeconds(2), linkedCts.Token).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    // The peer did not answer our close frame within the handshake window.
-                }
-            }
-        }
-        catch (OperationCanceledException exception) when (linkedCts.IsCancellationRequested && exception.CancellationToken == linkedCts.Token)
-        {
-            // A deadline must not look like a successful drain: abort rather than
-            // sending exited after discarding undelivered output.
-            webSocket.Abort();
-        }
-        catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
-        {
-            // The transport disappeared; the PTY remains available for reattachment.
-        }
-        finally
-        {
-            // Cancellation releases a producer blocked inside the subscription lock.
-            // Only then is it safe to unsubscribe or return queued pooled buffers.
-            await linkedCts.CancelAsync().ConfigureAwait(false);
-            channel.Writer.TryComplete();
-            subscription?.Dispose();
-            try
-            {
-                await Task.WhenAll(sendTask, receiveTask).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException exception) when (linkedCts.IsCancellationRequested && exception.CancellationToken == linkedCts.Token)
-            {
-            }
-            catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
-            {
-            }
-            finally
-            {
-                while (channel.Reader.TryRead(out var chunk))
-                {
-                    ArrayPool<byte>.Shared.Return(chunk.Buffer);
-                }
-            }
-
-            if (webSocket.State == WebSocketState.CloseReceived)
-            {
-                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                try
-                {
-                    await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", closeCts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (closeCts.IsCancellationRequested)
-                {
-                }
-                catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
-                {
-                }
-            }
-        }
-    }
-
-    private static async Task PumpOutboundAsync(
-        WebSocket webSocket,
-        IPtySession session,
-        byte[]? snapshot,
-        ChannelReader<OutputChunk> reader,
-        Task<int> exitTask,
-        BackpressureGate backpressure,
-        CancellationToken cancellationToken)
-    {
-        if (snapshot is not null)
-        {
-            await SendControlAsync(webSocket, new()
-            {
-                Type = "replay_start",
-                BufferedBytes = snapshot.Length,
-                Cols = session.Columns,
-                Rows = session.Rows
-            }, cancellationToken).ConfigureAwait(false);
-
-            var frame = ArrayPool<byte>.Shared.Rent(ReplayChunkSize + 1);
-            try
-            {
-                frame[0] = 0x00;
-                for (var offset = 0; offset < snapshot.Length; offset += ReplayChunkSize)
-                {
-                    var length = Math.Min(ReplayChunkSize, snapshot.Length - offset);
-                    snapshot.AsSpan(offset, length).CopyTo(frame.AsSpan(1));
-                    await backpressure.ReserveAsync(length, cancellationToken).ConfigureAwait(false);
-                    await webSocket.SendAsync(frame.AsMemory(0, length + 1), WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(frame);
-            }
-
-            await SendControlAsync(webSocket, new() { Type = "replay_end" }, cancellationToken).ConfigureAwait(false);
-        }
-
-        while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            while (reader.TryRead(out var chunk))
-            {
-                try
-                {
-                    await backpressure.ReserveAsync(chunk.Length - 1, cancellationToken).ConfigureAwait(false);
-                    await webSocket.SendAsync(chunk.Buffer.AsMemory(0, chunk.Length), WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(chunk.Buffer);
-                }
-            }
-        }
-
-        var exitCode = await exitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-        await SendControlAsync(webSocket, new() { Type = "exited", ExitCode = exitCode }, cancellationToken).ConfigureAwait(false);
-        await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session exited", cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async Task ReceiveInboundAsync(
-        WebSocket webSocket,
-        IPtySession session,
-        Action<long> onAck,
-        CancellationToken cancellationToken)
-    {
-        var buffer = ArrayPool<byte>.Shared.Rent(MaxInboundMessage);
-
-        try
-        {
-            while ((webSocket.State is WebSocketState.Open or WebSocketState.CloseSent) && !cancellationToken.IsCancellationRequested)
-            {
-                var filled = 0;
-                ValueWebSocketReceiveResult result;
-
-                do
-                {
-                    if (filled >= MaxInboundMessage)
-                    {
-                        throw new WebSocketException("Inbound PTY frame exceeds maximum size.");
-                    }
-
-                    result = await webSocket.ReceiveAsync(buffer.AsMemory(filled), cancellationToken).ConfigureAwait(false);
-
-                    if (result.MessageType == WebSocketMessageType.Close)
-                    {
-                        return;
-                    }
-
-                    filled += result.Count;
-                }
-                while (!result.EndOfMessage);
-
-                if (filled < 1)
-                {
-                    continue;
-                }
-
-                var frameType = buffer[0];
-
-                if (frameType == 0x00)
-                {
-                    if (filled > 1)
-                    {
-                        await session.WriteInputAsync(buffer.AsMemory(1, filled - 1), cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                else if (frameType == 0x01)
-                {
-                    DispatchControlFrame(session, buffer.AsSpan(1, filled - 1), onAck);
-                }
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-    }
-
-    private static void DispatchControlFrame(IPtySession session, ReadOnlySpan<byte> json, Action<long> onAck)
-    {
-        var control = JsonSerializer.Deserialize(json, ParleyServerJsonContext.Compact.PtyControlFrame);
-        if (control is null)
-        {
-            return;
-        }
-
-        switch (control.Type)
-        {
-            case "resize" when control.Cols is int cols && control.Rows is int rows:
-                session.Resize(cols, rows);
-                break;
-            case "signal" when control.Signal is string signal:
-                session.SendSignal(signal);
-                break;
-            case "ack" when control.Bytes is long bytes:
-                onAck(bytes);
-                break;
-        }
-    }
-
-    private static async Task SendControlAsync(WebSocket webSocket, PtyControlFrame control, CancellationToken cancellationToken)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        buffer.GetSpan(1)[0] = 0x01;
-        buffer.Advance(1);
-        using var writer = new Utf8JsonWriter(buffer);
-        JsonSerializer.Serialize(writer, control, ParleyServerJsonContext.Compact.PtyControlFrame);
-        writer.Flush();
-        await webSocket.SendAsync(buffer.WrittenMemory, WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
-    }
-
     private sealed class BackpressureGate : IDisposable
     {
-        private readonly object syncLock = new();
+        private readonly Lock syncLock = new();
         private readonly SemaphoreSlim semaphore = new(0, 1);
         private readonly CancellationToken stopping;
         private readonly CancellationTokenRegistration stoppingRegistration;
@@ -368,6 +85,279 @@ public static class PtyWebSocketHandler
             stoppingRegistration.Dispose();
             semaphore.Dispose();
         }
+    }
+
+    public const int HighWatermark = 512 * 1024;
+    private const int ResumeWatermark = HighWatermark / 2;
+    private const int ReplayChunkSize = 16 * 384;
+    private const int MaxInboundMessage = 1024 * 1024;
+
+    public static async Task HandleAsync(WebSocket webSocket, IPtySession session, bool replay, CancellationToken cancellationToken)
+    {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // A stopped process must not leave native cleanup waiting forever on a client
+        // that no longer reads. Healthy clients still get all output before exited.
+        await using var stoppingRegistration = session.Stopping.Register(() => linkedCts.CancelAfter(TimeSpan.FromSeconds(5)));
+        using var backpressure = new BackpressureGate(session.Stopping);
+        var channel = Channel.CreateBounded<OutputChunk>(new BoundedChannelOptions(512)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleWriter = true,
+            SingleReader = true
+        });
+        var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        IDisposable? subscription = null;
+        var sendTask = Task.CompletedTask;
+        var receiveTask = Task.CompletedTask;
+
+        try
+        {
+            subscription = session.SubscribeOutput(chunk =>
+            {
+                for (var offset = 0; offset < chunk.Length; offset += ReplayChunkSize)
+                {
+                    var length = Math.Min(ReplayChunkSize, chunk.Length - offset);
+                    var buffer = ArrayPool<byte>.Shared.Rent(length + 1);
+                    var queued = false;
+                    try
+                    {
+                        buffer[0] = 0x00;
+                        chunk.Span.Slice(offset, length).CopyTo(buffer.AsSpan(1));
+                        channel.Writer.WriteAsync(new(buffer, length + 1), linkedCts.Token).AsTask().GetAwaiter().GetResult();
+                        queued = true;
+                    }
+                    catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (ChannelClosedException) when (linkedCts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    finally
+                    {
+                        if (!queued)
+                        {
+                            ArrayPool<byte>.Shared.Return(buffer);
+                        }
+                    }
+                }
+            }, code =>
+            {
+                exitedTcs.TrySetResult(code);
+                channel.Writer.TryComplete();
+            }, out var snapshot);
+
+            // Acks must be received during replay too, otherwise a full scrollback can
+            // exhaust the window before the live pump has even started.
+            receiveTask = ReceiveInboundAsync(webSocket, session, backpressure.Ack, linkedCts.Token);
+            sendTask = PumpOutboundAsync(webSocket, session, replay ? snapshot : null, channel.Reader, exitedTcs.Task, backpressure, linkedCts.Token);
+            var completed = await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
+            await completed.ConfigureAwait(false);
+
+            if (completed == sendTask && !receiveTask.IsCompleted)
+            {
+                try
+                {
+                    await receiveTask.WaitAsync(TimeSpan.FromSeconds(2), linkedCts.Token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // The peer did not answer our close frame within the handshake window.
+                }
+            }
+        }
+        catch (OperationCanceledException exception) when (linkedCts.IsCancellationRequested && exception.CancellationToken == linkedCts.Token)
+        {
+            // A deadline must not look like a successful drain: abort rather than
+            // sending exited after discarding undelivered output.
+            webSocket.Abort();
+        }
+        catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
+        {
+            // The transport disappeared; the PTY remains available for reattachment.
+        }
+        finally
+        {
+            // Cancellation releases a producer blocked inside the subscription lock.
+            // Only then is it safe to unsubscribe or return queued pooled buffers.
+            await linkedCts.CancelAsync().ConfigureAwait(false);
+            channel.Writer.TryComplete();
+            subscription?.Dispose();
+            try
+            {
+                await Task.WhenAll(sendTask, receiveTask).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception) when (linkedCts.IsCancellationRequested && exception.CancellationToken == linkedCts.Token)
+            {
+            }
+            catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
+            {
+            }
+            finally
+            {
+                while (channel.Reader.TryRead(out var chunk))
+                {
+                    ArrayPool<byte>.Shared.Return(chunk.Buffer);
+                }
+            }
+
+            if (webSocket.State == WebSocketState.CloseReceived)
+            {
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try
+                {
+                    await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", closeCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (closeCts.IsCancellationRequested)
+                {
+                }
+                catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
+                {
+                }
+            }
+        }
+    }
+
+    private static async Task PumpOutboundAsync(WebSocket webSocket, IPtySession session, byte[]? snapshot, ChannelReader<OutputChunk> reader, Task<int> exitTask, BackpressureGate backpressure, CancellationToken cancellationToken)
+    {
+        if (snapshot is not null)
+        {
+            await SendControlAsync(webSocket, new()
+            {
+                Type = "replay_start",
+                BufferedBytes = snapshot.Length,
+                Cols = session.Columns,
+                Rows = session.Rows
+            }, cancellationToken).ConfigureAwait(false);
+
+            var frame = ArrayPool<byte>.Shared.Rent(ReplayChunkSize + 1);
+            try
+            {
+                frame[0] = 0x00;
+                for (var offset = 0; offset < snapshot.Length; offset += ReplayChunkSize)
+                {
+                    var length = Math.Min(ReplayChunkSize, snapshot.Length - offset);
+                    snapshot.AsSpan(offset, length).CopyTo(frame.AsSpan(1));
+                    await backpressure.ReserveAsync(length, cancellationToken).ConfigureAwait(false);
+                    await webSocket.SendAsync(frame.AsMemory(0, length + 1), WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(frame);
+            }
+
+            await SendControlAsync(webSocket, new() { Type = "replay_end" }, cancellationToken).ConfigureAwait(false);
+        }
+
+        while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (reader.TryRead(out var chunk))
+            {
+                try
+                {
+                    await backpressure.ReserveAsync(chunk.Length - 1, cancellationToken).ConfigureAwait(false);
+                    await webSocket.SendAsync(chunk.Buffer.AsMemory(0, chunk.Length), WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(chunk.Buffer);
+                }
+            }
+        }
+
+        var exitCode = await exitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await SendControlAsync(webSocket, new() { Type = "exited", ExitCode = exitCode }, cancellationToken).ConfigureAwait(false);
+        await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session exited", cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ReceiveInboundAsync(WebSocket webSocket, IPtySession session, Action<long> onAck, CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxInboundMessage);
+
+        try
+        {
+            while (webSocket.State is WebSocketState.Open or WebSocketState.CloseSent && !cancellationToken.IsCancellationRequested)
+            {
+                var filled = 0;
+                ValueWebSocketReceiveResult result;
+
+                do
+                {
+                    if (filled >= MaxInboundMessage)
+                    {
+                        throw new WebSocketException("Inbound PTY frame exceeds maximum size.");
+                    }
+
+                    result = await webSocket.ReceiveAsync(buffer.AsMemory(filled), cancellationToken).ConfigureAwait(false);
+
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        return;
+                    }
+
+                    filled += result.Count;
+                }
+                while (!result.EndOfMessage);
+
+                if (filled < 1)
+                {
+                    continue;
+                }
+
+                var frameType = buffer[0];
+
+                if (frameType == 0x00)
+                {
+                    if (filled > 1)
+                    {
+                        await session.WriteInputAsync(buffer.AsMemory(1, filled - 1), cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                else if (frameType == 0x01)
+                {
+                    DispatchControlFrame(session, buffer.AsSpan(1, filled - 1), onAck);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static void DispatchControlFrame(IPtySession session, ReadOnlySpan<byte> json, Action<long> onAck)
+    {
+        var control = JsonSerializer.Deserialize(json, ParleyServerJsonContext.Compact.PtyControlFrame);
+        if (control is null)
+        {
+            return;
+        }
+
+        switch (control.Type)
+        {
+            case "resize" when control is { Cols: { } cols, Rows: { } rows }:
+                session.Resize(cols, rows);
+                break;
+            case "signal" when control.Signal is { } signal:
+                session.SendSignal(signal);
+                break;
+            case "ack" when control.Bytes is { } bytes:
+                onAck(bytes);
+                break;
+        }
+    }
+
+    private static async Task SendControlAsync(WebSocket webSocket, PtyControlFrame control, CancellationToken cancellationToken)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        buffer.GetSpan(1)[0] = 0x01;
+        buffer.Advance(1);
+        await using var writer = new Utf8JsonWriter(buffer);
+        JsonSerializer.Serialize(writer, control, ParleyServerJsonContext.Compact.PtyControlFrame);
+        await writer.FlushAsync(cancellationToken);
+        await webSocket.SendAsync(buffer.WrittenMemory, WebSocketMessageType.Binary, true, cancellationToken).ConfigureAwait(false);
     }
 
     private readonly record struct OutputChunk(byte[] Buffer, int Length);

@@ -9,10 +9,29 @@ namespace Parley.Pty;
 /// </summary>
 public sealed class PtyRingBuffer : IDisposable
 {
-    public const int DefaultCapacity = 2 * 1024 * 1024;
+    private sealed class Subscription(PtyRingBuffer owner, Subscriber subscriber) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (owner.syncLock)
+            {
+                owner.subscribers.Remove(subscriber);
+            }
+        }
+    }
+
+    private sealed class NullDisposable : IDisposable
+    {
+        public static readonly NullDisposable Instance = new();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private const int DefaultCapacity = 2 * 1024 * 1024;
 
     private readonly byte[] storage;
-    private readonly int capacity;
     private readonly object syncLock = new();
     private readonly List<Subscriber> subscribers = [];
     private int head;
@@ -22,24 +41,15 @@ public sealed class PtyRingBuffer : IDisposable
     private int? exitCode;
     private bool disposed;
 
+    private int Capacity { get; }
+
     private sealed record Subscriber(Action<ReadOnlyMemory<byte>> OnOutput, Action<int?>? OnExited);
 
-    public PtyRingBuffer() : this(DefaultCapacity)
-    {
-    }
-
-    public PtyRingBuffer(int capacity)
+    public PtyRingBuffer(int capacity = DefaultCapacity)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
-        this.capacity = capacity;
+        Capacity = capacity;
         storage = ArrayPool<byte>.Shared.Rent(capacity);
-    }
-
-    public int Capacity => capacity;
-
-    public int Count
-    {
-        get { lock (syncLock) { return count; } }
     }
 
     /// <summary>
@@ -62,23 +72,23 @@ public sealed class PtyRingBuffer : IDisposable
             }
 
             var data = chunk.Span;
-            var evicted = (int)Math.Min(count, Math.Max(0L, (long)count + data.Length - capacity));
-            var readStart = (head - count + capacity) % capacity;
-            var firstEvicted = Math.Min(evicted, capacity - readStart);
+            var evicted = (int)Math.Min(count, Math.Max(0L, (long)count + data.Length - Capacity));
+            var readStart = (head - count + Capacity) % Capacity;
+            var firstEvicted = Math.Min(evicted, Capacity - readStart);
             AdvanceEscapeState(storage.AsSpan(readStart, firstEvicted), ref prefixEscapeState);
             AdvanceEscapeState(storage.AsSpan(0, evicted - firstEvicted), ref prefixEscapeState);
 
-            if (data.Length > capacity)
+            if (data.Length > Capacity)
             {
-                AdvanceEscapeState(data[..^capacity], ref prefixEscapeState);
-                data = data[^capacity..];
+                AdvanceEscapeState(data[..^Capacity], ref prefixEscapeState);
+                data = data[^Capacity..];
             }
 
-            var first = Math.Min(data.Length, capacity - head);
+            var first = Math.Min(data.Length, Capacity - head);
             data[..first].CopyTo(storage.AsSpan(head));
             data[first..].CopyTo(storage);
-            head = (head + data.Length) % capacity;
-            count = Math.Min(count + data.Length, capacity);
+            head = (head + data.Length) % Capacity;
+            count = Math.Min(count + data.Length, Capacity);
 
             foreach (var subscriber in subscribers)
             {
@@ -137,7 +147,6 @@ public sealed class PtyRingBuffer : IDisposable
         }
     }
 
-
     /// <summary>Marks the stream as finished and fires onExited exactly once per subscriber.</summary>
     public void NotifyExited(int? code)
     {
@@ -189,9 +198,9 @@ public sealed class PtyRingBuffer : IDisposable
             return [];
         }
 
-        var readStart = (head - count + capacity) % capacity;
+        var readStart = (head - count + Capacity) % Capacity;
         var data = new byte[count];
-        var first = Math.Min(count, capacity - readStart);
+        var first = Math.Min(count, Capacity - readStart);
         storage.AsSpan(readStart, first).CopyTo(data);
         storage.AsSpan(0, count - first).CopyTo(data.AsSpan(first));
         return data;
@@ -291,25 +300,5 @@ public sealed class PtyRingBuffer : IDisposable
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-    }
-
-    private sealed class Subscription(PtyRingBuffer owner, Subscriber subscriber) : IDisposable
-    {
-        public void Dispose()
-        {
-            lock (owner.syncLock)
-            {
-                owner.subscribers.Remove(subscriber);
-            }
-        }
-    }
-
-    private sealed class NullDisposable : IDisposable
-    {
-        public static readonly NullDisposable Instance = new();
-
-        public void Dispose()
-        {
-        }
     }
 }

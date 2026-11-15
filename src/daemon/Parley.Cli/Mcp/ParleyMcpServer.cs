@@ -5,7 +5,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
 using Parley.Core;
 using Parley.Core.Serialization;
 using Parley.Server;
@@ -16,11 +15,7 @@ public static class ParleyMcpServer
 {
     private static readonly JsonSerializerOptions ToolJsonOptions = BuildToolJsonOptions();
 
-    public static async Task<int> RunCliAsync(
-        string[] args,
-        TextWriter stderr,
-        CliEnvironmentOptions? options,
-        CancellationToken ct)
+    public static async Task<int> RunCliAsync(string[] args, TextWriter stderr, CliEnvironmentOptions? options, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(stderr);
@@ -71,12 +66,7 @@ public static class ParleyMcpServer
         return 0;
     }
 
-    public static async Task RunOnStreamsAsync(
-        Stream input,
-        Stream output,
-        CliEnvironmentOptions? options,
-        string? explicitVaultArg,
-        CancellationToken ct)
+    public static async Task RunOnStreamsAsync(Stream input, Stream output, CliEnvironmentOptions? options, string? explicitVaultArg, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -95,12 +85,7 @@ public static class ParleyMcpServer
             ct).ConfigureAwait(false);
     }
 
-    private static async Task RunHostAsync(
-        DaemonClient client,
-        string vaultId,
-        ParleyMcpEventMonitor monitor,
-        Action<IMcpServerBuilder> configureTransport,
-        CancellationToken ct)
+    private static async Task RunHostAsync(DaemonClient client, string vaultId, ParleyMcpEventMonitor monitor, Action<IMcpServerBuilder> configureTransport, CancellationToken ct)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {

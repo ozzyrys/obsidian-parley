@@ -1,7 +1,6 @@
 using System.Text;
 using DiffPlex;
 using DiffPlex.Chunkers;
-using DiffPlex.Model;
 using Parley.Core.Diffing;
 using Parley.Core.Models;
 
@@ -10,8 +9,8 @@ namespace Parley.Core.Anchoring;
 public static class MarkdownAnchorEngine
 {
     public const int ContextRadiusChars = 48;
-    public const int FuzzyWindowRadiusChars = 4096;
-    public const double FuzzySimilarityThreshold = 0.72;
+    private const int FuzzyWindowRadiusChars = 4096;
+    private const double FuzzySimilarityThreshold = 0.72;
 
     public static string NormalizeLineEndings(string text)
     {
@@ -109,7 +108,7 @@ public static class MarkdownAnchorEngine
         return (startLine, endLine);
     }
 
-    public static int GetOffsetForLine(ReadOnlySpan<char> lfDocText, int oneBasedLine)
+    private static int GetOffsetForLine(ReadOnlySpan<char> lfDocText, int oneBasedLine)
     {
         if (oneBasedLine <= 1 || lfDocText.IsEmpty)
         {
@@ -173,12 +172,7 @@ public static class MarkdownAnchorEngine
         };
     }
 
-    public static MarkdownTextAnchor CreateFromQuote(
-        string docText,
-        string quote,
-        string? prefix = null,
-        string? suffix = null,
-        int? lineHint = null)
+    public static MarkdownTextAnchor CreateFromQuote(string docText, string quote, string? prefix = null, string? suffix = null, int? lineHint = null)
     {
         var lfDoc = NormalizeLineEndings(docText);
         var normalizedQuote = NormalizeLineEndings(quote);
@@ -484,11 +478,7 @@ public static class MarkdownAnchorEngine
         return bestScore >= FuzzySimilarityThreshold && bestStart >= 0 && bestEnd > bestStart;
     }
 
-    private static void CollectContextBracketedCandidates(
-        string windowText,
-        int windowStart,
-        MarkdownTextAnchor anchor,
-        List<(int Start, int End)> candidates)
+    private static void CollectContextBracketedCandidates(string windowText, int windowStart, MarkdownTextAnchor anchor, List<(int Start, int End)> candidates)
     {
         var prefixProbe = GetTailProbe(anchor.Prefix, 24);
         var suffixProbe = GetHeadProbe(anchor.Suffix, 24);
@@ -556,11 +546,7 @@ public static class MarkdownAnchorEngine
         }
     }
 
-    private static void CollectDiffPlexAlignedCandidates(
-        string windowText,
-        int windowStart,
-        MarkdownTextAnchor anchor,
-        List<(int Start, int End)> candidates)
+    private static void CollectDiffPlexAlignedCandidates(string windowText, int windowStart, MarkdownTextAnchor anchor, List<(int Start, int End)> candidates)
     {
         var target = anchor.CurrentText.Length > 0 ? anchor.CurrentText : anchor.Exact;
         var composite = string.Concat(anchor.Prefix, target, anchor.Suffix);
@@ -692,11 +678,7 @@ public static class MarkdownAnchorEngine
         }
     }
 
-    private static void CollectStructuralSpanCandidates(
-        string windowText,
-        int windowStart,
-        MarkdownTextAnchor anchor,
-        List<(int Start, int End)> candidates)
+    private static void CollectStructuralSpanCandidates(string windowText, int windowStart, MarkdownTextAnchor anchor, List<(int Start, int End)> candidates)
     {
         var targetLineCount = Math.Max(1, anchor.Exact.Count(ch => ch == '\n') + 1);
 
@@ -740,12 +722,7 @@ public static class MarkdownAnchorEngine
         }
     }
 
-    private static double ComputeFuzzyCandidateScore(
-        string doc,
-        int candStart,
-        int candEnd,
-        string candidateSlice,
-        MarkdownTextAnchor anchor)
+    private static double ComputeFuzzyCandidateScore(string doc, int candStart, int candEnd, string candidateSlice, MarkdownTextAnchor anchor)
     {
         var charSimExact = ComputeCharacterSimilarity(anchor.Exact, candidateSlice);
         var wordSimExact = ComputeWordSimilarity(anchor.Exact, candidateSlice);
@@ -788,7 +765,7 @@ public static class MarkdownAnchorEngine
         return Math.Max(textSim, blended);
     }
 
-    public static double ComputeCharacterSimilarity(string a, string b)
+    private static double ComputeCharacterSimilarity(string a, string b)
     {
         if (string.Equals(a, b, StringComparison.Ordinal))
         {
@@ -964,9 +941,9 @@ public static class MarkdownAnchorEngine
         return matched;
     }
 
-    private static string GetTailProbe(string text, int maxLen) => text.Length <= maxLen ? text : text.Substring(text.Length - maxLen);
+    private static string GetTailProbe(string text, int maxLen) => text.Length <= maxLen ? text : text[^maxLen..];
 
-    private static string GetHeadProbe(string text, int maxLen) => text.Length <= maxLen ? text : text.Substring(0, maxLen);
+    private static string GetHeadProbe(string text, int maxLen) => text.Length <= maxLen ? text : text[..maxLen];
 
     private static int FindNaturalEndNear(string text, int start, string referenceExact)
     {

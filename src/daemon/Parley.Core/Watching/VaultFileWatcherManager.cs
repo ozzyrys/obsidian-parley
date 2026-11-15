@@ -19,6 +19,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
         ObjectDisposedException.ThrowIf(disposed, this);
 
         var existing = watchersByVault.GetValueOrDefault(vaultId);
+
         if (existing is not null)
         {
             if (string.Equals(existing.Path, canonicalVaultPath, PathComparison))
@@ -44,12 +45,14 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
         watcher.Created += HandleFileEvent;
         watcher.EnableRaisingEvents = true;
 
-        if (!watchersByVault.TryAdd(vaultId, watcher))
+        if(watchersByVault.TryAdd(vaultId, watcher))
         {
-            // Lost the race to a concurrent registration: drop this one.
-            watcher.EnableRaisingEvents = false;
-            watcher.Dispose();
+            return;
         }
+
+        // Lost the race to a concurrent registration: drop this one.
+        watcher.EnableRaisingEvents = false;
+        watcher.Dispose();
 
         return;
 
@@ -144,10 +147,14 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
             }
             finally
             {
-                pendingDebounces.TryRemove(new(key, cts));
+                lock(pendingDebounces)
+                {
+                    pendingDebounces.TryRemove(new(key, cts));
+                }
+
                 cts.Dispose();
             }
-        });
+        }, cts.Token);
     }
 
     private static string? ToRelativePath(string canonicalVaultPath, string fullPath)
@@ -162,7 +169,7 @@ public sealed class VaultFileWatcherManager(IParleyWorkspaceService workspaceSer
 
         try
         {
-            return ParleyPaths.NormalizeVaultRelativePath(normalizedFull.Substring(prefix.Length));
+            return ParleyPaths.NormalizeVaultRelativePath(normalizedFull[prefix.Length..]);
         }
         catch (ParleyValidationException)
         {

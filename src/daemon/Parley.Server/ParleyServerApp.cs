@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.WebSockets;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -8,9 +7,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Parley.Core;
 using Parley.Core.Models;
@@ -28,16 +25,7 @@ using Parley.Server.Security;
 
 namespace Parley.Server;
 
-public sealed class ParleyServerApp(
-    WebApplication app,
-    RuntimeLockManager lockManager,
-    DomainEventHub eventHub,
-    IParleyWorkspaceService workspaceService,
-    IPtyManager ptyManager,
-    string bearerToken,
-    bool ownsWorkspaceService,
-    bool ownsPtyManager,
-    VaultFileWatcherManager watcherManager) : IAsyncDisposable
+public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockManager, DomainEventHub eventHub, IParleyWorkspaceService workspaceService, IPtyManager ptyManager, string bearerToken, bool ownsWorkspaceService, bool ownsPtyManager, VaultFileWatcherManager watcherManager) : IAsyncDisposable
 {
     private readonly long startTimestamp = Stopwatch.GetTimestamp();
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
@@ -52,11 +40,7 @@ public sealed class ParleyServerApp(
     public IParleyWorkspaceService WorkspaceService => workspaceService;
     public IPtyManager PtyManager => ptyManager;
 
-    public static ParleyServerApp Create(
-        ParleyServerOptions options,
-        IParleyWorkspaceService? workspaceService = null,
-        IPtyManager? ptyManager = null,
-        DomainEventHub? eventHub = null)
+    public static ParleyServerApp Create(ParleyServerOptions options, IParleyWorkspaceService? workspaceService = null, IPtyManager? ptyManager = null, DomainEventHub? eventHub = null)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -187,6 +171,43 @@ public sealed class ParleyServerApp(
         }
     }
 
+    public async ValueTask DisposeAsync()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
+
+        try
+        {
+            if (started)
+            {
+                using CancellationTokenSource stopCts = new(TimeSpan.FromSeconds(5));
+                await StopAsync(stopCts.Token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            watcherManager.Dispose();
+            await eventHub.DisposeAsync().ConfigureAwait(false);
+            await app.DisposeAsync().ConfigureAwait(false);
+
+            if (ownsPtyManager)
+            {
+                await ptyManager.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (ownsWorkspaceService)
+            {
+                await workspaceService.DisposeAsync().ConfigureAwait(false);
+            }
+
+            lockManager.Dispose();
+        }
+    }
+
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -244,7 +265,7 @@ public sealed class ParleyServerApp(
         await StopAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken = default)
+    private async Task StopAsync(CancellationToken cancellationToken = default)
     {
         if (!started)
         {
@@ -255,43 +276,6 @@ public sealed class ParleyServerApp(
         await app.StopAsync(cancellationToken).ConfigureAwait(false);
         await eventHub.DisposeAsync().ConfigureAwait(false);
         started = false;
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (disposed)
-        {
-            return;
-        }
-
-        disposed = true;
-
-        try
-        {
-            if (started)
-            {
-                using CancellationTokenSource stopCts = new(TimeSpan.FromSeconds(5));
-                await StopAsync(stopCts.Token).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            watcherManager.Dispose();
-            await eventHub.DisposeAsync().ConfigureAwait(false);
-            await app.DisposeAsync().ConfigureAwait(false);
-
-            if (ownsPtyManager)
-            {
-                await ptyManager.DisposeAsync().ConfigureAwait(false);
-            }
-
-            if (ownsWorkspaceService)
-            {
-                await workspaceService.DisposeAsync().ConfigureAwait(false);
-            }
-
-            lockManager.Dispose();
-        }
     }
 
     private void MapRoutes(WebApplication app)
@@ -834,9 +818,7 @@ public sealed class ParleyServerApp(
         });
     }
 
-    private static async Task<T> ReadJsonBodyAsync<T>(
-        HttpContext context,
-        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo) where T : class
+    private static async Task<T> ReadJsonBodyAsync<T>(HttpContext context, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo) where T : class
     {
         try
         {

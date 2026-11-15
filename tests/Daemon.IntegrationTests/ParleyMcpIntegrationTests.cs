@@ -12,6 +12,7 @@ using Parley.Core.Models;
 using Parley.Core.Serialization;
 using Parley.Pty;
 using Parley.Server;
+using Parley.Server.Models;
 using Xunit;
 
 namespace Parley.Daemon.IntegrationTests;
@@ -114,6 +115,54 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ListTools_SchemasExposePinnedSnakeCaseParameterKeys()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task? serverTask = null;
+
+        try
+        {
+            (serverTask, var mcpClient) = await StartMcpPairAsync(cts.Token, CreateCliOptions());
+
+            await using (mcpClient)
+            {
+                var tools = await mcpClient.ListToolsAsync(cancellationToken: cts.Token);
+
+                // The wire contract is pinned by [AIParameterName] on ParleyMcpTools — C# parameter names must
+                // never leak into the schema. Any drift here breaks MCP clients, so assert exact key sets.
+                Dictionary<string, string[]> expectedKeys = new()
+                {
+                    ["get_review_batch"] = ["batch_id", "context_lines"],
+                    ["list_threads"] = ["file", "status", "pending_only"],
+                    ["get_thread"] = ["thread_id", "context_lines"],
+                    ["reply_thread"] = ["thread_id", "body", "author_name"],
+                    ["suggest_edit"] = ["thread_id", "replacement_text", "rationale", "author_name"],
+                    ["create_thread"] = ["file_path", "body", "quote", "prefix", "suffix", "line_hint", "elements", "region", "suggested_replacement", "author_name"],
+                    ["resolve_thread"] = ["thread_id", "resolved", "closing_body", "author_name"],
+                    ["ask_question"] = ["body", "thread_id", "file_path", "quote", "prefix", "suffix", "line_hint", "author_name"],
+                    ["request_review"] = ["items", "author_name"],
+                    ["wait_for_batch"] = ["headless_only", "context_lines"]
+                };
+
+                foreach (var tool in tools)
+                {
+                    var properties = tool.JsonSchema.GetProperty("properties");
+                    HashSet<string> actualKeys = [.. properties.EnumerateObject().Select(static p => p.Name)];
+
+                    Assert.True(
+                        expectedKeys.TryGetValue(tool.Name, out var expected),
+                        $"No pinned key set registered for tool '{tool.Name}' — add one before changing its parameters.");
+                    Assert.Equal(new HashSet<string>(expected), actualKeys);
+                }
+            }
+        }
+        finally
+        {
+            await StopMcpPairAsync(cts, serverTask);
+        }
+    }
+
+    [Fact]
     public async Task GetReviewBatchTool_ReturnsManifestJson()
     {
         var vault = await RegisterVaultViaRestAsync();
@@ -152,9 +201,10 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 Dictionary<string, object?> args = new() { ["batch_id"] = manifest.BatchId };
                 var result = await mcpClient.CallToolAsync("get_review_batch", args, cancellationToken: cts.Token);
 
+                // IsError is bool? in the MCP SDK: null (not false) on success.
                 Assert.False(result.IsError == true);
 
-                TextContentBlock block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
                 var parsed = JsonSerializer.Deserialize(block.Text, ParleyJsonContext.Default.ReviewBatchManifest);
                 Assert.NotNull(parsed);
                 Assert.Equal(manifest.BatchId, parsed!.BatchId);
@@ -202,14 +252,12 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                     ["quote"] = sentence
                 };
 
-                Task<CallToolResult> askTask = mcpClient.CallToolAsync("ask_question", args, cancellationToken: cts.Token).AsTask();
+                var askTask = mcpClient.CallToolAsync("ask_question", args, cancellationToken: cts.Token).AsTask();
 
                 var askedEvt = await ReceiveUntilEventAsync(ws, "thread.question_asked", cts.Token);
                 Assert.NotNull(askedEvt.ThreadId);
 
-                QuestionAskedPayload? qa = askedEvt.Payload.HasValue
-                    ? askedEvt.Payload.Value.Deserialize(ParleyJsonContext.Default.QuestionAskedPayload)
-                    : null;
+                var qa = askedEvt.Payload?.Deserialize(ParleyJsonContext.Default.QuestionAskedPayload);
                 Assert.NotNull(qa);
                 Assert.Equal(askedEvt.ThreadId, qa!.ThreadId);
                 Assert.Contains("Which clock source?", qa.Preview, StringComparison.Ordinal);
@@ -227,9 +275,10 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                     ParleyJsonContext.Default.ThreadSummaryDto);
 
                 var result = await askTask;
+                // IsError is bool? in the MCP SDK: null (not false) on success.
                 Assert.False(result.IsError == true);
 
-                TextContentBlock block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
                 var outcome = JsonSerializer.Deserialize(block.Text, ParleyMcpJsonContext.Default.AskQuestionResultDto);
                 Assert.NotNull(outcome);
                 Assert.Equal("answered", outcome!.Status);
@@ -271,7 +320,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 ];
 
                 Dictionary<string, object?> args = new() { ["items"] = items };
-                Task<CallToolResult> reviewTask = mcpClient.CallToolAsync("request_review", args, cancellationToken: cts.Token).AsTask();
+                var reviewTask = mcpClient.CallToolAsync("request_review", args, cancellationToken: cts.Token).AsTask();
 
                 // Poll until both suggestion threads are visible via REST.
                 ThreadSummaryDto? threadA = null;
@@ -310,9 +359,10 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 Assert.Equal(SuggestionStatus.Rejected, rejected.Thread.Suggestion?.Status);
 
                 var result = await reviewTask;
+                // IsError is bool? in the MCP SDK: null (not false) on success.
                 Assert.False(result.IsError == true);
 
-                TextContentBlock block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
                 var outcome = JsonSerializer.Deserialize(block.Text, ParleyMcpJsonContext.Default.RequestReviewResultDto);
                 Assert.NotNull(outcome);
                 Assert.Equal(1, outcome!.Accepted);
@@ -347,7 +397,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
             await using (mcpClient)
             {
                 Dictionary<string, object?> args = new();
-                Task<CallToolResult> waitTask = mcpClient.CallToolAsync("wait_for_batch", args, cancellationToken: cts.Token).AsTask();
+                var waitTask = mcpClient.CallToolAsync("wait_for_batch", args, cancellationToken: cts.Token).AsTask();
 
                 // The tool's generation-aware LatestBatch check closes the window between its
                 // connection and subscription, so a single dispatch must be observed no matter
@@ -376,9 +426,10 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 Assert.True(ReferenceEquals(arrived, waitTask), "wait_for_batch did not observe the headless batch dispatch.");
 
                 var result = await waitTask;
+                // IsError is bool? in the MCP SDK: null (not false) on success.
                 Assert.False(result.IsError == true);
 
-                TextContentBlock block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
                 var parsed = JsonSerializer.Deserialize(block.Text, ParleyJsonContext.Default.ReviewBatchManifest);
                 Assert.NotNull(parsed);
                 Assert.Equal(manifest.BatchId, parsed!.BatchId);
@@ -421,9 +472,9 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 // Combined subscribe + notification registration in one call (protocol-adaptive).
                 await using var subscription = await mcpClient.SubscribeToResourceAsync(
                     ParleyMcpEventMonitor.LatestBatchResourceUri,
-                    (params_, _) =>
+                    (@params, _) =>
                     {
-                        updatedGate.TrySetResult(params_);
+                        updatedGate.TrySetResult(@params);
                         return ValueTask.CompletedTask;
                     },
                     cancellationToken: cts.Token);
@@ -457,7 +508,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 Assert.Equal(ParleyMcpEventMonitor.LatestBatchResourceUri, updateParams.Uri);
 
                 var read = await mcpClient.ReadResourceAsync(ParleyMcpEventMonitor.LatestBatchResourceUri, cancellationToken: cts.Token);
-                TextResourceContents content = Assert.IsType<TextResourceContents>(Assert.Single(read.Contents));
+                var content = Assert.IsType<TextResourceContents>(Assert.Single(read.Contents));
 
                 var payload = JsonSerializer.Deserialize(content.Text, ParleyJsonContext.Default.BatchDispatchedPayload);
                 Assert.NotNull(payload);
@@ -496,14 +547,14 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                     ["quote"] = sentence
                 };
 
-                Stopwatch sw = Stopwatch.StartNew();
-                Task<CallToolResult> askTask = mcpClient.CallToolAsync("ask_question", args, cancellationToken: toolCts.Token).AsTask();
+                var sw = Stopwatch.StartNew();
+                var askTask = mcpClient.CallToolAsync("ask_question", args, cancellationToken: toolCts.Token).AsTask();
 
                 // Let the call reach the server (thread created, tool blocking) before cancelling.
                 await Task.Delay(300, cts.Token);
-                toolCts.Cancel();
+                await toolCts.CancelAsync();
 
-                bool faulted = false;
+                var faulted = false;
 
                 try
                 {
@@ -545,7 +596,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
     /// The client performs the initialize handshake inside CreateAsync; the caller must dispose
     /// the returned client and then call <see cref="StopMcpPairAsync"/> in a finally block.
     /// </summary>
-    private async Task<(Task ServerTask, McpClient Client)> StartMcpPairAsync(
+    private static async Task<(Task ServerTask, McpClient Client)> StartMcpPairAsync(
         CancellationToken ct,
         CliEnvironmentOptions cliOptions,
         McpClientOptions? clientOptions = null)
@@ -553,7 +604,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
         Pipe clientToServer = new(); // client writes -> server reads
         Pipe serverToClient = new(); // server writes -> client reads
 
-        Task serverTask = ParleyMcpServer.RunOnStreamsAsync(
+        var serverTask = ParleyMcpServer.RunOnStreamsAsync(
             clientToServer.Reader.AsStream(),
             serverToClient.Writer.AsStream(),
             cliOptions,
@@ -561,14 +612,14 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
             ct);
 
         StreamClientTransport transport = new(clientToServer.Writer.AsStream(), serverToClient.Reader.AsStream());
-        McpClient mcpClient = await McpClient.CreateAsync(transport, clientOptions, cancellationToken: ct);
+        var mcpClient = await McpClient.CreateAsync(transport, clientOptions, cancellationToken: ct);
 
         return (serverTask, mcpClient);
     }
 
     private static async Task StopMcpPairAsync(CancellationTokenSource cts, Task? serverTask)
     {
-        cts.Cancel();
+        await cts.CancelAsync();
 
         if (serverTask is null)
         {

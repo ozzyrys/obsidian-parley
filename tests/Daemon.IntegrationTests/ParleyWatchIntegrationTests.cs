@@ -5,6 +5,7 @@ using Parley.Core.Models;
 using Parley.Core.Serialization;
 using Parley.Pty;
 using Parley.Server;
+using Parley.Server.Models;
 using Xunit;
 
 namespace Parley.Daemon.IntegrationTests;
@@ -103,7 +104,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         LineCapturingWriter stdout = new();
         using StringWriter stderr = new();
 
-        Task<int> watchTask = WatchRunner.RunAsync(
+        var watchTask = WatchRunner.RunAsync(
             ["--json"],
             stdout,
             stderr,
@@ -131,7 +132,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         Assert.Contains("notes.md", payload.Files, StringComparer.Ordinal);
         Assert.Null(payload.TargetPtySessionId);
 
-        cts.Cancel();
+        await cts.CancelAsync();
 
         try
         {
@@ -184,7 +185,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         LineCapturingWriter stdout = new();
         using StringWriter stderr = new();
 
-        Task<int> watchTask = WatchRunner.RunAsync(
+        var watchTask = WatchRunner.RunAsync(
             ["--json", "--once"],
             stdout,
             stderr,
@@ -217,7 +218,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         Assert.NotNull(payload);
         Assert.Equal(manifest.BatchId, payload!.BatchId);
 
-        cts.Cancel();
+        await cts.CancelAsync();
     }
 
     [Fact]
@@ -245,7 +246,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         LineCapturingWriter stdout = new();
         using StringWriter stderr = new();
 
-        Task<int> watchTask = WatchRunner.RunAsync(
+        var watchTask = WatchRunner.RunAsync(
             ["--json", "--auto-claim"],
             stdout,
             stderr,
@@ -267,7 +268,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
             ParleyJsonContext.Compact.CreateBatchRequest,
             ParleyJsonContext.Default.ReviewBatchManifest);
 
-        Task<string> waitForLine = stdout.WaitForLineAsync(cts.Token);
+        var waitForLine = stdout.WaitForLineAsync(cts.Token);
         var withinWindow = await Task.WhenAny(waitForLine, Task.Delay(TimeSpan.FromSeconds(2), cts.Token));
         Assert.False(
             ReferenceEquals(withinWindow, waitForLine),
@@ -291,7 +292,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         Assert.NotEqual(manifest1.BatchId, payload.BatchId);
         Assert.Null(payload.TargetPtySessionId);
 
-        cts.Cancel();
+        await cts.CancelAsync();
 
         try
         {
@@ -317,7 +318,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         var envFilePath = Path.Combine(tempRoot, "envfile.txt");
 
         // {batch_id} stays for WatchRunner substitution; the $env: lookups read the injected child env.
-        string template =
+        var template =
             $"Add-Content -LiteralPath \"{execLogPath}\" -Value \"start {{batch_id}}\"; " +
             "Start-Sleep -Milliseconds 400; " +
             $"Add-Content -LiteralPath \"{execLogPath}\" -Value \"end {{batch_id}}\"; " +
@@ -328,7 +329,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         LineCapturingWriter stdout = new();
         using StringWriter stderr = new();
 
-        Task<int> watchTask = WatchRunner.RunAsync(
+        var watchTask = WatchRunner.RunAsync(
             ["--exec", template],
             stdout,
             stderr,
@@ -385,7 +386,7 @@ public sealed class ParleyWatchIntegrationTests : IAsyncLifetime
         Assert.Contains($"{manifest1.BatchId}|{vault.VaultId}", envLines, StringComparer.Ordinal);
         Assert.Contains($"{manifest2.BatchId}|{vault.VaultId}", envLines, StringComparer.Ordinal);
 
-        cts.Cancel();
+        await cts.CancelAsync();
 
         try
         {

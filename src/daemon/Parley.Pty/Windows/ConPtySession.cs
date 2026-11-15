@@ -11,10 +11,6 @@ public sealed class ConPtySession : IPtySession
     private const int ReadBufferSize = 16 * 1024;
     private static readonly byte[] CtrlCByte = [0x03];
 
-    private readonly string sessionId;
-    private readonly string vaultId;
-    private readonly string label;
-    private readonly string workingDirectory;
     private readonly Action<IPtySession> onStateChanged;
     private readonly PtyRingBuffer ringBuffer;
     private readonly Thread readerThread;
@@ -23,7 +19,7 @@ public sealed class ConPtySession : IPtySession
     private readonly CancellationToken stoppingToken;
     private readonly SemaphoreSlim inputGate = new(1, 1);
     private readonly SemaphoreSlim injectionGate = new(1, 1);
-    private readonly object lifecycleLock = new();
+    private readonly Lock lifecycleLock = new();
     private Task? disposeTask;
     private Exception? readError;
     private bool outputDisposed;
@@ -37,10 +33,7 @@ public sealed class ConPtySession : IPtySession
     private IntPtr hThread = IntPtr.Zero;
     private IntPtr hJob = IntPtr.Zero;
 
-    private int columns;
-    private int rows;
     private volatile bool isRunning = true;
-    private int? exitCode;
 
     public ConPtySession(
         string sessionId,
@@ -53,15 +46,15 @@ public sealed class ConPtySession : IPtySession
         IReadOnlyDictionary<string, string> environment,
         Action<IPtySession> onStateChanged)
     {
-        this.sessionId = sessionId;
-        this.vaultId = vaultId;
-        this.label = label;
-        this.workingDirectory = workingDirectory;
+        this.SessionId = sessionId;
+        this.VaultId = vaultId;
+        this.Label = label;
+        this.WorkingDirectory = workingDirectory;
         this.onStateChanged = onStateChanged;
         stoppingToken = stoppingCts.Token;
         ringBuffer = new();
-        this.columns = columns;
-        this.rows = rows;
+        this.Columns = columns;
+        this.Rows = rows;
 
         readerThread = new(ReadLoop) { IsBackground = true, Name = $"parley-pty-read-{sessionId}" };
         var readerStarted = false;
@@ -99,14 +92,21 @@ public sealed class ConPtySession : IPtySession
         }
     }
 
-    public string SessionId => sessionId;
-    public string VaultId => vaultId;
-    public string Label => label;
-    public string WorkingDirectory => workingDirectory;
-    public int Columns => columns;
-    public int Rows => rows;
+    public string SessionId { get; }
+
+    public string VaultId { get; }
+
+    public string Label { get; }
+
+    public string WorkingDirectory { get; }
+
+    public int Columns { get; private set; }
+
+    public int Rows { get; private set; }
+
     public bool IsRunning => isRunning;
-    public int? ExitCode => exitCode;
+    public int? ExitCode { get; private set; }
+
     public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
     public CancellationToken Stopping => stoppingToken;
 
@@ -122,7 +122,7 @@ public sealed class ConPtySession : IPtySession
             throw new InvalidOperationException("Failed to create ConPTY pipes.");
         }
 
-        var size = new ConPtyNative.Coord { x = checked((short)columns), y = checked((short)rows) };
+        var size = new ConPtyNative.Coord { x = checked((short)Columns), y = checked((short)Rows) };
 
         var hr = ConPtyNative.CreatePseudoConsole(size, hInputRead, hOutputWrite, 0, out hPseudoConsole);
         if (hr != 0)
@@ -145,7 +145,7 @@ public sealed class ConPtySession : IPtySession
             attributesInitialized = true;
 
             if (!ConPtyNative.UpdateProcThreadAttribute(
-                    attributeList, 0, ConPtyNative.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    attributeList, 0, ConPtyNative.ProcThreadAttributePseudoconsole,
                     hPseudoConsole, (nuint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
             {
                 throw new InvalidOperationException($"UpdateProcThreadAttribute failed (error {ConPtyNative.GetLastWin32Error()}).");
@@ -156,7 +156,7 @@ public sealed class ConPtySession : IPtySession
             (*startupInfo).startInfo.cb = (uint)sizeof(ConPtyNative.StartInfoExW);
             // Explicit null standard handles prevent redirected daemon stdio from
             // bypassing ConPTY; console attachment fills them with console handles.
-            (*startupInfo).startInfo.dwFlags = ConPtyNative.STARTF_USESTDHANDLES;
+            (*startupInfo).startInfo.dwFlags = ConPtyNative.StartfUsestdhandles;
             (*startupInfo).lpAttributeList = attributeList;
 
             var environmentBlock = EnvironmentBuilder.ToWindowsEnvironmentBlock(environment);
@@ -168,8 +168,8 @@ public sealed class ConPtySession : IPtySession
 
                 if (!ConPtyNative.CreateProcessW(
                         null, commandLine, IntPtr.Zero, IntPtr.Zero, false,
-                        ConPtyNative.EXTENDED_STARTUPINFO_PRESENT | ConPtyNative.CREATE_UNICODE_ENVIRONMENT | ConPtyNative.CREATE_SUSPENDED, environmentPtr,
-                        workingDirectory, (IntPtr)startupInfo, (IntPtr)processInfoBuffer))
+                        ConPtyNative.ExtendedStartupinfoPresent | ConPtyNative.CreateUnicodeEnvironment | ConPtyNative.CreateSuspended, environmentPtr,
+                        WorkingDirectory, (IntPtr)startupInfo, (IntPtr)processInfoBuffer))
                 {
                     throw new InvalidOperationException($"CreateProcessW failed for '{commandLine}' (error {ConPtyNative.GetLastWin32Error()}).");
                 }
@@ -188,7 +188,7 @@ public sealed class ConPtySession : IPtySession
 
                 var limits = stackalloc ConPtyNative.JobExtendedLimitInformation[1];
                 *limits = default;
-                (*limits).basicLimitInformation.limitFlags = ConPtyNative.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                (*limits).basicLimitInformation.limitFlags = ConPtyNative.JobObjectLimitKillOnJobClose;
                 if (!ConPtyNative.SetInformationJobObject(hJob, ConPtyNative.JobObjectExtendedLimitInformation, (IntPtr)limits, (uint)sizeof(ConPtyNative.JobExtendedLimitInformation)) ||
                     !ConPtyNative.AssignProcessToJobObject(hJob, hProcess))
                 {
@@ -246,7 +246,7 @@ public sealed class ConPtySession : IPtySession
         {
             if (!ConPtyNative.InitializeProcThreadAttributeList(attributeList, 1, 0, (IntPtr)(&attributeSize)) ||
                 !ConPtyNative.UpdateProcThreadAttribute(
-                    attributeList, 0, ConPtyNative.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    attributeList, 0, ConPtyNative.ProcThreadAttributePseudoconsole,
                     hPseudoConsole, (nuint)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
             {
                 return;
@@ -255,13 +255,13 @@ public sealed class ConPtySession : IPtySession
             var startupInfo = stackalloc ConPtyNative.StartInfoExW[1];
             *startupInfo = default;
             (*startupInfo).startInfo.cb = (uint)sizeof(ConPtyNative.StartInfoExW);
-            (*startupInfo).startInfo.dwFlags = ConPtyNative.STARTF_USESTDHANDLES;
+            (*startupInfo).startInfo.dwFlags = ConPtyNative.StartfUsestdhandles;
             (*startupInfo).lpAttributeList = attributeList;
 
             var processInfoBuffer = stackalloc ConPtyNative.ProcessInfo[1];
             if (!ConPtyNative.CreateProcessW(
                     null, helperCommand, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero,
-                    workingDirectory, (IntPtr)startupInfo, (IntPtr)processInfoBuffer))
+                    WorkingDirectory, (IntPtr)startupInfo, (IntPtr)processInfoBuffer))
             {
                 return;
             }
@@ -355,17 +355,17 @@ public sealed class ConPtySession : IPtySession
     {
         try
         {
-            if (ConPtyNative.WaitForSingleObject(hProcess, ConPtyNative.INFINITE) != 0 || !ConPtyNative.GetExitCodeProcess(hProcess, out var rawCode))
+            if (ConPtyNative.WaitForSingleObject(hProcess, ConPtyNative.Infinite) != 0 || !ConPtyNative.GetExitCodeProcess(hProcess, out var rawCode))
             {
                 throw new Win32Exception(ConPtyNative.GetLastWin32Error(), "Waiting for the ConPTY process failed.");
             }
 
-            exitCode = unchecked((int)rawCode);
+            ExitCode = unchecked((int)rawCode);
             isRunning = false;
             stoppingCts.Cancel();
             ClosePseudoConsole();
             readerThread.Join();
-            ringBuffer.NotifyExited(exitCode);
+            ringBuffer.NotifyExited(ExitCode);
             onStateChanged(this);
             if (readError is not null)
             {
@@ -373,7 +373,7 @@ public sealed class ConPtySession : IPtySession
             }
             else
             {
-                exitedTcs.TrySetResult(exitCode);
+                exitedTcs.TrySetResult(ExitCode);
             }
         }
         catch (Exception exception)
@@ -460,8 +460,8 @@ public sealed class ConPtySession : IPtySession
                 throw new InvalidOperationException($"ResizePseudoConsole failed (HRESULT 0x{hr:X8}).");
             }
 
-            columns = newColumns;
-            rows = newRows;
+            Columns = newColumns;
+            Rows = newRows;
         }
     }
 
@@ -495,7 +495,7 @@ public sealed class ConPtySession : IPtySession
 
             // A stream may already hold this session when DELETE removes it from the manager.
             replaySnapshot = [];
-            onExited?.Invoke(exitCode ?? throw new InvalidOperationException("ConPTY exited without an exit code."));
+            onExited?.Invoke(ExitCode ?? throw new InvalidOperationException("ConPTY exited without an exit code."));
             return default(CancellationTokenRegistration);
         }
     }
@@ -510,13 +510,13 @@ public sealed class ConPtySession : IPtySession
 
     private async Task DisposeCoreAsync()
     {
-        stoppingCts.Cancel();
+        await stoppingCts.CancelAsync();
         try
         {
             // ClosePseudoConsole may block until its output is drained. Run off the
             // request thread and leave the reader and pipe handles alive until EOF.
             ClosePseudoConsole();
-            if (ConPtyNative.WaitForSingleObject(hProcess, 2000) == ConPtyNative.WAIT_TIMEOUT && !ConPtyNative.TerminateProcess(hProcess, 1))
+            if (ConPtyNative.WaitForSingleObject(hProcess, 2000) == ConPtyNative.WaitTimeout && !ConPtyNative.TerminateProcess(hProcess, 1))
             {
                 throw new Win32Exception(ConPtyNative.GetLastWin32Error(), "Terminating the ConPTY process failed.");
             }

@@ -8,6 +8,7 @@ using Parley.Core.Paths;
 using Parley.Core.Serialization;
 using Parley.Core.Skills;
 using Parley.Server;
+using Parley.Server.Models;
 
 namespace Parley.Cli;
 
@@ -75,12 +76,12 @@ public static class CliRunner
             return 0;
         }
 
-        PtyCpSetNative.SetConsoleCP(65001);
+        PtyCpSetNative.SetConsoleCp(65001);
 
         var hOut = PtyCpSetNative.GetStdHandle(-11); // STD_OUTPUT_HANDLE
         if (hOut != IntPtr.Zero && hOut != new IntPtr(-1))
         {
-            PtyCpSetNative.SetConsoleOutputCP(hOut, 65001);
+            PtyCpSetNative.SetConsoleOutputCp(hOut, 65001);
         }
 
         return 0;

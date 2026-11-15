@@ -1,8 +1,6 @@
 using System.Buffers;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
 using Parley.Cli;
 using Parley.Core.Models;
@@ -10,6 +8,7 @@ using Parley.Core.Paths;
 using Parley.Core.Serialization;
 using Parley.Pty;
 using Parley.Server;
+using Parley.Server.Models;
 using Xunit;
 
 namespace Parley.Daemon.IntegrationTests;

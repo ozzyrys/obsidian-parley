@@ -38,9 +38,8 @@ internal static class CliTextFormatter
             return;
         }
 
-        for (var i = 0; i < items.Count; i++)
+        foreach(var dto in items)
         {
-            var dto = items[i];
             var thread = dto.Thread;
             var lineInfo = thread.Anchor is MarkdownTextAnchor md ? $":{md.StartLine}" : string.Empty;
             var status = FormatThreadStatus(thread.Status);

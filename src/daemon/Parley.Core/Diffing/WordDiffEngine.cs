@@ -7,6 +7,85 @@ namespace Parley.Core.Diffing;
 
 public static class WordDiffEngine
 {
+    private sealed class WordWhitespacePunctuationChunker : IChunker
+    {
+        public string[] Chunk(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return [];
+            }
+
+            var tokens = new List<string>(Math.Max(4, text.Length / 4));
+            var i = 0;
+            var len = text.Length;
+
+            while (i < len)
+            {
+                var ch = text[i];
+
+                if (IsWordChar(ch))
+                {
+                    var start = i;
+                    i++;
+
+                    while (i < len && IsWordChar(text[i]))
+                    {
+                        i++;
+                    }
+
+                    tokens.Add(text.Substring(start, i - start));
+                }
+                else if (char.IsWhiteSpace(ch))
+                {
+                    if (ch == '\r' || ch == '\n')
+                    {
+                        if (ch == '\r' && i + 1 < len && text[i + 1] == '\n')
+                        {
+                            tokens.Add("\r\n");
+                            i += 2;
+                        }
+                        else
+                        {
+                            tokens.Add(ch == '\r' ? "\r" : "\n");
+                            i++;
+                        }
+                    }
+                    else
+                    {
+                        var start = i;
+                        i++;
+
+                        while (i < len && char.IsWhiteSpace(text[i]) && text[i] != '\r' && text[i] != '\n')
+                        {
+                            i++;
+                        }
+
+                        tokens.Add(text.Substring(start, i - start));
+                    }
+                }
+                else
+                {
+                    // Surrogate pair or single punctuation/symbol character
+                    if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
+                    {
+                        tokens.Add(text.Substring(i, 2));
+                        i += 2;
+                    }
+                    else
+                    {
+                        tokens.Add(text.Substring(i, 1));
+                        i++;
+                    }
+                }
+            }
+
+            return tokens.ToArray();
+        }
+
+        private static bool IsWordChar(char ch) => char.IsLetterOrDigit(ch) || ch == '_';
+    }
+
     internal static readonly IChunker Tokenizer = new WordWhitespacePunctuationChunker();
 
     public static IReadOnlyList<DiffSpan> ComputeDiff(string oldText, string replacementText)
@@ -108,84 +187,5 @@ public static class WordDiffEngine
             currentKind = kind;
             buffer.Append(token);
         }
-    }
-
-    private sealed class WordWhitespacePunctuationChunker : IChunker
-    {
-        public string[] Chunk(string text)
-        {
-            if (string.IsNullOrEmpty(text))
-            {
-                return [];
-            }
-
-            var tokens = new List<string>(Math.Max(4, text.Length / 4));
-            var i = 0;
-            var len = text.Length;
-
-            while (i < len)
-            {
-                var ch = text[i];
-
-                if (IsWordChar(ch))
-                {
-                    var start = i;
-                    i++;
-
-                    while (i < len && IsWordChar(text[i]))
-                    {
-                        i++;
-                    }
-
-                    tokens.Add(text.Substring(start, i - start));
-                }
-                else if (char.IsWhiteSpace(ch))
-                {
-                    if (ch == '\r' || ch == '\n')
-                    {
-                        if (ch == '\r' && i + 1 < len && text[i + 1] == '\n')
-                        {
-                            tokens.Add("\r\n");
-                            i += 2;
-                        }
-                        else
-                        {
-                            tokens.Add(ch == '\r' ? "\r" : "\n");
-                            i++;
-                        }
-                    }
-                    else
-                    {
-                        var start = i;
-                        i++;
-
-                        while (i < len && char.IsWhiteSpace(text[i]) && text[i] != '\r' && text[i] != '\n')
-                        {
-                            i++;
-                        }
-
-                        tokens.Add(text.Substring(start, i - start));
-                    }
-                }
-                else
-                {
-                    // Surrogate pair or single punctuation/symbol character
-                    if (char.IsHighSurrogate(ch) && i + 1 < len && char.IsLowSurrogate(text[i + 1]))
-                    {
-                        tokens.Add(text.Substring(i, 2));
-                        i += 2;
-                    }
-                    else
-                    {
-                        tokens.Add(text.Substring(i, 1));
-                        i++;
-                    }
-                }
-            }
-
-            return tokens.ToArray();
-        }
-
-        private static bool IsWordChar(char ch) => char.IsLetterOrDigit(ch) || ch == '_';
     }
 }

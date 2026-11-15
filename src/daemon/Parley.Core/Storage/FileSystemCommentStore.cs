@@ -12,50 +12,15 @@ public interface ICommentStore
 {
     Task<VaultRegistryDocument> ReadVaultRegistryAsync(CancellationToken cancellationToken = default);
     Task WriteVaultRegistryAsync(VaultRegistryDocument document, CancellationToken cancellationToken = default);
-    Task<TResult> UpdateVaultRegistryAsync<TResult>(
-        Func<VaultRegistryDocument, (VaultRegistryDocument Updated, TResult Result)> mutator,
-        CancellationToken cancellationToken = default);
-    Task<FileThreadsDocument?> ReadFileThreadsAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        CancellationToken cancellationToken = default);
-
-    Task WriteFileThreadsAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        FileThreadsDocument document,
-        CancellationToken cancellationToken = default);
-
-    Task DeleteFileThreadsAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<FileThreadsDocument>> ReadAllVaultDocumentsAsync(
-        VaultRegistrationEntry vault,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<(string OldFilePath, string NewFilePath)>> RenamePathAsync(
-        VaultRegistrationEntry vault,
-        string normalizedOldPath,
-        string normalizedNewPath,
-        CancellationToken cancellationToken = default);
-
-    Task WriteBatchManifestAsync(
-        string vaultId,
-        ReviewBatchManifest manifest,
-        CancellationToken cancellationToken = default);
-
-    Task<ReviewBatchManifest?> ReadBatchManifestAsync(
-        string vaultId,
-        string batchId,
-        CancellationToken cancellationToken = default);
-
-    Task<SemaphoreSlim> AcquireFileGateAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        CancellationToken cancellationToken = default);
-
+    Task<TResult> UpdateVaultRegistryAsync<TResult>(Func<VaultRegistryDocument, (VaultRegistryDocument Updated, TResult Result)> mutator, CancellationToken cancellationToken = default);
+    Task<FileThreadsDocument?> ReadFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default);
+    Task WriteFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, FileThreadsDocument document, CancellationToken cancellationToken = default);
+    Task DeleteFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FileThreadsDocument>> ReadAllVaultDocumentsAsync(VaultRegistrationEntry vault, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<(string OldFilePath, string NewFilePath)>> RenamePathAsync(VaultRegistrationEntry vault, string normalizedOldPath, string normalizedNewPath, CancellationToken cancellationToken = default);
+    Task WriteBatchManifestAsync(string vaultId, ReviewBatchManifest manifest, CancellationToken cancellationToken = default);
+    Task<ReviewBatchManifest?> ReadBatchManifestAsync(string vaultId, string batchId, CancellationToken cancellationToken = default);
+    Task<SemaphoreSlim> AcquireFileGateAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default);
     void CleanStaleTempFiles(TimeSpan? maxAge = null, string? extraRoot = null);
 }
 
@@ -68,8 +33,6 @@ public sealed class FileSystemCommentStore : ICommentStore
     private readonly string appDataRoot;
     private readonly SemaphoreSlim registryGate = new(1, 1);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> fileGates = new(PathKeyComparer);
-
-    public string AppDataRoot => appDataRoot;
 
     public FileSystemCommentStore(string? appDataRoot = null, bool cleanStaleTempFilesOnInit = true)
     {
@@ -85,6 +48,7 @@ public sealed class FileSystemCommentStore : ICommentStore
     {
         var path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
         await registryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         try
         {
             if (!File.Exists(path))
@@ -108,6 +72,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         var path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
 
         await registryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         try
         {
             await AtomicWriteJsonAsync(path, document, ParleyJsonContext.Default.VaultRegistryDocument, cancellationToken).ConfigureAwait(false);
@@ -118,14 +83,13 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
     }
 
-    public async Task<TResult> UpdateVaultRegistryAsync<TResult>(
-        Func<VaultRegistryDocument, (VaultRegistryDocument Updated, TResult Result)> mutator,
-        CancellationToken cancellationToken = default)
+    public async Task<TResult> UpdateVaultRegistryAsync<TResult>(Func<VaultRegistryDocument, (VaultRegistryDocument Updated, TResult Result)> mutator, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(mutator);
         var path = ParleyPaths.GetVaultRegistryPath(appDataRoot);
 
         await registryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
         try
         {
             VaultRegistryDocument current;
@@ -152,10 +116,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
     }
 
-    public async Task<SemaphoreSlim> AcquireFileGateAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        CancellationToken cancellationToken = default)
+    public async Task<SemaphoreSlim> AcquireFileGateAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default)
     {
         var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
         var gate = fileGates.GetOrAdd(sidecarPath, static _ => new(1, 1));
@@ -164,10 +125,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         return gate;
     }
 
-    public async Task<FileThreadsDocument?> ReadFileThreadsAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        CancellationToken cancellationToken = default)
+    public async Task<FileThreadsDocument?> ReadFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default)
     {
         var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
 
@@ -181,21 +139,14 @@ public sealed class FileSystemCommentStore : ICommentStore
         return JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.FileThreadsDocument);
     }
 
-    public async Task WriteFileThreadsAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        FileThreadsDocument document,
-        CancellationToken cancellationToken = default)
+    public async Task WriteFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, FileThreadsDocument document, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
         var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
         await AtomicWriteJsonAsync(sidecarPath, document, ParleyJsonContext.Default.FileThreadsDocument, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task DeleteFileThreadsAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelativePath,
-        CancellationToken cancellationToken = default)
+    public Task DeleteFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
@@ -208,9 +159,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         return Task.CompletedTask;
     }
 
-    public async Task<IReadOnlyList<FileThreadsDocument>> ReadAllVaultDocumentsAsync(
-        VaultRegistrationEntry vault,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<FileThreadsDocument>> ReadAllVaultDocumentsAsync(VaultRegistrationEntry vault, CancellationToken cancellationToken = default)
     {
         var rootDir = ResolveThreadsRootDirectory(vault);
 
@@ -232,6 +181,7 @@ public sealed class FileSystemCommentStore : ICommentStore
 
             var gate = fileGates.GetOrAdd(Path.GetFullPath(file), static _ => new(1, 1));
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
             try
             {
                 if (!File.Exists(file))
@@ -258,11 +208,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         return documents;
     }
 
-    public async Task<IReadOnlyList<(string OldFilePath, string NewFilePath)>> RenamePathAsync(
-        VaultRegistrationEntry vault,
-        string normalizedOldPath,
-        string normalizedNewPath,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<(string OldFilePath, string NewFilePath)>> RenamePathAsync(VaultRegistrationEntry vault, string normalizedOldPath, string normalizedNewPath, CancellationToken cancellationToken = default)
     {
         var relocated = new List<(string OldFilePath, string NewFilePath)>();
 
@@ -293,22 +239,21 @@ public sealed class FileSystemCommentStore : ICommentStore
 
         foreach (var doc in existingDocs)
         {
-            if (doc.FilePath.StartsWith(oldPrefix, StringComparison.Ordinal))
+            if(!doc.FilePath.StartsWith(oldPrefix, StringComparison.Ordinal))
             {
-                var suffix = doc.FilePath.Substring(oldPrefix.Length);
-                var mappedNew = ParleyPaths.NormalizeVaultRelativePath(string.Concat(normalizedNewPath, "/", suffix));
-                await RelocateSingleSidecarAsync(vault, doc.FilePath, mappedNew, cancellationToken).ConfigureAwait(false);
-                relocated.Add((doc.FilePath, mappedNew));
+                continue;
             }
+
+            var suffix = doc.FilePath[oldPrefix.Length..];
+            var mappedNew = ParleyPaths.NormalizeVaultRelativePath(string.Concat(normalizedNewPath, "/", suffix));
+            await RelocateSingleSidecarAsync(vault, doc.FilePath, mappedNew, cancellationToken).ConfigureAwait(false);
+            relocated.Add((doc.FilePath, mappedNew));
         }
 
         return relocated;
     }
 
-    public async Task WriteBatchManifestAsync(
-        string vaultId,
-        ReviewBatchManifest manifest,
-        CancellationToken cancellationToken = default)
+    public async Task WriteBatchManifestAsync(string vaultId, ReviewBatchManifest manifest, CancellationToken cancellationToken = default)
     {
         ParleyPaths.ValidateIdentifier(vaultId, nameof(vaultId));
         ParleyPaths.ValidateIdentifier(manifest.BatchId, nameof(manifest.BatchId));
@@ -317,10 +262,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         await AtomicWriteJsonAsync(batchPath, manifest, ParleyJsonContext.Default.ReviewBatchManifest, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<ReviewBatchManifest?> ReadBatchManifestAsync(
-        string vaultId,
-        string batchId,
-        CancellationToken cancellationToken = default)
+    public async Task<ReviewBatchManifest?> ReadBatchManifestAsync(string vaultId, string batchId, CancellationToken cancellationToken = default)
     {
         ParleyPaths.ValidateIdentifier(vaultId, nameof(vaultId));
         ParleyPaths.ValidateIdentifier(batchId, nameof(batchId));
@@ -354,15 +296,6 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
     }
 
-    public string ResolveSidecarPath(VaultRegistrationEntry vault, string rawOrNormalizedRelativePath)
-    {
-        var normalizedRel = ParleyPaths.NormalizeVaultRelativePath(rawOrNormalizedRelativePath);
-        var sidecarRel = normalizedRel + SidecarSuffix;
-        var root = ResolveThreadsRootDirectory(vault);
-
-        return ParleyPaths.EnsureInsideRoot(root, sidecarRel);
-    }
-
     public string ResolveThreadsRootDirectory(VaultRegistrationEntry vault)
     {
         var rawRoot = vault.StorageMode switch
@@ -376,10 +309,7 @@ public sealed class FileSystemCommentStore : ICommentStore
         return ParleyPaths.NormalizeCanonicalDirectoryPath(rawRoot);
     }
 
-    public static async Task AtomicWriteBytesAsync(
-        string targetPath,
-        ReadOnlyMemory<byte> content,
-        CancellationToken cancellationToken = default)
+    public static async Task AtomicWriteBytesAsync(string targetPath, ReadOnlyMemory<byte> content, CancellationToken cancellationToken = default)
     {
         var fullTarget = Path.GetFullPath(targetPath);
         var directory = Path.GetDirectoryName(fullTarget);
@@ -413,32 +343,84 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
     }
 
-    public static Task AtomicWriteTextAsync(
-        string targetPath,
-        string content,
-        CancellationToken cancellationToken = default)
+    public static Task AtomicWriteTextAsync(string targetPath, string content, CancellationToken cancellationToken = default)
     {
         var utf8NoBom = Encoding.UTF8.GetBytes(content);
 
         return AtomicWriteBytesAsync(targetPath, utf8NoBom, cancellationToken);
     }
 
-    private static Task AtomicWriteJsonAsync<T>(
-        string targetPath,
-        T value,
-        JsonTypeInfo<T> typeInfo,
-        CancellationToken cancellationToken)
+    private static Task AtomicWriteJsonAsync<T>(string targetPath, T value, JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)
     {
         var utf8Json = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
 
         return AtomicWriteBytesAsync(targetPath, utf8Json, cancellationToken);
     }
 
-    private async Task RelocateSingleSidecarAsync(
-        VaultRegistrationEntry vault,
-        string oldRelPath,
-        string newRelPath,
-        CancellationToken cancellationToken)
+    private static bool IsIgnoredVaultSubpath(string vaultRoot, string candidateFile)
+    {
+        var rel = Path.GetRelativePath(vaultRoot, candidateFile).Replace('\\', '/');
+
+        return rel.StartsWith(".git/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("node_modules/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(".obsidian/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void CleanTempFilesUnderDirectory(string rootDir, DateTime cutoffUtc)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(rootDir, "*.tmp.*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    var lastWriteUtc = File.GetLastWriteTimeUtc(file);
+
+                    if (lastWriteUtc <= cutoffUtc)
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch (IOException)
+                {
+                    // Ignore locked active temp file
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort temp cleanup
+        }
+    }
+
+    private string ResolveSidecarPath(VaultRegistrationEntry vault, string rawOrNormalizedRelativePath)
+    {
+        var normalizedRel = ParleyPaths.NormalizeVaultRelativePath(rawOrNormalizedRelativePath);
+        var sidecarRel = normalizedRel + SidecarSuffix;
+        var root = ResolveThreadsRootDirectory(vault);
+
+        return ParleyPaths.EnsureInsideRoot(root, sidecarRel);
+    }
+
+    private async Task RelocateSingleSidecarAsync(VaultRegistrationEntry vault, string oldRelPath, string newRelPath, CancellationToken cancellationToken)
     {
         var oldSidecar = ResolveSidecarPath(vault, oldRelPath);
         var newSidecar = ResolveSidecarPath(vault, newRelPath);
@@ -498,60 +480,6 @@ public sealed class FileSystemCommentStore : ICommentStore
         finally
         {
             firstGate.Release();
-        }
-    }
-
-    private static bool IsIgnoredVaultSubpath(string vaultRoot, string candidateFile)
-    {
-        var rel = Path.GetRelativePath(vaultRoot, candidateFile).Replace('\\', '/');
-
-        return rel.StartsWith(".git/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("node_modules/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith(".obsidian/", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static void CleanTempFilesUnderDirectory(string rootDir, DateTime cutoffUtc)
-    {
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(rootDir, "*.tmp.*", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    var lastWriteUtc = File.GetLastWriteTimeUtc(file);
-
-                    if (lastWriteUtc <= cutoffUtc)
-                    {
-                        File.Delete(file);
-                    }
-                }
-                catch (IOException)
-                {
-                    // Ignore locked active temp file
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryDeleteQuietly(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch
-        {
-            // Best-effort temp cleanup
         }
     }
 }

@@ -10,8 +10,8 @@ namespace Parley.Server.Security;
 
 public sealed class LoopbackAuthMiddleware
 {
-    public const string AllowedOrigin = "app://obsidian.md";
-    public const string WebSocketSubProtocol = "parley.v1";
+    private const string AllowedOrigin = "app://obsidian.md";
+    private const string WebSocketSubProtocol = "parley.v1";
     public const string SelectedWsProtocolItemKey = "Parley.SelectedWsProtocol";
 
     private const string BearerHeaderPrefix = "Bearer ";
@@ -137,11 +137,7 @@ public sealed class LoopbackAuthMiddleware
         }
     }
 
-    private static async Task WriteErrorAsync(
-        HttpContext context,
-        int statusCode,
-        string message,
-        string code)
+    private static async Task WriteErrorAsync(HttpContext context, int statusCode, string message, string code)
     {
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/json; charset=utf-8";

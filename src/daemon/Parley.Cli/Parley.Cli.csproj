@@ -4,6 +4,9 @@
     <RootNamespace>Parley.Cli</RootNamespace>
     <AssemblyName>parley</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- MEAI001: AIParameterName is [Experimental] in Microsoft.Extensions.AI.Abstractions 10.11; required to pin MCP tool
+         parameter wire names (snake_case) that predate the camelCase C# rename. -->
+    <NoWarn>MEAI001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Parley.Core\Parley.Core.csproj" />

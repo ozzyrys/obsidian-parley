@@ -14,13 +14,7 @@ public static class WatchRunner
 {
     private const int MaxSeenBatches = 2048;
 
-    public static async Task<int> RunAsync(
-        string[] args,
-        TextWriter stdout,
-        TextWriter stderr,
-        CliEnvironmentOptions? options,
-        CancellationToken ct,
-        Action<long>? onConnectedCallback = null)
+    public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CliEnvironmentOptions? options, CancellationToken ct, Action<long>? onConnectedCallback = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(stdout);
@@ -173,15 +167,7 @@ public static class WatchRunner
         return exitCode;
     }
 
-    private static async Task PumpEventsAsync(
-        DaemonClient client,
-        string vaultId,
-        long? initialSinceSeq,
-        bool autoClaim,
-        bool once,
-        Action<long>? onConnectedCallback,
-        ChannelWriter<BatchDispatchedPayload> writer,
-        CancellationToken ct)
+    private static async Task PumpEventsAsync(DaemonClient client, string vaultId, long? initialSinceSeq, bool autoClaim, bool once, Action<long>? onConnectedCallback, ChannelWriter<BatchDispatchedPayload> writer, CancellationToken ct)
     {
         HashSet<string> seenSet = new(StringComparer.Ordinal);
         Queue<string> seenOrder = [];
@@ -249,11 +235,7 @@ public static class WatchRunner
         }
     }
 
-    private static async Task<BatchDispatchedPayload?> ResolveBatchPayloadAsync(
-        DaemonClient client,
-        string vaultId,
-        DomainEventEnvelope envelope,
-        CancellationToken ct)
+    private static async Task<BatchDispatchedPayload?> ResolveBatchPayloadAsync(DaemonClient client, string vaultId, DomainEventEnvelope envelope, CancellationToken ct)
     {
         if (envelope.Payload is { ValueKind: JsonValueKind.Object } payloadElement)
         {
@@ -283,7 +265,7 @@ public static class WatchRunner
         {
             // The batch may have been pruned between dispatch and replay — skip it instead of
             // faulting the whole event pump.
-            Console.Error.WriteLine($"watch: skipping batch {envelope.BatchId}: manifest unavailable ({ex.Message})");
+            await Console.Error.WriteLineAsync($"watch: skipping batch {envelope.BatchId}: manifest unavailable ({ex.Message})");
             return null;
         }
 
@@ -299,16 +281,7 @@ public static class WatchRunner
         };
     }
 
-    private static async Task<int> ExecuteBatchCommandAsync(
-        string commandTemplate,
-        BatchDispatchedPayload batch,
-        string vaultId,
-        string workingDirectory,
-        DaemonClient client,
-        bool redirectStdoutToStderr,
-        TextWriter stdout,
-        TextWriter stderr,
-        CancellationToken ct)
+    private static async Task<int> ExecuteBatchCommandAsync(string commandTemplate, BatchDispatchedPayload batch, string vaultId, string workingDirectory, DaemonClient client, bool redirectStdoutToStderr, TextWriter stdout, TextWriter stderr, CancellationToken ct)
     {
         ParleyPaths.ValidateIdentifier(batch.BatchId, "batch_id");
         var command = commandTemplate.Replace("{batch_id}", batch.BatchId, StringComparison.Ordinal);

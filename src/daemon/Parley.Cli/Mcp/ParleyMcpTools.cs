@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.Extensions.AI;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using Parley.Core;
@@ -17,6 +18,15 @@ public sealed record ParleyMcpSessionContext(
 [McpServerToolType]
 public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
 {
+    private sealed class TrackedReviewItem(string threadId, string filePath, string suggestionId, HashSet<string> baselineMessageIds)
+    {
+        public string ThreadId { get; } = threadId;
+        public string FilePath { get; set; } = filePath;
+        public string SuggestionId { get; } = suggestionId;
+        public HashSet<string> BaselineMessageIds { get; } = baselineMessageIds;
+        public RequestReviewItemOutcomeDto? Outcome { get; set; }
+    }
+
     private DaemonClient Client => session.Client;
     private string VaultId => session.VaultId;
     private ParleyMcpEventMonitor Monitor => session.Monitor;
@@ -24,19 +34,19 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "get_review_batch", ReadOnly = true)]
     [Description("Read all anchored quotes, numbered surrounding line context, conversation history, and any annotated image paths for a dispatched review batch.")]
     public async Task<string> GetReviewBatchAsync(
-        [Description("Batch identifier (e.g. bat_...).")] string batch_id,
-        [Description("Surrounding lines of markdown context before and after each anchor (0..200).")] int context_lines = 8,
+        [AIParameterName("batch_id"), Description("Batch identifier (e.g. bat_...).")] string batchId,
+        [AIParameterName("context_lines"), Description("Surrounding lines of markdown context before and after each anchor (0..200).")] int contextLines = 8,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(batch_id))
+        if (string.IsNullOrWhiteSpace(batchId))
         {
             throw new McpException("[validation_error] Parameter 'batch_id' is required.");
         }
 
         return await InvokeDaemonAsync(async () =>
         {
-            var clamped = Math.Clamp(context_lines, 0, 200);
-            var manifest = await Client.GetBatchAsync(VaultId, batch_id, clamped, ct).ConfigureAwait(false);
+            var clamped = Math.Clamp(contextLines, 0, 200);
+            var manifest = await Client.GetBatchAsync(VaultId, batchId, clamped, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(manifest, ParleyJsonContext.Default.ReviewBatchManifest);
         }).ConfigureAwait(false);
     }
@@ -44,14 +54,14 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "list_threads", ReadOnly = true)]
     [Description("List comment threads in the vault, optionally filtered by vault-relative file path, status (open, resolved, all), or pending agent replies.")]
     public async Task<string> ListThreadsAsync(
-        [Description("Optional vault-relative file path filter.")] string? file = null,
-        [Description("Optional status filter: open, resolved, or all.")] string? status = null,
-        [Description("When true, return only threads awaiting an agent reply.")] bool pending_only = false,
+        [AIParameterName("file"), Description("Optional vault-relative file path filter.")] string? file = null,
+        [AIParameterName("status"), Description("Optional status filter: open, resolved, or all.")] string? status = null,
+        [AIParameterName("pending_only"), Description("When true, return only threads awaiting an agent reply.")] bool pendingOnly = false,
         CancellationToken ct = default)
     {
         return await InvokeDaemonAsync(async () =>
         {
-            var threads = await Client.ListThreadsAsync(VaultId, file, status, pending_only, ct).ConfigureAwait(false);
+            var threads = await Client.ListThreadsAsync(VaultId, file, status, pendingOnly, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(threads, ParleyJsonContext.Default.IReadOnlyListThreadSummaryDto);
         }).ConfigureAwait(false);
     }
@@ -59,19 +69,19 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "get_thread", ReadOnly = true)]
     [Description("Fetch a single comment thread by ID along with its anchor, conversation messages, suggestion diff, and surrounding line context.")]
     public async Task<string> GetThreadAsync(
-        [Description("Thread identifier (e.g. thr_...).")] string thread_id,
-        [Description("Surrounding lines of markdown context before and after the anchor (0..200).")] int context_lines = 12,
+        [AIParameterName("thread_id"), Description("Thread identifier (e.g. thr_...).")] string threadId,
+        [AIParameterName("context_lines"), Description("Surrounding lines of markdown context before and after the anchor (0..200).")] int contextLines = 12,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(thread_id))
+        if (string.IsNullOrWhiteSpace(threadId))
         {
             throw new McpException("[validation_error] Parameter 'thread_id' is required.");
         }
 
         return await InvokeDaemonAsync(async () =>
         {
-            var clamped = Math.Clamp(context_lines, 0, 200);
-            var thread = await Client.GetThreadAsync(VaultId, thread_id, clamped, ct).ConfigureAwait(false);
+            var clamped = Math.Clamp(contextLines, 0, 200);
+            var thread = await Client.GetThreadAsync(VaultId, threadId, clamped, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(thread, ParleyJsonContext.Default.ThreadSummaryDto);
         }).ConfigureAwait(false);
     }
@@ -79,12 +89,12 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "reply_thread")]
     [Description("Post an agent reply comment to an existing vault comment thread without modifying the underlying vault file.")]
     public async Task<string> ReplyThreadAsync(
-        [Description("Thread identifier (e.g. thr_...).")] string thread_id,
-        [Description("Markdown reply body.")] string body,
-        [Description("Agent display name.")] string author_name = "agent",
+        [AIParameterName("thread_id"), Description("Thread identifier (e.g. thr_...).")] string threadId,
+        [AIParameterName("body"), Description("Markdown reply body.")] string body,
+        [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(thread_id))
+        if (string.IsNullOrWhiteSpace(threadId))
         {
             throw new McpException("[validation_error] Parameter 'thread_id' is required.");
         }
@@ -99,12 +109,12 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             AddCommentRequest request = new()
             {
                 AuthorRole = AuthorRole.Agent,
-                AuthorName = string.IsNullOrWhiteSpace(author_name) ? "agent" : author_name,
+                AuthorName = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName,
                 Body = body,
                 PendingState = PendingState.Idle
             };
 
-            var updated = await Client.AddCommentAsync(VaultId, thread_id, request, ct).ConfigureAwait(false);
+            var updated = await Client.AddCommentAsync(VaultId, threadId, request, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         }).ConfigureAwait(false);
     }
@@ -112,18 +122,18 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "suggest_edit")]
     [Description("Attach an inline replacement suggestion to an existing markdown_text comment thread so the user can review and accept/reject the diff in Obsidian.")]
     public async Task<string> SuggestEditAsync(
-        [Description("Thread identifier (e.g. thr_...).")] string thread_id,
-        [Description("Exact replacement text for the thread's anchored quote span only.")] string replacement_text,
-        [Description("Optional short rationale message explaining the proposed edit.")] string? rationale = null,
-        [Description("Agent display name.")] string author_name = "agent",
+        [AIParameterName("thread_id"), Description("Thread identifier (e.g. thr_...).")] string threadId,
+        [AIParameterName("replacement_text"), Description("Exact replacement text for the thread's anchored quote span only.")] string replacementText,
+        [AIParameterName("rationale"), Description("Optional short rationale message explaining the proposed edit.")] string? rationale = null,
+        [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(thread_id))
+        if (string.IsNullOrWhiteSpace(threadId))
         {
             throw new McpException("[validation_error] Parameter 'thread_id' is required.");
         }
 
-        if (replacement_text is null)
+        if (replacementText is null)
         {
             throw new McpException("[validation_error] Parameter 'replacement_text' is required.");
         }
@@ -132,12 +142,12 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         {
             AddSuggestionRequest request = new()
             {
-                AuthorName = string.IsNullOrWhiteSpace(author_name) ? "agent" : author_name,
-                ReplacementText = replacement_text,
+                AuthorName = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName,
+                ReplacementText = replacementText,
                 Body = rationale
             };
 
-            var updated = await Client.AddSuggestionAsync(VaultId, thread_id, request, ct).ConfigureAwait(false);
+            var updated = await Client.AddSuggestionAsync(VaultId, threadId, request, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         }).ConfigureAwait(false);
     }
@@ -145,19 +155,19 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "create_thread")]
     [Description("Create a new agent-authored comment thread anchored to a markdown quote, Excalidraw element IDs, image region, or whole file, optionally including an inline edit suggestion.")]
     public async Task<string> CreateThreadAsync(
-        [Description("Vault-relative file path.")] string file_path,
-        [Description("Initial comment body.")] string body,
-        [Description("Exact substring in the markdown file to anchor to.")] string? quote = null,
-        [Description("Optional text immediately preceding quote to disambiguate duplicates.")] string? prefix = null,
-        [Description("Optional text immediately following quote to disambiguate duplicates.")] string? suffix = null,
-        [Description("Optional 1-based line number hint.")] int? line_hint = null,
-        [Description("Comma-separated Excalidraw element IDs when anchoring to an .excalidraw.md diagram.")] string? elements = null,
-        [Description("Normalized 'x,y,w,h' coordinates when anchoring to an image region.")] string? region = null,
-        [Description("Optional inline replacement text when anchoring to a markdown quote.")] string? suggested_replacement = null,
-        [Description("Agent display name.")] string author_name = "agent",
+        [AIParameterName("file_path"), Description("Vault-relative file path.")] string filePath,
+        [AIParameterName("body"), Description("Initial comment body.")] string body,
+        [AIParameterName("quote"), Description("Exact substring in the markdown file to anchor to.")] string? quote = null,
+        [AIParameterName("prefix"), Description("Optional text immediately preceding quote to disambiguate duplicates.")] string? prefix = null,
+        [AIParameterName("suffix"), Description("Optional text immediately following quote to disambiguate duplicates.")] string? suffix = null,
+        [AIParameterName("line_hint"), Description("Optional 1-based line number hint.")] int? lineHint = null,
+        [AIParameterName("elements"), Description("Comma-separated Excalidraw element IDs when anchoring to an .excalidraw.md diagram.")] string? elements = null,
+        [AIParameterName("region"), Description("Normalized 'x,y,w,h' coordinates when anchoring to an image region.")] string? region = null,
+        [AIParameterName("suggested_replacement"), Description("Optional inline replacement text when anchoring to a markdown quote.")] string? suggestedReplacement = null,
+        [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(file_path))
+        if (string.IsNullOrWhiteSpace(filePath))
         {
             throw new McpException("[validation_error] Parameter 'file_path' is required.");
         }
@@ -173,17 +183,17 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
 
             CreateThreadRequest request = new()
             {
-                FilePath = file_path,
+                FilePath = filePath,
                 Anchor = explicitAnchor,
                 Quote = quote,
                 Prefix = prefix,
                 Suffix = suffix,
-                LineHint = line_hint,
+                LineHint = lineHint,
                 AuthorRole = AuthorRole.Agent,
-                AuthorName = string.IsNullOrWhiteSpace(author_name) ? "agent" : author_name,
+                AuthorName = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName,
                 Body = body,
                 PendingState = PendingState.Idle,
-                SuggestedReplacement = suggested_replacement
+                SuggestedReplacement = suggestedReplacement
             };
 
             var created = await Client.CreateThreadAsync(VaultId, request, ct).ConfigureAwait(false);
@@ -194,13 +204,13 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "resolve_thread")]
     [Description("Resolve or reopen an agent-created comment thread. The daemon rejects resolving threads that were originally created by the user.")]
     public async Task<string> ResolveThreadAsync(
-        [Description("Thread identifier (e.g. thr_...).")] string thread_id,
-        [Description("True to resolve the thread, false to reopen it.")] bool resolved = true,
-        [Description("Optional closing note appended to the thread.")] string? closing_body = null,
-        [Description("Agent display name.")] string author_name = "agent",
+        [AIParameterName("thread_id"), Description("Thread identifier (e.g. thr_...).")] string threadId,
+        [AIParameterName("resolved"), Description("True to resolve the thread, false to reopen it.")] bool resolved = true,
+        [AIParameterName("closing_body"), Description("Optional closing note appended to the thread.")] string? closingBody = null,
+        [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(thread_id))
+        if (string.IsNullOrWhiteSpace(threadId))
         {
             throw new McpException("[validation_error] Parameter 'thread_id' is required.");
         }
@@ -211,11 +221,11 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             {
                 Resolved = resolved,
                 AuthorRole = AuthorRole.Agent,
-                AuthorName = string.IsNullOrWhiteSpace(author_name) ? "agent" : author_name,
-                ClosingBody = closing_body
+                AuthorName = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName,
+                ClosingBody = closingBody
             };
 
-            var updated = await Client.ResolveThreadAsync(VaultId, thread_id, request, ct).ConfigureAwait(false);
+            var updated = await Client.ResolveThreadAsync(VaultId, threadId, request, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         }).ConfigureAwait(false);
     }
@@ -223,14 +233,14 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "ask_question")]
     [Description("Post an agent question on an existing thread or a new anchored passage, notify the user in Obsidian with a clickable toast, and block until the user replies in-thread (or resolves/deletes the thread).")]
     public async Task<string> AskQuestionAsync(
-        [Description("Question text to ask the user.")] string body,
-        [Description("Existing thread ID to append the question to. Provide either thread_id or file_path.")] string? thread_id = null,
-        [Description("Vault-relative file path when creating a new question thread.")] string? file_path = null,
-        [Description("Optional exact markdown substring to anchor a new question thread to.")] string? quote = null,
-        [Description("Optional text preceding quote to disambiguate duplicates.")] string? prefix = null,
-        [Description("Optional text following quote to disambiguate duplicates.")] string? suffix = null,
-        [Description("Optional 1-based line number hint.")] int? line_hint = null,
-        [Description("Agent display name.")] string author_name = "agent",
+        [AIParameterName("body"), Description("Question text to ask the user.")] string body,
+        [AIParameterName("thread_id"), Description("Existing thread ID to append the question to. Provide either thread_id or file_path.")] string? threadId = null,
+        [AIParameterName("file_path"), Description("Vault-relative file path when creating a new question thread.")] string? filePath = null,
+        [AIParameterName("quote"), Description("Optional exact markdown substring to anchor a new question thread to.")] string? quote = null,
+        [AIParameterName("prefix"), Description("Optional text preceding quote to disambiguate duplicates.")] string? prefix = null,
+        [AIParameterName("suffix"), Description("Optional text following quote to disambiguate duplicates.")] string? suffix = null,
+        [AIParameterName("line_hint"), Description("Optional 1-based line number hint.")] int? lineHint = null,
+        [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(body))
@@ -238,8 +248,8 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             throw new McpException("[validation_error] Parameter 'body' must not be empty.");
         }
 
-        var hasThreadId = !string.IsNullOrWhiteSpace(thread_id);
-        var hasFilePath = !string.IsNullOrWhiteSpace(file_path);
+        var hasThreadId = !string.IsNullOrWhiteSpace(threadId);
+        var hasFilePath = !string.IsNullOrWhiteSpace(filePath);
 
         if (!hasThreadId && !hasFilePath)
         {
@@ -251,14 +261,14 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             await Monitor.EnsureConnectedAsync(ct).ConfigureAwait(false);
             using var sub = Monitor.SubscribeEvents();
 
-            var resolvedAuthor = string.IsNullOrWhiteSpace(author_name) ? "agent" : author_name;
+            var resolvedAuthor = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName;
             ThreadSummaryDto posted;
 
             if (hasThreadId)
             {
                 posted = await Client.AddCommentAsync(
                     VaultId,
-                    thread_id!,
+                    threadId!,
                     new()
                     {
                         AuthorRole = AuthorRole.Agent,
@@ -275,11 +285,11 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
                     VaultId,
                     new()
                     {
-                        FilePath = file_path!,
+                        FilePath = filePath!,
                         Quote = quote,
                         Prefix = prefix,
                         Suffix = suffix,
-                        LineHint = line_hint,
+                        LineHint = lineHint,
                         AuthorRole = AuthorRole.Agent,
                         AuthorName = resolvedAuthor,
                         Body = body,
@@ -334,8 +344,8 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "request_review")]
     [Description("Submit one or more inline edit suggestions and block until the user clicks Accept or Reject (or replies with counter-feedback) on every item in Obsidian.")]
     public async Task<string> RequestReviewAsync(
-        [Description("Non-empty list of inline suggestion items to submit for review.")] IReadOnlyList<RequestReviewItemInput> items,
-        [Description("Agent display name.")] string author_name = "agent",
+        [AIParameterName("items"), Description("Non-empty list of inline suggestion items to submit for review.")] IReadOnlyList<RequestReviewItemInput> items,
+        [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
         CancellationToken ct = default)
     {
         if (items is null || items.Count == 0)
@@ -366,7 +376,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             await Monitor.EnsureConnectedAsync(ct).ConfigureAwait(false);
             using var sub = Monitor.SubscribeEvents();
 
-            var resolvedAuthor = string.IsNullOrWhiteSpace(author_name) ? "agent" : author_name;
+            var resolvedAuthor = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName;
             List<TrackedReviewItem> tracked = new(items.Count);
 
             foreach (var item in items)
@@ -499,20 +509,20 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     [McpServerTool(Name = "wait_for_batch", ReadOnly = true)]
     [Description("Block on the live vault event stream until the next review batch is dispatched by the user in Obsidian, then return the full batch manifest. Returns immediately if a batch was already dispatched since this server connected.")]
     public async Task<string> WaitForBatchAsync(
-        [Description("When true, ignore batches targeted at a specific terminal PTY session and only return headless batches.")] bool headless_only = true,
-        [Description("Surrounding lines of markdown context before and after each anchor (0..200).")] int context_lines = 8,
+        [AIParameterName("headless_only"), Description("When true, ignore batches targeted at a specific terminal PTY session and only return headless batches.")] bool headlessOnly = true,
+        [AIParameterName("context_lines"), Description("Surrounding lines of markdown context before and after each anchor (0..200).")] int contextLines = 8,
         CancellationToken ct = default)
     {
         return await InvokeDaemonAsync(async () =>
         {
-            var clamped = Math.Clamp(context_lines, 0, 200);
+            var clamped = Math.Clamp(contextLines, 0, 200);
             await Monitor.EnsureConnectedAsync(ct).ConfigureAwait(false);
             using var sub = Monitor.SubscribeEvents();
 
             // Close the window between EnsureConnectedAsync and SubscribeEvents: a dispatch processed
             // by the pump in that gap never reaches our channel, but it is recorded as LatestBatch
             // on this connection.
-            if (Monitor.GetRecentLatestBatch() is { } recent && (!headless_only || string.IsNullOrWhiteSpace(recent.TargetPtySessionId)))
+            if (Monitor.GetRecentLatestBatch() is { } recent && (!headlessOnly || string.IsNullOrWhiteSpace(recent.TargetPtySessionId)))
             {
                 var earlyManifest = await Client.GetBatchAsync(VaultId, recent.BatchId, clamped, ct).ConfigureAwait(false);
                 return JsonSerializer.Serialize(earlyManifest, ParleyJsonContext.Default.ReviewBatchManifest);
@@ -534,7 +544,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
 
                 if (payload is not null)
                 {
-                    if (headless_only && !string.IsNullOrWhiteSpace(payload.TargetPtySessionId))
+                    if (headlessOnly && !string.IsNullOrWhiteSpace(payload.TargetPtySessionId))
                     {
                         continue;
                     }
@@ -547,7 +557,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
                 {
                     var manifest = await Client.GetBatchAsync(VaultId, envelope.BatchId, clamped, ct).ConfigureAwait(false);
 
-                    if (headless_only && !string.IsNullOrWhiteSpace(manifest.TargetPtySessionId))
+                    if (headlessOnly && !string.IsNullOrWhiteSpace(manifest.TargetPtySessionId))
                     {
                         continue;
                     }
@@ -770,18 +780,5 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         {
             throw new McpException($"[{pex.Code}] {pex.Message}", pex);
         }
-    }
-
-    private sealed class TrackedReviewItem(
-        string threadId,
-        string filePath,
-        string suggestionId,
-        HashSet<string> baselineMessageIds)
-    {
-        public string ThreadId { get; } = threadId;
-        public string FilePath { get; set; } = filePath;
-        public string SuggestionId { get; } = suggestionId;
-        public HashSet<string> BaselineMessageIds { get; } = baselineMessageIds;
-        public RequestReviewItemOutcomeDto? Outcome { get; set; }
     }
 }

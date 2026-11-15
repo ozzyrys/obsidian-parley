@@ -2,14 +2,11 @@ using System.Diagnostics;
 using Microsoft.Extensions.Hosting;
 using Parley.Pty;
 using Parley.Server.Events;
+using Parley.Server.Models;
 
 namespace Parley.Server.Runtime;
 
-public sealed class IdleMonitorService(
-    DomainEventHub eventHub,
-    IPtyManager ptyManager,
-    ParleyServerOptions options,
-    IHostApplicationLifetime lifetime) : BackgroundService
+public sealed class IdleMonitorService(DomainEventHub eventHub, IPtyManager ptyManager, ParleyServerOptions options, IHostApplicationLifetime lifetime) : BackgroundService
 {
     private long lastActiveTimestamp = Stopwatch.GetTimestamp();
     private int activeHttpRequests;
@@ -26,7 +23,6 @@ public sealed class IdleMonitorService(
         RecordActivity();
     }
 
-    public void RecordActivity() => Volatile.Write(ref lastActiveTimestamp, Stopwatch.GetTimestamp());
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var idleTimeout = options.EffectiveIdleTimeout;
@@ -62,6 +58,8 @@ public sealed class IdleMonitorService(
             return;
         }
     }
+
+    private void RecordActivity() => Volatile.Write(ref lastActiveTimestamp, Stopwatch.GetTimestamp());
 
     private bool HasActiveLiveness()
     {

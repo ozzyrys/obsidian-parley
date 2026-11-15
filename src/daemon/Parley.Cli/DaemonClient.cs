@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Buffers;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -31,19 +30,18 @@ public sealed class DaemonClient : IDisposable
     // from the runtime lockfile after repeated connect failures (daemon restart → new port/token).
     // Only StreamEventsAsync's reconnect path mutates them, so no locking is required.
     private HttpClient httpClient;
-    private Uri baseUri;
-    private string bearerToken;
-    private readonly string appDataRoot;
-    private readonly string workingDirectory;
     private readonly string? envVaultId;
     private readonly string? envVaultRoot;
     private readonly string? envDaemonUrl;
     private readonly string? envDaemonToken;
 
-    public Uri BaseUri => baseUri;
-    public string BearerToken => bearerToken;
-    public string AppDataRoot => appDataRoot;
-    public string WorkingDirectory => workingDirectory;
+    public Uri BaseUri { get; private set; }
+
+    public string BearerToken { get; private set; }
+
+    public string AppDataRoot { get; }
+
+    public string WorkingDirectory { get; }
 
     private DaemonClient(
         HttpClient httpClient,
@@ -57,10 +55,10 @@ public sealed class DaemonClient : IDisposable
         string? envDaemonToken)
     {
         this.httpClient = httpClient;
-        this.baseUri = baseUri;
-        this.bearerToken = bearerToken;
-        this.appDataRoot = appDataRoot;
-        this.workingDirectory = workingDirectory;
+        this.BaseUri = baseUri;
+        this.BearerToken = bearerToken;
+        this.AppDataRoot = appDataRoot;
+        this.WorkingDirectory = workingDirectory;
         this.envVaultId = envVaultId;
         this.envVaultRoot = envVaultRoot;
         this.envDaemonUrl = envDaemonUrl;
@@ -123,14 +121,14 @@ public sealed class DaemonClient : IDisposable
     /// path after repeated connect failures, e.g. when the daemon was restarted with a new port/token.
     /// No-op when the caller pinned PARLEY_DAEMON_URL/PARLEY_DAEMON_TOKEN explicitly.
     /// </summary>
-    public async Task RefreshEndpointAsync(CancellationToken cancellationToken)
+    private async Task RefreshEndpointAsync(CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(envDaemonUrl) || !string.IsNullOrWhiteSpace(envDaemonToken))
         {
             return; // Explicitly pinned endpoint — nothing to re-resolve.
         }
 
-        var runtimeLockPath = ParleyPaths.GetRuntimeLockPath(appDataRoot);
+        var runtimeLockPath = ParleyPaths.GetRuntimeLockPath(AppDataRoot);
         var activeConn = await TryConnectViaLockfileAsync(runtimeLockPath, cancellationToken).ConfigureAwait(false);
 
         if (activeConn is not { } conn)
@@ -140,8 +138,8 @@ public sealed class DaemonClient : IDisposable
 
         httpClient.Dispose();
         httpClient = conn.Client;
-        baseUri = conn.BaseUri;
-        bearerToken = conn.Token;
+        BaseUri = conn.BaseUri;
+        BearerToken = conn.Token;
     }
 
     public async Task<string> ResolveVaultIdAsync(string? explicitVaultArg, CancellationToken cancellationToken)
@@ -158,7 +156,7 @@ public sealed class DaemonClient : IDisposable
                 return explicitVaultArg;
             }
 
-            var candidatePath = Path.GetFullPath(explicitVaultArg, workingDirectory);
+            var candidatePath = Path.GetFullPath(explicitVaultArg, WorkingDirectory);
 
             if (!Directory.Exists(candidatePath))
             {
@@ -178,14 +176,14 @@ public sealed class DaemonClient : IDisposable
             return await RegisterVaultAsync(envVaultRoot).ConfigureAwait(false);
         }
 
-        var matchedFromRegistry = await TryResolveVaultIdFromRegistryAsync(workingDirectory, cancellationToken).ConfigureAwait(false);
+        var matchedFromRegistry = await TryResolveVaultIdFromRegistryAsync(WorkingDirectory, cancellationToken).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(matchedFromRegistry))
         {
             return matchedFromRegistry;
         }
 
-        var discoveredObsidianRoot = WalkUpForObsidianVault(workingDirectory);
+        var discoveredObsidianRoot = WalkUpForObsidianVault(WorkingDirectory);
 
         if (string.IsNullOrWhiteSpace(discoveredObsidianRoot))
         {
@@ -198,7 +196,7 @@ public sealed class DaemonClient : IDisposable
         {
             var vault = await PostAsync(
                 "/v1/vaults/register",
-                new() { VaultPath = Path.GetFullPath(vaultPath, workingDirectory) },
+                new() { VaultPath = Path.GetFullPath(vaultPath, WorkingDirectory) },
                 ParleyJsonContext.Compact.RegisterVaultRequest,
                 ParleyJsonContext.Default.VaultRegistrationEntry,
                 cancellationToken).ConfigureAwait(false);
@@ -316,11 +314,11 @@ public sealed class DaemonClient : IDisposable
             cancellationToken);
     }
 
-    public async Task<ClientWebSocket> ConnectEventWebSocketAsync(string vaultId, long? sinceSeq, CancellationToken cancellationToken)
+    private async Task<ClientWebSocket> ConnectEventWebSocketAsync(string vaultId, long? sinceSeq, CancellationToken cancellationToken)
     {
-        var wsScheme = string.Equals(baseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+        var wsScheme = string.Equals(BaseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
         StringBuilder sb = new();
-        sb.Append(wsScheme).Append("://").Append(baseUri.Authority)
+        sb.Append(wsScheme).Append("://").Append(BaseUri.Authority)
           .Append("/v1/events?vault_id=").Append(Uri.EscapeDataString(vaultId));
 
         if (sinceSeq is { } seq && seq >= 0)
@@ -333,7 +331,7 @@ public sealed class DaemonClient : IDisposable
         ws.Options.Proxy = null;
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
         ws.Options.AddSubProtocol("parley.v1");
-        ws.Options.AddSubProtocol($"bearer.{bearerToken}");
+        ws.Options.AddSubProtocol($"bearer.{BearerToken}");
 
         try
         {
@@ -348,7 +346,7 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    public static async Task<DomainEventEnvelope?> ReceiveEventEnvelopeAsync(WebSocket ws, CancellationToken cancellationToken)
+    private static async Task<DomainEventEnvelope?> ReceiveEventEnvelopeAsync(WebSocket ws, CancellationToken cancellationToken)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(8192);
         using MemoryStream ms = new();
@@ -388,11 +386,7 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    public async IAsyncEnumerable<DomainEventEnvelope> StreamEventsAsync(
-        string vaultId,
-        long? initialSinceSeq = null,
-        bool reconnectOnDisconnect = true,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<DomainEventEnvelope> StreamEventsAsync(string vaultId, long? initialSinceSeq = null, bool reconnectOnDisconnect = true, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var lastSeq = initialSinceSeq;
         var backoffMs = 150;
@@ -594,7 +588,7 @@ public sealed class DaemonClient : IDisposable
 
     private async Task<string?> TryResolveVaultIdFromRegistryAsync(string startDir, CancellationToken cancellationToken)
     {
-        var registryPath = ParleyPaths.GetVaultRegistryPath(appDataRoot);
+        var registryPath = ParleyPaths.GetVaultRegistryPath(AppDataRoot);
 
         if (!File.Exists(registryPath))
         {

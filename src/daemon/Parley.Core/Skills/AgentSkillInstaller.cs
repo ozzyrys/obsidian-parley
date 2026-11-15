@@ -7,8 +7,7 @@ public sealed class AgentSkillInstaller
     private static readonly (string Agent, string RelativePath)[] Targets =
     [
         ("agents", Path.Combine(".agents", "skills", "parley", "SKILL.md")),
-        ("omp", Path.Combine(".omp", "agent", "skills", "parley", "SKILL.md")),
-        ("claude", Path.Combine(".claude", "skills", "parley", "SKILL.md"))
+        ("omp", Path.Combine(".omp", "agent", "skills", "parley", "SKILL.md"))
     ];
 
     private const string VersionCommentPrefix = "<!-- skill-version: ";
@@ -52,7 +51,17 @@ When asked to review a vault file and leave inline comments:
         }
 
         this.binaryVersion = binaryVersion;
-        this.homeDirectory = ResolveHomeDirectory(homeDirectoryOverride);
+
+        if (!string.IsNullOrWhiteSpace(homeDirectoryOverride))
+        {
+            homeDirectory = Path.GetFullPath(homeDirectoryOverride);
+        }
+        else
+        {
+            homeDirectory = Environment.GetEnvironmentVariable("PARLEY_SKILLS_HOME") is {Length:>0} envHome
+                ? Path.GetFullPath(envHome)
+                : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
     }
 
     public SkillInstallStatusDto GetStatus()
@@ -96,7 +105,7 @@ When asked to review a vault file and leave inline comments:
 
     public async Task<SkillInstallStatusDto> InstallOrUpdateAsync(CancellationToken cancellationToken = default)
     {
-        var content = BuildSkillMarkdown(binaryVersion);
+        var content = SkillTemplate.Replace(SkillVersionPlaceholder, binaryVersion);
 
         foreach (var (_, relativePath) in Targets)
         {
@@ -107,7 +116,7 @@ When asked to review a vault file and leave inline comments:
             {
                 try
                 {
-                    var existingVersion = ParseSkillVersion(File.ReadAllText(fullPath));
+                    var existingVersion = ParseSkillVersion(await File.ReadAllTextAsync(fullPath, cancellationToken));
 
                     if (string.Equals(existingVersion, binaryVersion, StringComparison.Ordinal))
                     {
@@ -151,19 +160,10 @@ When asked to review a vault file and leave inline comments:
         return Task.FromResult(GetStatus());
     }
 
-    public static string BuildSkillMarkdown(string binaryVersion) => SkillTemplate.Replace(SkillVersionPlaceholder, binaryVersion);
-
     private static string? ParseSkillVersion(string content)
     {
-        foreach (var line in content.Split('\n'))
+        foreach (var trimmed in content.Split('\n').Select(l => l.Trim()).Where(t => t.StartsWith(VersionCommentPrefix, StringComparison.Ordinal)))
         {
-            var trimmed = line.Trim();
-
-            if (!trimmed.StartsWith(VersionCommentPrefix, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
             var end = trimmed.IndexOf("-->", StringComparison.Ordinal);
             var version = trimmed[VersionCommentPrefix.Length..(end > 0 ? end : trimmed.Length)].Trim();
 
@@ -171,22 +171,5 @@ When asked to review a vault file and leave inline comments:
         }
 
         return null;
-    }
-
-    private static string ResolveHomeDirectory(string? overridePath)
-    {
-        if (!string.IsNullOrWhiteSpace(overridePath))
-        {
-            return Path.GetFullPath(overridePath);
-        }
-
-        var envHome = Environment.GetEnvironmentVariable("PARLEY_SKILLS_HOME");
-
-        if (!string.IsNullOrWhiteSpace(envHome))
-        {
-            return Path.GetFullPath(envHome);
-        }
-
-        return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     }
 }

@@ -6,14 +6,14 @@ namespace Parley.Pty.Windows;
 [SupportedOSPlatform("windows")]
 internal static partial class ConPtyNative
 {
-    public const nint PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016;
-    public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
-    public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
-    public const uint CREATE_SUSPENDED = 0x00000004;
-    public const uint STARTF_USESTDHANDLES = 0x00000100;
-    public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
-    public const uint INFINITE = uint.MaxValue;
-    public const uint WAIT_TIMEOUT = 0x00000102;
+    public const nint ProcThreadAttributePseudoconsole = 0x00020016;
+    public const uint ExtendedStartupinfoPresent = 0x00080000;
+    public const uint CreateUnicodeEnvironment = 0x00000400;
+    public const uint CreateSuspended = 0x00000004;
+    public const uint StartfUsestdhandles = 0x00000100;
+    public const uint JobObjectLimitKillOnJobClose = 0x00002000;
+    public const uint Infinite = uint.MaxValue;
+    public const uint WaitTimeout = 0x00000102;
     public const int JobObjectExtendedLimitInformation = 9;
 
     [StructLayout(LayoutKind.Sequential)]

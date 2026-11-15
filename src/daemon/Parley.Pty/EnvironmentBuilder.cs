@@ -6,11 +6,11 @@ namespace Parley.Pty;
 /// </summary>
 public static class EnvironmentBuilder
 {
-    public const string DaemonUrlVariable = "PARLEY_DAEMON_URL";
-    public const string DaemonTokenVariable = "PARLEY_DAEMON_TOKEN";
-    public const string VaultIdVariable = "PARLEY_VAULT_ID";
-    public const string VaultRootVariable = "PARLEY_VAULT_ROOT";
-    public const string SessionIdVariable = "PARLEY_PTY_SESSION_ID";
+    private const string DaemonUrlVariable = "PARLEY_DAEMON_URL";
+    private const string DaemonTokenVariable = "PARLEY_DAEMON_TOKEN";
+    private const string VaultIdVariable = "PARLEY_VAULT_ID";
+    private const string VaultRootVariable = "PARLEY_VAULT_ROOT";
+    private const string SessionIdVariable = "PARLEY_PTY_SESSION_ID";
 
     public static Dictionary<string, string> Build(
         string vaultId,
@@ -35,7 +35,7 @@ public static class EnvironmentBuilder
         environment[SessionIdVariable] = sessionId;
 
         var basePath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-        var existingPath = environment.TryGetValue("PATH", out var pathValue) ? pathValue : null;
+        var existingPath = environment.GetValueOrDefault("PATH");
         environment["PATH"] = string.IsNullOrEmpty(existingPath)
             ? basePath
             : string.Concat(basePath, Path.PathSeparator, existingPath);

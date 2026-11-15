@@ -26,9 +26,6 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
     private readonly SemaphoreSlim renameGate = new(1, 1);
     private bool disposed;
 
-    public string AppDataRoot => store.AppDataRoot;
-    public ICommentStore Store => store;
-
     public ParleyWorkspaceService(string appDataRoot, IDomainEventSink? eventSink = null) : this(new ParleyStorageOptions { AppDataRoot = appDataRoot }, eventSink)
     {
     }
@@ -130,9 +127,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return updatedEntry;
     }
 
-    public async Task<VaultRegistrationEntry?> GetVaultAsync(
-        string vaultId,
-        CancellationToken cancellationToken = default)
+    public async Task<VaultRegistrationEntry?> GetVaultAsync(string vaultId, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -146,9 +141,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return registry.Vaults.FirstOrDefault(v => string.Equals(v.VaultId, vaultId, StringComparison.Ordinal));
     }
 
-    public async Task<VaultRegistrationEntry?> FindVaultByWorkingDirectoryAsync(
-        string workingDirectory,
-        CancellationToken cancellationToken = default)
+    public async Task<VaultRegistrationEntry?> FindVaultByWorkingDirectoryAsync(string workingDirectory, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
 
@@ -187,7 +180,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             }
 
             // On Windows, "C:/foo" -> lastSlash = 2 -> "C:"; stop after checking root
-            probe = normalizedProbe.Substring(0, lastSlash);
+            probe = normalizedProbe[..lastSlash];
 
             if (probe.EndsWith(':'))
             {
@@ -198,10 +191,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return null;
     }
 
-    public async Task<FileThreadsDocument> GetFileThreadsAsync(
-        string vaultId,
-        string relativeFilePath,
-        CancellationToken cancellationToken = default)
+    public async Task<FileThreadsDocument> GetFileThreadsAsync(string vaultId, string relativeFilePath, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
@@ -215,10 +205,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return result;
     }
 
-    public async Task<bool> ReconcileDiskFileIfTrackedAsync(
-        string vaultId,
-        string relativeFilePath,
-        CancellationToken cancellationToken = default)
+    public async Task<bool> ReconcileDiskFileIfTrackedAsync(string vaultId, string relativeFilePath, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
@@ -232,10 +219,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return reconciled;
     }
 
-    private async Task<(FileThreadsDocument Doc, bool Reconciled)> LoadFileThreadsWithReconciliationAsync(
-        VaultRegistrationEntry vault,
-        string relativeFilePath,
-        CancellationToken cancellationToken)
+    private async Task<(FileThreadsDocument Doc, bool Reconciled)> LoadFileThreadsWithReconciliationAsync(VaultRegistrationEntry vault, string relativeFilePath, CancellationToken cancellationToken)
     {
         var diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, relativeFilePath, out var normalizedRel);
 
@@ -287,12 +271,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return (result, reconciled);
     }
 
-    public async Task<IReadOnlyList<ThreadSummaryDto>> ListThreadsAsync(
-        string vaultId,
-        string? relativeFilePath,
-        ThreadStatus? status,
-        bool pendingOnly,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ThreadSummaryDto>> ListThreadsAsync(string vaultId, string? relativeFilePath, ThreadStatus? status, bool pendingOnly, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
@@ -338,11 +317,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return list;
     }
 
-    public async Task<ThreadSummaryDto?> GetThreadByIdAsync(
-        string vaultId,
-        string threadId,
-        int? contextLines = null,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto?> GetThreadByIdAsync(string vaultId, string threadId, int? contextLines = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
@@ -393,10 +368,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<ThreadSummaryDto> CreateThreadAsync(
-        string vaultId,
-        CreateThreadRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> CreateThreadAsync(string vaultId, CreateThreadRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -559,11 +531,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<ThreadSummaryDto> AddCommentAsync(
-        string vaultId,
-        string threadId,
-        AddCommentRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> AddCommentAsync(string vaultId, string threadId, AddCommentRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -664,12 +632,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<ThreadSummaryDto> UpdateCommentAsync(
-        string vaultId,
-        string threadId,
-        string commentId,
-        string body,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> UpdateCommentAsync(string vaultId, string threadId, string commentId, string body, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
@@ -735,11 +698,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task DeleteCommentAsync(
-        string vaultId,
-        string threadId,
-        string commentId,
-        CancellationToken cancellationToken = default)
+    public async Task DeleteCommentAsync(string vaultId, string threadId, string commentId, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
@@ -840,11 +799,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         }
     }
 
-    public async Task<ThreadSummaryDto> AddSuggestionAsync(
-        string vaultId,
-        string threadId,
-        AddSuggestionRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> AddSuggestionAsync(string vaultId, string threadId, AddSuggestionRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -965,12 +920,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<ThreadSummaryDto> DecideSuggestionAsync(
-        string vaultId,
-        string threadId,
-        string suggestionId,
-        SuggestionDecisionRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> DecideSuggestionAsync(string vaultId, string threadId, string suggestionId, SuggestionDecisionRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -1277,11 +1227,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<ThreadSummaryDto> ResolveThreadAsync(
-        string vaultId,
-        string threadId,
-        ResolveThreadRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> ResolveThreadAsync(string vaultId, string threadId, ResolveThreadRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -1373,10 +1319,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<bool> DeleteThreadAsync(
-        string vaultId,
-        string threadId,
-        CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
@@ -1449,11 +1392,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return deleted;
     }
 
-    public async Task<ThreadSummaryDto> SetThreadUnreadAsync(
-        string vaultId,
-        string threadId,
-        bool unread,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> SetThreadUnreadAsync(string vaultId, string threadId, bool unread, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
@@ -1494,11 +1433,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<ThreadSummaryDto> ReanchorThreadAsync(
-        string vaultId,
-        string threadId,
-        ReanchorThreadRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ThreadSummaryDto> ReanchorThreadAsync(string vaultId, string threadId, ReanchorThreadRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -1556,10 +1491,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
-    public async Task<FileThreadsDocument> ReconcileBufferAsync(
-        string vaultId,
-        ReconcileBufferRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<FileThreadsDocument> ReconcileBufferAsync(string vaultId, ReconcileBufferRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -1597,10 +1529,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         }
     }
 
-    public async Task RenamePathAsync(
-        string vaultId,
-        RenameFileRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task RenamePathAsync(string vaultId, RenameFileRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -1634,10 +1563,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         }
     }
 
-    public async Task<ReviewBatchManifest> CreateBatchAsync(
-        string vaultId,
-        CreateBatchRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<ReviewBatchManifest> CreateBatchAsync(string vaultId, CreateBatchRequest request, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
@@ -1745,12 +1671,9 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                 }
 
                 // Verify all expected threads were found in the document
-                foreach (var tid in targetTids)
+                foreach(var tid in targetTids.Where(tid => !stagedThreads.ContainsKey(tid)))
                 {
-                    if (!stagedThreads.ContainsKey(tid))
-                    {
-                        throw new ParleyNotFoundException($"Thread '{tid}' not found in '{filePath}'.", "thread_not_found");
-                    }
+                    throw new ParleyNotFoundException($"Thread '{tid}' not found in '{filePath}'.", "thread_not_found");
                 }
 
                 var nextDoc = doc with
@@ -1816,11 +1739,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return manifest;
     }
 
-    public async Task<ReviewBatchManifest?> GetBatchAsync(
-        string vaultId,
-        string batchId,
-        int contextLines = 8,
-        CancellationToken cancellationToken = default)
+    public async Task<ReviewBatchManifest?> GetBatchAsync(string vaultId, string batchId, int contextLines = 8, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ParleyPaths.ValidateIdentifier(batchId, nameof(batchId));
@@ -1867,11 +1786,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return ValueTask.CompletedTask;
     }
 
-    public static (string? Snippet, int? StartLine, int? EndLine) ExtractNumberedContextSnippet(
-        string lfDocumentText,
-        int anchorStartLine,
-        int anchorEndLine,
-        int contextLines)
+    private static (string? Snippet, int? StartLine, int? EndLine) ExtractNumberedContextSnippet(string lfDocumentText, int anchorStartLine, int anchorEndLine, int contextLines)
     {
         if (string.IsNullOrEmpty(lfDocumentText))
         {
@@ -1915,7 +1830,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return (sb.ToString(), windowStart, windowEnd);
     }
 
-    private async Task<ReviewBatchItem> BuildBatchItemAsync(
+    private static async Task<ReviewBatchItem> BuildBatchItemAsync(
         VaultRegistrationEntry vault,
         string normalizedFilePath,
         CommentThread thread,
@@ -2091,10 +2006,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return exc;
     }
 
-    private static (FileThreadsDocument Document, bool AnchorsChanged) ReconcileDocumentAnchors(
-        FileThreadsDocument stored,
-        string lfDocText,
-        string? newFileSha256)
+    private static (FileThreadsDocument Document, bool AnchorsChanged) ReconcileDocumentAnchors(FileThreadsDocument stored, string lfDocText, string? newFileSha256)
     {
         var anyAnchorChanged = false;
         var updatedThreads = new List<CommentThread>(stored.Threads.Count);
@@ -2144,10 +2056,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return vault;
     }
 
-    private async Task<string?> FindFilePathForThreadAsync(
-        VaultRegistrationEntry vault,
-        string threadId,
-        CancellationToken cancellationToken)
+    private async Task<string?> FindFilePathForThreadAsync(VaultRegistrationEntry vault, string threadId, CancellationToken cancellationToken)
     {
         if (threadIndex.TryGetValue(threadId, out var cached)
             && string.Equals(cached.VaultId, vault.VaultId, StringComparison.Ordinal))
@@ -2175,10 +2084,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return null;
     }
 
-    private async Task<string> RequireFilePathForThreadAsync(
-        VaultRegistrationEntry vault,
-        string threadId,
-        CancellationToken cancellationToken)
+    private async Task<string> RequireFilePathForThreadAsync(VaultRegistrationEntry vault, string threadId, CancellationToken cancellationToken)
     {
         var path = await FindFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
 
@@ -2190,10 +2096,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return path;
     }
 
-    private async Task<FileThreadsDocument> RequireStoredDocumentAsync(
-        VaultRegistrationEntry vault,
-        string normalizedRelPath,
-        CancellationToken cancellationToken)
+    private async Task<FileThreadsDocument> RequireStoredDocumentAsync(VaultRegistrationEntry vault, string normalizedRelPath, CancellationToken cancellationToken)
     {
         var doc = await store.ReadFileThreadsAsync(vault, normalizedRelPath, cancellationToken).ConfigureAwait(false);
 
@@ -2231,11 +2134,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         throw new ParleyNotFoundException($"Comment '{commentId}' not found in thread '{thread.Id}'.", "comment_not_found");
     }
 
-    private static FileThreadsDocument ReplaceThreadInDocument(
-        FileThreadsDocument doc,
-        int index,
-        CommentThread replacement,
-        DateTimeOffset now)
+    private static FileThreadsDocument ReplaceThreadInDocument(FileThreadsDocument doc, int index, CommentThread replacement, DateTimeOffset now)
     {
         var list = new List<CommentThread>(doc.Threads.Count);
 

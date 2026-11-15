@@ -24,7 +24,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
     public IPtySession? GetSession(string sessionId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        return sessions.TryGetValue(sessionId, out var session) ? session : null;
+        return sessions.GetValueOrDefault(sessionId);
     }
 
     public Task<IPtySession> CreateSessionAsync(
@@ -172,18 +172,19 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
             onStateChanged);
     }
 
-    internal static string ResolveDefaultCommandLine(string? shellOrCommand, string workingDirectory, IReadOnlyDictionary<string, string> environment)
+    private static string ResolveDefaultCommandLine(string? shellOrCommand, string workingDirectory, Dictionary<string, string> environment)
     {
         string commandLine;
+
         if (!string.IsNullOrWhiteSpace(shellOrCommand))
         {
             commandLine = shellOrCommand.Trim();
         }
-        else if (FindExecutable("pwsh.exe", workingDirectory, environment) is string pwsh)
+        else if (FindExecutable("pwsh.exe", workingDirectory, environment) is { } pwsh)
         {
             commandLine = $"\"{pwsh}\" -NoLogo";
         }
-        else if (FindExecutable("powershell.exe", workingDirectory, environment) is string powershell)
+        else if (FindExecutable("powershell.exe", workingDirectory, environment) is { } powershell)
         {
             commandLine = $"\"{powershell}\" -NoLogo";
         }
@@ -197,6 +198,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         string command;
         string arguments;
         var quoteEnd = commandLine.IndexOf('"', 1);
+
         if (commandLine[0] == '"' && quoteEnd > 0)
         {
             command = commandLine[1..quoteEnd];
@@ -215,12 +217,14 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         }
 
         var executable = FindExecutable(command, workingDirectory, environment);
+
         if (executable is null)
         {
             return commandLine;
         }
 
         var extension = Path.GetExtension(executable);
+
         if (extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase))
         {
             var commandInterpreter = environment.TryGetValue("ComSpec", out var comSpec)
@@ -232,7 +236,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         return $"\"{executable}\"{arguments}";
     }
 
-    internal static string[] ResolveDefaultArgv(string? shellOrCommand)
+    private static string[] ResolveDefaultArgv(string? shellOrCommand)
     {
         if (!string.IsNullOrWhiteSpace(shellOrCommand))
         {
@@ -287,8 +291,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
     {
         var extensions = Path.HasExtension(name)
             ? [string.Empty]
-            : (environment.TryGetValue("PATHEXT", out var pathExt) ? pathExt : ".COM;.EXE;.BAT;.CMD")
-                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            : environment.GetValueOrDefault("PATHEXT", ".COM;.EXE;.BAT;.CMD").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         if (Path.IsPathRooted(name) || name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar))
         {
@@ -296,20 +299,23 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         }
 
         var executable = FindInDirectory(workingDirectory);
+
         if (executable is not null)
         {
             return executable;
         }
 
-        if (environment.TryGetValue("PATH", out var path))
+        if(!environment.TryGetValue("PATH", out var path))
         {
-            foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            return null;
+        }
+
+        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            executable = FindInDirectory(directory.Trim('"'));
+            if (executable is not null)
             {
-                executable = FindInDirectory(directory.Trim('"'));
-                if (executable is not null)
-                {
-                    return executable;
-                }
+                return executable;
             }
         }
 
@@ -320,6 +326,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
             foreach (var extension in extensions)
             {
                 var candidate = Path.Combine(workingDirectory, directory, name + extension);
+
                 if (File.Exists(candidate))
                 {
                     return Path.GetFullPath(candidate);

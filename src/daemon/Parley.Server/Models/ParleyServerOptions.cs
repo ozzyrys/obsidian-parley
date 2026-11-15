@@ -1,4 +1,4 @@
-namespace Parley.Server;
+namespace Parley.Server.Models;
 
 public sealed record ParleyServerOptions(
     string AppDataRoot,

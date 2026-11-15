@@ -8,9 +8,7 @@ using Parley.Core.Serialization;
 
 namespace Parley.Cli.Mcp;
 
-public sealed class ParleyMcpEventSubscription(
-    ChannelReader<DomainEventEnvelope> reader,
-    Action onDispose) : IDisposable
+public sealed class ParleyMcpEventSubscription(ChannelReader<DomainEventEnvelope> reader, Action onDispose) : IDisposable
 {
     private int disposed;
 
@@ -53,8 +51,6 @@ public sealed class ParleyMcpEventMonitor : IAsyncDisposable
         this.client = client;
         this.vaultId = vaultId;
     }
-
-    public string VaultId => vaultId;
 
     public BatchDispatchedPayload? LatestBatch
     {
@@ -249,7 +245,7 @@ public sealed class ParleyMcpEventMonitor : IAsyncDisposable
                 {
                     // Transient pump fault (e.g. malformed frame): log and restart the stream from
                     // the last observed seq instead of killing the monitor.
-                    Console.Error.WriteLine($"mcp: event stream fault ({ex.Message}); continuing");
+                    await Console.Error.WriteLineAsync($"mcp: event stream fault ({ex.Message}); continuing");
 
                     try
                     {

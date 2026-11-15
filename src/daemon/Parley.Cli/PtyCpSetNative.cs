@@ -9,11 +9,11 @@ internal static partial class PtyCpSetNative
 {
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool SetConsoleCP(uint wCodePage);
+    public static partial bool SetConsoleCp(uint wCodePage);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool SetConsoleOutputCP(IntPtr hConsoleOutput, uint wCodePage);
+    public static partial bool SetConsoleOutputCp(IntPtr hConsoleOutput, uint wCodePage);
 
     [LibraryImport("kernel32.dll")]
     public static partial IntPtr GetStdHandle(int nStdHandle);

@@ -1,4 +1,3 @@
-using Parley.Core.Models;
 using Parley.Core.Skills;
 using Xunit;
 
@@ -40,7 +39,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
         var status = NewInstaller("1.0.0").GetStatus();
 
         Assert.Equal("1.0.0", status.BinaryVersion);
-        Assert.Equal(3, status.Targets.Count);
+        Assert.Equal(2, status.Targets.Count);
 
         foreach (var target in status.Targets)
         {
@@ -51,7 +50,6 @@ public sealed class AgentSkillInstallerTests : IDisposable
 
         Assert.Contains(status.Targets, t => t.Agent == "agents" && t.Path == AgentsTargetPath(tempHome));
         Assert.Contains(status.Targets, t => t.Agent == "omp" && t.Path == Path.Combine(tempHome, ".omp", "agent", "skills", "parley", "SKILL.md"));
-        Assert.Contains(status.Targets, t => t.Agent == "claude" && t.Path == Path.Combine(tempHome, ".claude", "skills", "parley", "SKILL.md"));
     }
 
     [Fact]
@@ -59,7 +57,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
     {
         var status = await NewInstaller("1.2.3").InstallOrUpdateAsync();
 
-        Assert.Equal(3, status.Targets.Count);
+        Assert.Equal(2, status.Targets.Count);
 
         foreach (var target in status.Targets)
         {
@@ -69,7 +67,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
             Assert.True(File.Exists(target.Path));
         }
 
-        var content = File.ReadAllText(AgentsTargetPath(tempHome));
+        var content = await File.ReadAllTextAsync(AgentsTargetPath(tempHome));
         Assert.StartsWith("---\nname: parley\n", content, StringComparison.Ordinal);
         Assert.Contains("<!-- skill-version: 1.2.3 -->", content, StringComparison.Ordinal);
         Assert.Contains("parley batch get <batch-id>", content, StringComparison.Ordinal);
@@ -82,12 +80,12 @@ public sealed class AgentSkillInstallerTests : IDisposable
         await installer.InstallOrUpdateAsync();
 
         var path = AgentsTargetPath(tempHome);
-        File.AppendAllText(path, "\n<!-- local-note: do not clobber -->\n");
+        await File.AppendAllTextAsync(path, "\n<!-- local-note: do not clobber -->\n");
 
         var status = await installer.InstallOrUpdateAsync();
 
         Assert.True(status.Targets.All(t => t.UpToDate));
-        var content = File.ReadAllText(path);
+        var content = await File.ReadAllTextAsync(path);
         Assert.Contains("<!-- local-note: do not clobber -->", content, StringComparison.Ordinal);
     }
 
@@ -103,7 +101,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
             Assert.Equal("2.0.0", target.InstalledVersion);
             Assert.True(target.UpToDate);
 
-            var content = File.ReadAllText(target.Path);
+            var content = await File.ReadAllTextAsync(target.Path);
             Assert.Contains("<!-- skill-version: 2.0.0 -->", content, StringComparison.Ordinal);
             Assert.DoesNotContain("<!-- skill-version: 1.0.0 -->", content, StringComparison.Ordinal);
         }
@@ -116,7 +114,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
 
         var siblingDir = Path.Combine(tempHome, ".agents", "skills", "other-skill");
         Directory.CreateDirectory(siblingDir);
-        File.WriteAllText(Path.Combine(siblingDir, "SKILL.md"), "sibling skill");
+        await File.WriteAllTextAsync(Path.Combine(siblingDir, "SKILL.md"), "sibling skill");
 
         var status = await NewInstaller("1.0.0").RemoveAllAsync();
 

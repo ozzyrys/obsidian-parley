@@ -338,7 +338,7 @@ public sealed partial class PosixPtySession : IPtySession
 
     private async Task DisposeCoreAsync()
     {
-        stoppingCts.Cancel();
+        await stoppingCts.CancelAsync();
         try
         {
             if (isRunning)

@@ -25,8 +25,6 @@ public sealed class RuntimeLockManager : IDisposable
         runtimeJsonPath = ParleyPaths.GetRuntimeLockPath(this.appDataRoot);
     }
 
-    public string AppDataRoot => appDataRoot;
-    public string RuntimeJsonPath => runtimeJsonPath;
     public RuntimeLockInfo? CurrentInfo { get; private set; }
 
     public static string GenerateBearerToken()
@@ -120,22 +118,24 @@ public sealed class RuntimeLockManager : IDisposable
 
     public void CleanupRuntimeInfo()
     {
-        if (wroteRuntimeJson)
+        if(!wroteRuntimeJson)
         {
-            try
-            {
-                if (File.Exists(runtimeJsonPath))
-                {
-                    File.Delete(runtimeJsonPath);
-                }
-            }
-            catch
-            {
-                // Best-effort cleanup on shutdown.
-            }
-
-            wroteRuntimeJson = false;
+            return;
         }
+
+        try
+        {
+            if (File.Exists(runtimeJsonPath))
+            {
+                File.Delete(runtimeJsonPath);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup on shutdown.
+        }
+
+        wroteRuntimeJson = false;
     }
 
     public void Dispose()
@@ -163,7 +163,6 @@ public sealed class RuntimeLockManager : IDisposable
         }
     }
 
-
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void RestrictToCurrentWindowsUser(string filePath)
     {
@@ -177,10 +176,7 @@ public sealed class RuntimeLockManager : IDisposable
 
         FileSecurity security = new();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        security.AddAccessRule(new(
-            userSid,
-            FileSystemRights.FullControl,
-            AccessControlType.Allow));
+        security.AddAccessRule(new(userSid, FileSystemRights.FullControl, AccessControlType.Allow));
         new FileInfo(filePath).SetAccessControl(security);
     }
     private static string Base64UrlEncode(ReadOnlySpan<byte> bytes)
