@@ -496,6 +496,137 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DraftComment_PutEditsBody_DeleteRemovesDraftOrWholeDraftPendingThread()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "drafts.md");
+        await File.WriteAllTextAsync(mdPath, "# Drafts\n\nFirst anchored line.\nSecond anchored line.\n");
+
+        var a = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new() { FilePath = "drafts.md", Quote = "First anchored line.", Body = "A original." },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        var b = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new() { FilePath = "drafts.md", Quote = "Second anchored line.", Body = "B original." },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        var aMsgId = a.Thread.Messages[0].Id;
+
+        // PUT the draft body -> 200 with the updated ThreadSummaryDto.
+        using (HttpRequestMessage putReq = new(HttpMethod.Put, $"/v1/vaults/{vault.VaultId}/threads/{a.Thread.Id}/comments/{aMsgId}"))
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(
+                new() { Body = "A edited." },
+                ParleyJsonContext.Compact.UpdateCommentRequest);
+
+            putReq.Content = new ByteArrayContent(payload);
+            putReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            putReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            putReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var putResp = await httpClient.SendAsync(putReq);
+            Assert.Equal(HttpStatusCode.OK, putResp.StatusCode);
+
+            var putBody = await putResp.Content.ReadAsStringAsync();
+            var putSummary = JsonSerializer.Deserialize(putBody, ParleyJsonContext.Default.ThreadSummaryDto);
+            Assert.NotNull(putSummary);
+            Assert.Equal("A edited.", putSummary!.Thread.Messages[0].Body);
+        }
+
+        // Verify the edit through the existing GET thread path.
+        using (HttpRequestMessage getReq = new(HttpMethod.Get, $"/v1/vaults/{vault.VaultId}/threads/{a.Thread.Id}"))
+        {
+            getReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            getReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var getResp = await httpClient.SendAsync(getReq);
+            Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+
+            var getBody = await getResp.Content.ReadAsStringAsync();
+            var getSummary = JsonSerializer.Deserialize(getBody, ParleyJsonContext.Default.ThreadSummaryDto);
+            Assert.NotNull(getSummary);
+            Assert.Equal("A edited.", getSummary!.Thread.Messages[0].Body);
+        }
+
+        // Thread B: add a second draft, delete the first -> 204, thread keeps the survivor.
+        var bSecond = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads/{b.Thread.Id}/comments",
+            new() { Body = "B second." },
+            ParleyJsonContext.Compact.AddCommentRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.Equal(2, bSecond.Thread.Messages.Count);
+
+        using (HttpRequestMessage delReq = new(HttpMethod.Delete, $"/v1/vaults/{vault.VaultId}/threads/{b.Thread.Id}/comments/{b.Thread.Messages[0].Id}"))
+        {
+            delReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            delReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var delResp = await httpClient.SendAsync(delReq);
+            Assert.Equal(HttpStatusCode.NoContent, delResp.StatusCode);
+        }
+
+        using (HttpRequestMessage getBReq = new(HttpMethod.Get, $"/v1/vaults/{vault.VaultId}/threads/{b.Thread.Id}"))
+        {
+            getBReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            getBReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var getBResp = await httpClient.SendAsync(getBReq);
+            Assert.Equal(HttpStatusCode.OK, getBResp.StatusCode);
+
+            var bBody = await getBResp.Content.ReadAsStringAsync();
+            var bSummary = JsonSerializer.Deserialize(bBody, ParleyJsonContext.Default.ThreadSummaryDto);
+            Assert.NotNull(bSummary);
+            Assert.Single(bSummary!.Thread.Messages);
+            Assert.Equal("B second.", bSummary.Thread.Messages[0].Body);
+        }
+
+        // Delete B's last draft while its pending_state is draft -> 204, then thread access is 404.
+        using (HttpRequestMessage delLastReq = new(HttpMethod.Delete, $"/v1/vaults/{vault.VaultId}/threads/{b.Thread.Id}/comments/{bSecond.Thread.Messages[1].Id}"))
+        {
+            delLastReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            delLastReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var delLastResp = await httpClient.SendAsync(delLastReq);
+            Assert.Equal(HttpStatusCode.NoContent, delLastResp.StatusCode);
+        }
+
+        using (HttpRequestMessage getGoneReq = new(HttpMethod.Get, $"/v1/vaults/{vault.VaultId}/threads/{b.Thread.Id}"))
+        {
+            getGoneReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            getGoneReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var getGoneResp = await httpClient.SendAsync(getGoneReq);
+            Assert.Equal(HttpStatusCode.NotFound, getGoneResp.StatusCode);
+
+            // The GET thread route reports its own 404 with the default "not_found" code.
+            var goneBody = await getGoneResp.Content.ReadAsStringAsync();
+            using var goneDoc = JsonDocument.Parse(goneBody);
+            Assert.Equal("not_found", goneDoc.RootElement.GetProperty("code").GetString());
+        }
+
+        // Sidecar survives with only thread A.
+        using (HttpRequestMessage getFileReq = new(HttpMethod.Get, $"/v1/vaults/{vault.VaultId}/files/drafts.md"))
+        {
+            getFileReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            getFileReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+
+            using var getFileResp = await httpClient.SendAsync(getFileReq);
+            Assert.Equal(HttpStatusCode.OK, getFileResp.StatusCode);
+
+            var fileBody = await getFileResp.Content.ReadAsStringAsync();
+            var fileDoc = JsonSerializer.Deserialize(fileBody, ParleyJsonContext.Default.FileThreadsDocument);
+            Assert.NotNull(fileDoc);
+            Assert.Single(fileDoc!.Threads);
+            Assert.Equal(a.Thread.Id, fileDoc.Threads[0].Id);
+        }
+    }
+
+    [Fact]
     public async Task SetThreadUnread_FlipsUnreadFlagAndEmitsThreadUpdated()
     {
         var vault = await RegisterVaultViaRestAsync();
@@ -608,6 +739,60 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         Assert.NotNull(stored);
         var shiftedAnchor = Assert.IsType<MarkdownTextAnchor>(stored!.Anchor);
         Assert.Equal(5, shiftedAnchor.StartLine);
+    }
+
+    [Fact]
+    public async Task CreateThread_NoBodyOrBlankBody_ReturnsEmptyIdleThread_AndCommentAddsDraft()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        // Omitted body -> 2xx, zero messages, pending_state "idle", status "open".
+        var empty = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new()
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.Empty(empty.Thread.Messages);
+        Assert.Equal(PendingState.Idle, empty.Thread.PendingState);
+        Assert.Equal(ThreadStatus.Open, empty.Thread.Status);
+
+        // Whitespace-only body -> same empty idle thread.
+        var blank = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new()
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "   "
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.Empty(blank.Thread.Messages);
+        Assert.Equal(PendingState.Idle, blank.Thread.PendingState);
+        Assert.Equal(ThreadStatus.Open, blank.Thread.Status);
+
+        // POST a comment on the empty thread -> draft message appears.
+        var withDraft = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads/{empty.Thread.Id}/comments",
+            new()
+            {
+                Body = "First composed message."
+            },
+            ParleyJsonContext.Compact.AddCommentRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.Single(withDraft.Thread.Messages);
+        Assert.Equal("First composed message.", withDraft.Thread.Messages[0].Body);
+        Assert.Equal(PendingState.Draft, withDraft.Thread.PendingState);
+        Assert.Equal(DeliveryState.Draft, withDraft.Thread.Messages[0].DeliveryState);
     }
 
     private Task<VaultRegistrationEntry> RegisterVaultViaRestAsync() =>

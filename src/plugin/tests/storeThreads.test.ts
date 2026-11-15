@@ -118,6 +118,46 @@ describe("upsertThread / removeThreadById", () => {
   });
 });
 
+describe("pendingNewThread", () => {
+  it("defaults to null and round-trips through set/clear", () => {
+    const store = createParleyStore();
+    expect(store.getState().pendingNewThread).toBeNull();
+
+    const pending = {
+      filePath: "notes/a.md",
+      anchor: fileAnchor,
+      quote: "quoted text",
+      location: "inline" as const,
+    };
+    store.getState().setPendingNewThread(pending);
+    expect(store.getState().pendingNewThread).toEqual(pending);
+
+    store.getState().clearPendingNewThread();
+    expect(store.getState().pendingNewThread).toBeNull();
+  });
+
+  it("replaces an existing pending instead of accumulating", () => {
+    const store = createParleyStore();
+    store.getState().setPendingNewThread({
+      filePath: "notes/a.md",
+      anchor: fileAnchor,
+      quote: null,
+      location: "sidebar",
+    });
+    store.getState().setPendingNewThread({
+      filePath: "notes/b.md",
+      anchor: null,
+      quote: null,
+      location: "inline",
+    });
+
+    expect(store.getState().pendingNewThread).toMatchObject({
+      filePath: "notes/b.md",
+      location: "inline",
+    });
+  });
+});
+
 describe("selectFilteredThreads", () => {
   it("filters by active file in active_file scope and by vault in vault scope", () => {
     const store = createParleyStore();

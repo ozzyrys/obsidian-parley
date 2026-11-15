@@ -24,6 +24,7 @@ namespace Parley.Core.Serialization;
 [JsonSerializable(typeof(RegisterVaultRequest))]
 [JsonSerializable(typeof(CreateThreadRequest))]
 [JsonSerializable(typeof(AddCommentRequest))]
+[JsonSerializable(typeof(UpdateCommentRequest))]
 [JsonSerializable(typeof(AddSuggestionRequest))]
 [JsonSerializable(typeof(SuggestionDecisionRequest))]
 [JsonSerializable(typeof(ResolveThreadRequest))]

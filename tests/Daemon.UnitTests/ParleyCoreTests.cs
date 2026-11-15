@@ -265,6 +265,194 @@ public sealed class ParleyCoreTests : IDisposable
         Assert.Equal(ThreadStatus.Open, reopened.Thread.Status);
     }
 
+    [Fact]
+    public async Task UpdateComment_DraftOnly_ReplacesBodyPersistsAndConflictsOnNonDraft()
+    {
+        var notePath = Path.Combine(vaultDir, "draft-edit.md");
+        await File.WriteAllTextAsync(notePath, "# Draft\n\nFirst anchored line.\nSecond anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        // Default user thread: pending_state draft, message DeliveryState.Draft.
+        var t = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "draft-edit.md",
+            Quote = "First anchored line.",
+            Body = "Original draft body."
+        });
+        Assert.Equal(PendingState.Draft, t.Thread.PendingState);
+        var draftMsg = t.Thread.Messages[0];
+        Assert.Equal(DeliveryState.Draft, draftMsg.DeliveryState);
+
+        // Update the draft: body replaced in the returned summary and on disk.
+        var updated = await svc.UpdateCommentAsync(vault.VaultId, t.Thread.Id, draftMsg.Id, "Edited draft body.");
+        Assert.Equal("Edited draft body.", updated.Thread.Messages[0].Body);
+        Assert.Equal(DeliveryState.Draft, updated.Thread.Messages[0].DeliveryState);
+
+        var persisted = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Equal("Edited draft body.", persisted.Thread.Messages[0].Body);
+
+        // Unknown comment id -> 404-style ParleyNotFoundException.
+        await Assert.ThrowsAsync<ParleyNotFoundException>(() =>
+            svc.UpdateCommentAsync(vault.VaultId, t.Thread.Id, "msg_missing", "x"));
+
+        // Batch flips the user draft to Sent -> update conflicts (409).
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [t.Thread.Id] });
+        await Assert.ThrowsAsync<ParleyConflictException>(() =>
+            svc.UpdateCommentAsync(vault.VaultId, t.Thread.Id, draftMsg.Id, "Nope."));
+
+        // Agent replies are Delivered -> update conflicts too.
+        var agentReply = await svc.AddCommentAsync(vault.VaultId, t.Thread.Id, new()
+        {
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = "omp",
+            Body = "Ack"
+        });
+        Assert.Equal(DeliveryState.Delivered, agentReply.Thread.Messages[^1].DeliveryState);
+        await Assert.ThrowsAsync<ParleyConflictException>(() =>
+            svc.UpdateCommentAsync(vault.VaultId, t.Thread.Id, agentReply.Thread.Messages[^1].Id, "Nope."));
+    }
+
+    [Fact]
+    public async Task DeleteComment_DraftOnly_RemovesMessageOrWholeDraftPendingThread()
+    {
+        var notePath = Path.Combine(vaultDir, "draft-delete.md");
+        await File.WriteAllTextAsync(notePath, "# Draft\n\nFirst anchored line.\nSecond anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        // Thread A: two draft messages -> deleting one keeps the thread.
+        var a = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "draft-delete.md",
+            Quote = "First anchored line.",
+            Body = "A first."
+        });
+        var aSecond = await svc.AddCommentAsync(vault.VaultId, a.Thread.Id, new() { Body = "A second." });
+        Assert.Equal(2, aSecond.Thread.Messages.Count);
+
+        await svc.DeleteCommentAsync(vault.VaultId, a.Thread.Id, a.Thread.Messages[0].Id);
+        var aAfter = (await svc.GetThreadByIdAsync(vault.VaultId, a.Thread.Id))!;
+        Assert.Single(aAfter.Thread.Messages);
+        Assert.Equal("A second.", aAfter.Thread.Messages[0].Body);
+
+        // Unknown comment id -> 404-style ParleyNotFoundException.
+        await Assert.ThrowsAsync<ParleyNotFoundException>(() =>
+            svc.DeleteCommentAsync(vault.VaultId, a.Thread.Id, "msg_missing"));
+
+        // Batch flips the remaining draft to Sent -> delete conflicts (409).
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [a.Thread.Id] });
+        await Assert.ThrowsAsync<ParleyConflictException>(() =>
+            svc.DeleteCommentAsync(vault.VaultId, a.Thread.Id, aAfter.Thread.Messages[0].Id));
+
+        // Thread B: last draft of a draft-pending thread -> whole thread removed.
+        var b = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "draft-delete.md",
+            Quote = "Second anchored line.",
+            Body = "B only."
+        });
+        Assert.Equal(PendingState.Draft, b.Thread.PendingState);
+
+        await svc.DeleteCommentAsync(vault.VaultId, b.Thread.Id, b.Thread.Messages[0].Id);
+        Assert.Null(await svc.GetThreadByIdAsync(vault.VaultId, b.Thread.Id));
+
+        // Sidecar survives (thread A remains) and holds only A.
+        var doc = await svc.GetFileThreadsAsync(vault.VaultId, "draft-delete.md");
+        Assert.Single(doc.Threads);
+        Assert.Equal(a.Thread.Id, doc.Threads[0].Id);
+        Assert.True(File.Exists(Path.Combine(vaultDir, ".parley", "threads", "draft-delete.md.threads.json")));
+    }
+
+    [Fact]
+    public async Task DeleteComment_LastDraftAfterBatch_ResetsPendingStateToIdle()
+    {
+        var notePath = Path.Combine(vaultDir, "draft-delete-idle.md");
+        await File.WriteAllTextAsync(notePath, "# Draft\n\nFirst anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        // Draft -> batch (Sent + PendingAgent) -> new draft reply (PendingState back to Draft).
+        var t = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "draft-delete-idle.md",
+            Quote = "First anchored line.",
+            Body = "Original."
+        });
+        Assert.Equal(PendingState.Draft, t.Thread.PendingState);
+
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [t.Thread.Id] });
+        var staged = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Equal(PendingState.PendingAgent, staged.Thread.PendingState);
+        Assert.All(staged.Thread.Messages, m => Assert.Equal(DeliveryState.Sent, m.DeliveryState));
+
+        var reply = await svc.AddCommentAsync(vault.VaultId, t.Thread.Id, new() { Body = "Follow-up draft." });
+        Assert.Equal(PendingState.Draft, reply.Thread.PendingState);
+        var draftReplyId = reply.Thread.Messages[^1].Id;
+
+        // Deleting the only remaining draft must not strand PendingState at Draft.
+        await svc.DeleteCommentAsync(vault.VaultId, t.Thread.Id, draftReplyId);
+
+        var after = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Single(after.Thread.Messages);
+        Assert.Equal("Original.", after.Thread.Messages[0].Body);
+        Assert.Equal(DeliveryState.Sent, after.Thread.Messages[0].DeliveryState);
+        Assert.Equal(PendingState.Idle, after.Thread.PendingState);
+    }
+
+    [Fact]
+    public async Task CreateThread_OmittedOrBlankBody_CreatesEmptyIdleThread_AndFirstDraftCommentTransitionsToDraft()
+    {
+        var notePath = Path.Combine(vaultDir, "empty-thread.md");
+        await File.WriteAllTextAsync(notePath, "# Note\n\nAnchored sentence here.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        // Omitted body -> thread with zero messages, Idle pending state, Open status.
+        var empty = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "empty-thread.md",
+            Quote = "Anchored sentence here."
+        });
+        Assert.Empty(empty.Thread.Messages);
+        Assert.Equal(PendingState.Idle, empty.Thread.PendingState);
+        Assert.Equal(ThreadStatus.Open, empty.Thread.Status);
+
+        // Whitespace-only body behaves identically to an omitted one.
+        var blank = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "empty-thread.md",
+            Quote = "Anchored sentence here.",
+            Body = "   "
+        });
+        Assert.Empty(blank.Thread.Messages);
+        Assert.Equal(PendingState.Idle, blank.Thread.PendingState);
+        Assert.Equal(ThreadStatus.Open, blank.Thread.Status);
+
+        // First composed draft comment moves the thread Idle -> Draft (plugin compose flow).
+        var withDraft = await svc.AddCommentAsync(vault.VaultId, empty.Thread.Id, new() { Body = "First composed message." });
+        Assert.Single(withDraft.Thread.Messages);
+        Assert.Equal("First composed message.", withDraft.Thread.Messages[0].Body);
+        Assert.Equal(PendingState.Draft, withDraft.Thread.PendingState);
+        Assert.Equal(DeliveryState.Draft, withDraft.Thread.Messages[0].DeliveryState);
+
+        // Regression pin: a non-blank body still seeds the draft message.
+        var seeded = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "empty-thread.md",
+            Quote = "Anchored sentence here.",
+            Body = "Seeded question."
+        });
+        Assert.Single(seeded.Thread.Messages);
+        Assert.Equal("Seeded question.", seeded.Thread.Messages[0].Body);
+        Assert.Equal(PendingState.Draft, seeded.Thread.PendingState);
+        Assert.Equal(DeliveryState.Draft, seeded.Thread.Messages[0].DeliveryState);
+    }
+
     private static CommentThread MakeThread(string id, DateTimeOffset ts, ThreadAnchor anchor) => new()
     {
         Id = id,

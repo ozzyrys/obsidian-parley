@@ -11,8 +11,15 @@ export const editorInfoField = StateField.define<{ file: { path: string } | null
 });
 
 export class Plugin {
-  readonly app = { vault: { adapter: new FileSystemAdapter() } };
-  readonly manifest = {};
+  readonly app: unknown;
+  readonly manifest: unknown;
+
+  constructor(app?: unknown, manifest?: unknown) {
+    // Tests may pass a partial app (e.g. only `workspace`); keep the default
+    // vault so code paths that inspect `app.vault.adapter` still work.
+    this.app = { vault: { adapter: new FileSystemAdapter() }, ...(app ?? {}) };
+    this.manifest = manifest ?? {};
+  }
 }
 
 export class ItemView {}

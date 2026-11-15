@@ -462,6 +462,11 @@
   flex-wrap: wrap;
 }
 
+/* The Send button lives at the right edge of the card header. */
+.parley-thread-card-header .parley-icon-btn {
+  margin-left: auto;
+}
+
 .parley-thread-dot {
   width: 8px;
   height: 8px;
@@ -739,46 +744,8 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Phase 3 — Composer modal & settings skills                          */
+/* Phase 3 — Settings skills                                           */
 /* ------------------------------------------------------------------ */
-
-.parley-composer-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.parley-composer-file {
-  font-size: 0.85em;
-  color: var(--text-muted);
-  word-break: break-all;
-}
-
-.parley-composer-quote {
-  border-left: 2px solid var(--interactive-accent);
-  padding: 4px 8px;
-  background: var(--background-secondary);
-  font-size: 0.85em;
-  color: var(--text-muted);
-  white-space: pre-wrap;
-}
-
-.parley-composer-wholefile {
-  font-size: 0.85em;
-  color: var(--text-faint);
-  font-style: italic;
-}
-
-.parley-composer-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.parley-btn-primary {
-  background: var(--interactive-accent);
-  color: var(--text-on-accent, #fff);
-}
 
 .parley-skill-target {
   display: flex;
@@ -825,8 +792,17 @@
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
+.parley-inline-thread-card-send {
+  margin-left: auto;
+}
+
 .parley-inline-thread-card-close {
   margin-left: auto;
+}
+
+/* With a Send button present it owns the right edge; Close stays beside it. */
+.parley-inline-thread-card-header:has(.parley-inline-thread-card-send) .parley-inline-thread-card-close {
+  margin-left: 0;
 }
 
 .parley-inline-thread-card-body {
@@ -839,4 +815,101 @@
 .parley-inline-thread-card .parley-thread-card {
   border: none;
   padding: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Draft message editing (thread cards)                                */
+/* ------------------------------------------------------------------ */
+
+/* Drafts render as a clickable bubble instead of a plain body span. */
+.parley-draft-bubble {
+  position: relative;
+  display: block;
+  cursor: pointer;
+  border: 1px dashed var(--background-modifier-border);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+.parley-draft-bubble:hover {
+  background: var(--background-modifier-hover);
+}
+
+/* Delete chip floats over the bubble's top-right corner; revealed on hover/focus. */
+.parley-draft-delete {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 1;
+  background: var(--background-primary);
+  opacity: 0;
+}
+
+.parley-draft-bubble:hover .parley-draft-delete,
+.parley-draft-bubble:focus-within .parley-draft-delete {
+  opacity: 1;
+}
+
+/* Inline edit mode replaces the bubble; keep it in the message column flow. */
+.parley-draft-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.parley-draft-edit-input {
+  min-height: 48px;
+}
+
+.parley-draft-edit-actions {
+  display: flex;
+  gap: 4px;
+}
+
+/* ------------------------------------------------------------------ */
+/* New-thread composer (pre-creation, client-side only)                */
+/* ------------------------------------------------------------------ */
+
+/* Same card shell as the inline thread card so both read as one family. */
+.parley-new-thread-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0;
+  max-width: 720px;
+  border: 1px solid var(--background-modifier-border);
+  border-left: 3px solid var(--interactive-accent);
+  border-radius: 6px;
+  background-color: var(--background-primary);
+  padding: 8px;
+  font-size: 0.9em;
+}
+
+.parley-composer-quote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 2px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 0.85em;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.parley-composer-input {
+  width: 100%;
+  min-height: 48px;
+}
+
+.parley-composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Icon + label buttons need the inline axis to align. */
+.parley-new-thread-composer .parley-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }

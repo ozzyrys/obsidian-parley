@@ -248,6 +248,30 @@ export class ParleyDaemonClient {
     );
   }
 
+  async updateComment(
+    vaultId: string,
+    threadId: string,
+    commentId: string,
+    body: string,
+  ): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "PUT",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
+      { body },
+    );
+  }
+
+  async deleteComment(
+    vaultId: string,
+    threadId: string,
+    commentId: string,
+  ): Promise<void> {
+    await this.requestJson<null>(
+      "DELETE",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
+    );
+  }
+
   async decideSuggestion(
     vaultId: string,
     threadId: string,

@@ -16,7 +16,9 @@ import {
 import { editorInfoField } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import type { CommentThread, MarkdownTextAnchor } from "../protocol";
+import type { PendingNewThread } from "../state/store";
 import { InlineThreadCard } from "../ui/InlineThreadCard";
+import { NewThreadComposer } from "../ui/NewThreadComposer";
 import type { ParleyThreadsController } from "../ui/ThreadsSidebar";
 
 export interface ParleyCm6Callbacks {
@@ -35,6 +37,8 @@ export interface ParleyEditorThreadsPayload {
   readonly filePath: string;
   readonly threads: readonly CommentThread[];
   readonly selectedThreadId: string | null;
+  /** Optional so pre-existing push sites (and test fixtures) keep working. */
+  readonly pendingNewThread?: PendingNewThread | null;
 }
 
 /** Pushes the thread set for one editor (replaces all previous mappings). */
@@ -54,6 +58,8 @@ export interface ParleyFieldData {
   readonly selectedThreadId: string | null;
   /** Thread whose card is expanded inline in the document flow (at most one per view). */
   readonly openInlineThreadId: string | null;
+  /** Pending (not yet created) thread for this file, or null. */
+  readonly pendingNewThread: PendingNewThread | null;
   readonly items: readonly MappedThreadSpan[];
   readonly deco: DecorationSet;
 }
@@ -165,15 +171,20 @@ class InlineThreadCardWidget extends WidgetType {
     container.className = "parley-inline-thread-card";
     container.setAttribute("data-parley-inline-card", this.threadId);
 
-    // Keep pointer events inside the card from reaching CM6/Obsidian handlers,
-    // which would move the editor cursor and preventDefault the mousedown so
-    // the reply textarea can never take focus. Stopping the bubble (without
-    // preventDefault) leaves native behavior intact: the textarea still gets
-    // focused on mousedown, and button click listeners on descendants fire
-    // before this container-level handler runs.
+    // Keep pointer and keyboard events inside the card from reaching CM6/Obsidian
+    // handlers. mousedown/click would move the editor cursor (and CM6's
+    // preventDefault on mousedown stops the reply textarea from ever taking
+    // focus); keydown/beforeinput/input pass CM6's eventBelongsToEditor check,
+    // so typing in a card textarea would also edit the note at the cursor.
+    // Stopping the bubble (without preventDefault) leaves native behavior
+    // intact: textareas still get focused on mousedown, and button click
+    // listeners on descendants fire before this container-level handler runs.
     const stop = (event: Event): void => event.stopPropagation();
     container.addEventListener("mousedown", stop);
     container.addEventListener("click", stop);
+    container.addEventListener("keydown", stop);
+    container.addEventListener("beforeinput", stop);
+    container.addEventListener("input", stop);
 
     // One React root for the whole card chrome (header + body). The header's
     // resolve/delete/close buttons need live thread status, so they render in
@@ -181,6 +192,67 @@ class InlineThreadCardWidget extends WidgetType {
     this.reactRoot = createRoot(container);
     this.reactRoot.render(
       <InlineThreadCard filePath={this.filePath} threadId={this.threadId} controller={this.controller} />,
+    );
+
+    return container;
+  }
+
+  destroy(): void {
+    this.reactRoot?.unmount();
+    this.reactRoot = null;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/**
+ * Block widget rendering the pre-creation composer in the document flow, on
+ * its own line below the anchor. Mirrors InlineThreadCardWidget: one React
+ * root and container-level event stopping so typing never reaches the editor.
+ * eq() compares the pending object by reference: re-pushes carry the same
+ * store instance, so the DOM (and any typed text) survives decoration
+ * rebuilds; a new trigger installs a fresh object and forces a rebuild.
+ */
+class NewThreadComposerWidget extends WidgetType {
+  readonly isBlock = true;
+
+  private reactRoot: Root | null = null;
+
+  constructor(
+    private readonly pending: PendingNewThread,
+    private readonly controller: ParleyThreadsController,
+  ) {
+    super();
+  }
+
+  eq(other: NewThreadComposerWidget): boolean {
+    return other.pending === this.pending;
+  }
+
+  toDOM(): HTMLElement {
+    const container = document.createElement("div");
+
+    // Same event isolation as InlineThreadCardWidget: mousedown/click would
+    // move the editor cursor, and keydown/beforeinput/input pass CM6's
+    // eventBelongsToEditor check, so typing in the composer textarea would
+    // also edit the note at the cursor. Stopping the bubble (without
+    // preventDefault) leaves native focus and button clicks intact.
+    const stop = (event: Event): void => event.stopPropagation();
+    container.addEventListener("mousedown", stop);
+    container.addEventListener("click", stop);
+    container.addEventListener("keydown", stop);
+    container.addEventListener("beforeinput", stop);
+    container.addEventListener("input", stop);
+
+    this.reactRoot = createRoot(container);
+    this.reactRoot.render(
+      <NewThreadComposer
+        quote={this.pending.quote}
+        onSave={(body) => this.controller.savePendingNewThread(body)}
+        onCancel={() => this.controller.cancelPendingNewThread()}
+      />,
     );
 
     return container;
@@ -271,6 +343,34 @@ function buildDecorationSet(
     }
   }
 
+  // Pending (not yet created) thread: render the composer below its anchor
+  // line. Only inline-located pendings for this file — sidebar pendings live
+  // in the sidebar, including as a fallback after navigating away.
+  const pending = data.pendingNewThread;
+  if (
+    controller &&
+    pending !== null &&
+    pending.location === "inline" &&
+    pending.anchor !== null &&
+    isMarkdownTextAnchor(pending.anchor)
+  ) {
+    if (pending.filePath === data.filePath) {
+      const docLength = state.doc.length;
+      const from = Math.min(Math.max(0, pending.anchor.start_offset), docLength);
+      const to = Math.min(Math.max(from, pending.anchor.end_offset), docLength);
+      if (from < to) {
+        // Same placement as the open thread card: its own line below the anchor.
+        const lineEnd = state.doc.lineAt(to).to;
+        decorations.push(
+          Decoration.widget({
+            widget: new NewThreadComposerWidget(pending, controller),
+            side: 1,
+          }).range(lineEnd),
+        );
+      }
+    }
+  }
+
   // sort = true: CM6 requires a sorted set and throws on overlapping ranges otherwise.
   return Decoration.set(decorations, true);
 }
@@ -287,6 +387,7 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
         filePath: null,
         selectedThreadId: null,
         openInlineThreadId: null,
+        pendingNewThread: null,
         items: [],
         deco: Decoration.none,
       };
@@ -306,6 +407,7 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
             selectedThreadId: payload.selectedThreadId,
             // Preserve the open card across store re-pushes; validated below.
             openInlineThreadId: next.openInlineThreadId,
+            pendingNewThread: payload.pendingNewThread ?? null,
             items,
             deco: Decoration.none,
           };

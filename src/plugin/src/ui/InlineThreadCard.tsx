@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useStore } from "zustand";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { ThreadCard, statusDotClass } from "./ThreadCard";
-import { CheckIcon, CloseIcon, TrashIcon } from "./icons";
+import { CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
 
 export interface InlineThreadCardProps {
   readonly filePath: string;
@@ -19,9 +19,15 @@ export interface InlineThreadCardProps {
  * plus the inline ThreadCard variant.
  */
 export function InlineThreadCard({ filePath, threadId, controller }: InlineThreadCardProps) {
-  // Stable slice only — zustand v5 re-resubscribes on every change when a
+  // Stable slice only — zustand v5 re-subscribes on every change when a
   // selector returns a fresh reference (React error #185).
   const summaries = useStore(controller.store, (s) => s.vaultThreadSummaries);
+  // In-flight dispatch guard: the store flag is set before the batch is even
+  // queued, so double-clicks can't enqueue a second zero-draft batch.
+  const isDispatching = useStore(
+    controller.store,
+    (s) => s.dispatchingThreadIds[threadId] === true,
+  );
 
   const summary = useMemo(
     () => summaries.find((s) => s.file_path === filePath && s.thread.id === threadId),
@@ -35,6 +41,7 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
   }
 
   const thread = summary.thread;
+  const hasDrafts = thread.messages.some((m) => m.delivery_state === "draft");
 
   return (
     <>
@@ -58,6 +65,18 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
         >
           <TrashIcon />
         </button>
+        {hasDrafts && (
+          <button
+            type="button"
+            className="parley-icon-btn parley-inline-thread-card-send"
+            title="Send all drafts in this thread to the agent"
+            aria-label="Send thread to agent"
+            disabled={thread.pending_state === "pending_agent" || isDispatching}
+            onClick={() => void controller.sendThreadBatch(thread.id)}
+          >
+            <SendIcon />
+          </button>
+        )}
         <button
           type="button"
           className="parley-icon-btn parley-inline-thread-card-close"

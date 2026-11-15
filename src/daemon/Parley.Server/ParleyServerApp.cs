@@ -451,6 +451,32 @@ public sealed class ParleyServerApp(
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
 
+        v1.MapPut("/vaults/{vaultId}/threads/{threadId}/comments/{commentId}", async (
+            string vaultId,
+            string threadId,
+            string commentId,
+            HttpContext ctx) =>
+        {
+            var request = await ReadJsonBodyAsync(
+                ctx,
+                ParleyJsonContext.Default.UpdateCommentRequest).ConfigureAwait(false);
+
+            var updated = await workspaceService.UpdateCommentAsync(vaultId, threadId, commentId, request.Body, ctx.RequestAborted).ConfigureAwait(false);
+
+            return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+        });
+
+        v1.MapDelete("/vaults/{vaultId}/threads/{threadId}/comments/{commentId}", async (
+            string vaultId,
+            string threadId,
+            string commentId,
+            HttpContext ctx) =>
+        {
+            await workspaceService.DeleteCommentAsync(vaultId, threadId, commentId, ctx.RequestAborted).ConfigureAwait(false);
+
+            return Results.NoContent();
+        });
+
         v1.MapPost("/vaults/{vaultId}/threads/{threadId}/suggestions", async (
             string vaultId,
             string threadId,

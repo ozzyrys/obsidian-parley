@@ -14,6 +14,8 @@ public interface IParleyWorkspaceService : IAsyncDisposable
 
     Task<ThreadSummaryDto> CreateThreadAsync(string vaultId, CreateThreadRequest request, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> AddCommentAsync(string vaultId, string threadId, AddCommentRequest request, CancellationToken cancellationToken = default);
+    Task<ThreadSummaryDto> UpdateCommentAsync(string vaultId, string threadId, string commentId, string body, CancellationToken cancellationToken = default);
+    Task DeleteCommentAsync(string vaultId, string threadId, string commentId, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> AddSuggestionAsync(string vaultId, string threadId, AddSuggestionRequest request, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> DecideSuggestionAsync(string vaultId, string threadId, string suggestionId, SuggestionDecisionRequest request, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> ResolveThreadAsync(string vaultId, string threadId, ResolveThreadRequest request, CancellationToken cancellationToken = default);

@@ -11,6 +11,7 @@ import {
 } from "../state/store";
 import { ReviewBatchBar } from "./ReviewBatchBar";
 import { ThreadCard } from "./ThreadCard";
+import { NewThreadComposer } from "./NewThreadComposer";
 
 export type BatchTarget =
   | { kind: "existing"; sessionId: string }
@@ -28,8 +29,14 @@ export interface ParleyThreadsController {
   getDefaultAutoSubmit(): boolean;
   openCommentForActiveSelection(): void;
   openFileCommentForActiveNote(): void;
+  /** Creates the pending thread with its first message; no-op when nothing is pending. */
+  savePendingNewThread(body: string): Promise<void>;
+  cancelPendingNewThread(): void;
   jumpToThread(filePath: string, thread: CommentThread): Promise<void>;
-  replyToThread(filePath: string, threadId: string, body: string, sendNow: boolean): Promise<void>;
+  replyToThread(filePath: string, threadId: string, body: string): Promise<void>;
+  updateComment(filePath: string, threadId: string, commentId: string, body: string): Promise<void>;
+  deleteComment(filePath: string, threadId: string, commentId: string): Promise<void>;
+  sendThreadBatch(threadId: string): Promise<void>;
   acceptSuggestion(filePath: string, thread: CommentThread): Promise<void>;
   rejectSuggestion(filePath: string, thread: CommentThread): Promise<void>;
   setResolved(filePath: string, threadId: string, resolved: boolean): Promise<void>;
@@ -71,6 +78,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const showResolved = useStore(controller.store, (s) => s.showResolved);
   const activeFilePath = useStore(controller.store, (s) => s.activeFilePath);
   const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
+  const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
 
   const filtered = useMemo(
     () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, showResolved }),
@@ -137,6 +145,17 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
       <ReviewBatchBar controller={controller} />
 
       <div className="parley-thread-list">
+        {/* Composer for a not-yet-created thread. The fallback clause keeps an
+            inline composer reachable in the sidebar once its file is no longer
+            the active one, so it never gets orphaned. */}
+        {pendingNewThread !== null &&
+          (pendingNewThread.location === "sidebar" || activeFilePath !== pendingNewThread.filePath) && (
+            <NewThreadComposer
+              quote={pendingNewThread.quote}
+              onSave={(body) => controller.savePendingNewThread(body)}
+              onCancel={() => controller.cancelPendingNewThread()}
+            />
+          )}
         {sorted.length === 0 ? (
           <div className="parley-threads-empty">No threads match the current filter.</div>
         ) : (

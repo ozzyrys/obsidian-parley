@@ -401,9 +401,13 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(request);
 
-        if (string.IsNullOrWhiteSpace(request.Body))
+        var hasInitialBody = !string.IsNullOrWhiteSpace(request.Body);
+
+        if (!hasInitialBody && request.SuggestedReplacement is not null)
         {
-            throw new ParleyValidationException("Thread comment body must not be empty.", "empty_body");
+            throw new ParleyValidationException(
+                "Inline replacement suggestions require a non-blank initial comment body.",
+                "suggestion_requires_body");
         }
 
         var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
@@ -412,6 +416,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
         CommentThread createdThread;
         var hasSuggestion = false;
+        ThreadMessage? initialMessage = null;
 
         try
         {
@@ -425,21 +430,29 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             var messageId = IdGenerator.NewMessageId();
 
             var isAgent = request.AuthorRole == AuthorRole.Agent;
-            var pendingState = isAgent ? PendingState.Idle : request.PendingState;
-            var deliveryState = isAgent ? DeliveryState.Delivered : (pendingState == PendingState.Draft ? DeliveryState.Draft : DeliveryState.Sent);
 
-            var initialMessage = new ThreadMessage
+            // Absent/blank body -> empty thread staged Idle (the Draft state requires >=1 draft message).
+            var pendingState = hasInitialBody
+                ? (isAgent ? PendingState.Idle : request.PendingState)
+                : PendingState.Idle;
+
+            if (hasInitialBody)
             {
-                Id = messageId,
-                Role = request.AuthorRole,
-                AuthorName = string.IsNullOrWhiteSpace(request.AuthorName)
-                    ? (isAgent ? "agent" : "user")
-                    : request.AuthorName.Trim(),
-                Body = request.Body,
-                DeliveryState = deliveryState,
-                BatchId = null,
-                CreatedAt = now
-            };
+                var deliveryState = isAgent ? DeliveryState.Delivered : (pendingState == PendingState.Draft ? DeliveryState.Draft : DeliveryState.Sent);
+
+                initialMessage = new ThreadMessage
+                {
+                    Id = messageId,
+                    Role = request.AuthorRole,
+                    AuthorName = string.IsNullOrWhiteSpace(request.AuthorName)
+                        ? (isAgent ? "agent" : "user")
+                        : request.AuthorName.Trim(),
+                    Body = request.Body!,
+                    DeliveryState = deliveryState,
+                    BatchId = null,
+                    CreatedAt = now
+                };
+            }
 
             ThreadSuggestion? suggestion = null;
 
@@ -485,7 +498,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                 UpdatedAt = now,
                 ResolvedAt = null,
                 Anchor = resolvedAnchor,
-                Messages = [initialMessage],
+                Messages = hasInitialBody ? [initialMessage!] : [],
                 Suggestion = suggestion
             };
 
@@ -534,9 +547,9 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             eventSink.Publish(vault.VaultId, "suggestion.added", filePath: normalizedRel, threadId: createdThread.Id);
         }
 
-        if (request.NotifyUser && request.AuthorRole == AuthorRole.Agent)
+        if (initialMessage is not null && request.NotifyUser && request.AuthorRole == AuthorRole.Agent)
         {
-            PublishQuestionAsked(vault.VaultId, normalizedRel, createdThread.Id, createdThread.Messages[^1].AuthorName, request.Body);
+            PublishQuestionAsked(vault.VaultId, normalizedRel, createdThread.Id, initialMessage.AuthorName, request.Body!);
         }
 
         return new()
@@ -649,6 +662,182 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             FilePath = normalizedRel,
             Thread = updatedThread
         };
+    }
+
+    public async Task<ThreadSummaryDto> UpdateCommentAsync(
+        string vaultId,
+        string threadId,
+        string commentId,
+        string body,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
+        ParleyPaths.ValidateIdentifier(commentId, nameof(commentId));
+
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            throw new ParleyValidationException("Comment body must not be empty.", "empty_body");
+        }
+
+        var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
+        var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        CommentThread updatedThread;
+
+        try
+        {
+            var doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+            var idx = FindThreadIndexOrThrow(doc, threadId);
+            var current = doc.Threads[idx];
+
+            var msgIdx = FindMessageIndexOrThrow(current, commentId);
+            var message = current.Messages[msgIdx];
+
+            if (message.DeliveryState != DeliveryState.Draft)
+            {
+                throw new ParleyConflictException(
+                    $"Comment '{commentId}' is not editable: only draft messages can be updated.",
+                    "comment_not_draft");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var updatedMessage = message with { Body = body };
+
+            var messages = new List<ThreadMessage>(current.Messages.Count);
+
+            for (var i = 0; i < current.Messages.Count; i++)
+            {
+                messages.Add(i == msgIdx ? updatedMessage : current.Messages[i]);
+            }
+
+            updatedThread = current with
+            {
+                UpdatedAt = now,
+                Messages = messages
+            };
+
+            var nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+
+        return new()
+        {
+            FilePath = normalizedRel,
+            Thread = updatedThread
+        };
+    }
+
+    public async Task DeleteCommentAsync(
+        string vaultId,
+        string threadId,
+        string commentId,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
+        ParleyPaths.ValidateIdentifier(commentId, nameof(commentId));
+
+        var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
+        var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        bool threadDeleted;
+
+        try
+        {
+            var doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+            var idx = FindThreadIndexOrThrow(doc, threadId);
+            var current = doc.Threads[idx];
+
+            var msgIdx = FindMessageIndexOrThrow(current, commentId);
+            var message = current.Messages[msgIdx];
+
+            if (message.DeliveryState != DeliveryState.Draft)
+            {
+                throw new ParleyConflictException(
+                    $"Comment '{commentId}' is not deletable: only draft messages can be deleted.",
+                    "comment_not_draft");
+            }
+
+            // Last message of a draft-pending thread: drop the whole thread (same mechanics as DeleteThreadAsync).
+            if (current.Messages.Count == 1 && current.PendingState == PendingState.Draft)
+            {
+                if (doc.Threads.Count == 1)
+                {
+                    await store.DeleteFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var remaining = new List<CommentThread>(doc.Threads.Count - 1);
+
+                    for (var i = 0; i < doc.Threads.Count; i++)
+                    {
+                        if (i != idx)
+                        {
+                            remaining.Add(doc.Threads[i]);
+                        }
+                    }
+
+                    var nextDoc = doc with { UpdatedAt = DateTimeOffset.UtcNow, Threads = remaining };
+                    await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+                }
+
+                threadIndex.TryRemove(threadId, out _);
+                threadDeleted = true;
+            }
+            else
+            {
+                var messages = new List<ThreadMessage>(current.Messages.Count - 1);
+
+                for (var i = 0; i < current.Messages.Count; i++)
+                {
+                    if (i != msgIdx)
+                    {
+                        messages.Add(current.Messages[i]);
+                    }
+                }
+
+                var now = DateTimeOffset.UtcNow;
+
+                // Deleting the last draft message leaves no drafts in the thread: revert to Idle
+                // (same default as AddCommentAsync's agent-reply branch) so the invariant
+                // "PendingState.Draft implies at least one draft message" holds.
+                var hasRemainingDraft = messages.Any(m => m.Role == AuthorRole.User && m.DeliveryState == DeliveryState.Draft);
+                var updatedThread = current with
+                {
+                    UpdatedAt = now,
+                    Messages = messages,
+                    PendingState = current.PendingState == PendingState.Draft && !hasRemainingDraft
+                        ? PendingState.Idle
+                        : current.PendingState
+                };
+
+                var nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
+                await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+                threadDeleted = false;
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        if (threadDeleted)
+        {
+            eventSink.Publish(vault.VaultId, "thread.deleted", filePath: normalizedRel, threadId: threadId);
+        }
+        else
+        {
+            eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+        }
     }
 
     public async Task<ThreadSummaryDto> AddSuggestionAsync(
@@ -2027,6 +2216,19 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         }
 
         throw new ParleyNotFoundException($"Thread '{threadId}' not found in '{doc.FilePath}'.", "thread_not_found");
+    }
+
+    private static int FindMessageIndexOrThrow(CommentThread thread, string commentId)
+    {
+        for (var i = 0; i < thread.Messages.Count; i++)
+        {
+            if (string.Equals(thread.Messages[i].Id, commentId, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        throw new ParleyNotFoundException($"Comment '{commentId}' not found in thread '{thread.Id}'.", "comment_not_found");
     }
 
     private static FileThreadsDocument ReplaceThreadInDocument(

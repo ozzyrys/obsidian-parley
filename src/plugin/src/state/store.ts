@@ -4,6 +4,7 @@ import type {
   PtySessionChangedPayloadDto,
   PtySessionInfoDto,
   SkillInstallStatusDto,
+  ThreadAnchor,
   ThreadSummaryDto,
 } from "../protocol";
 
@@ -14,6 +15,18 @@ export type StatusFilter = "open" | "drafts" | "pending_agent" | "unread" | "all
 export interface StagedDrafts {
   readonly items: readonly ThreadSummaryDto[];
   readonly fileCount: number;
+}
+
+/**
+ * Client-side state for a thread that does not exist yet. Comment triggers
+ * set this instead of calling the daemon; the thread is created only when
+ * the composer's body is saved, and this is cleared on save or cancel.
+ */
+export interface PendingNewThread {
+  readonly filePath: string;
+  readonly anchor: ThreadAnchor | null;
+  readonly quote: string | null;
+  readonly location: "sidebar" | "inline";
 }
 
 export interface ParleyClientState {
@@ -28,6 +41,8 @@ export interface ParleyClientState {
   readonly vaultThreadSummaries: readonly ThreadSummaryDto[];
   readonly activeFilePath: string | null;
   readonly selectedThreadId: string | null;
+  readonly pendingNewThread: PendingNewThread | null;
+  readonly dispatchingThreadIds: Readonly<Record<string, true>>;
   readonly sidebarScope: SidebarScope;
   readonly statusFilter: StatusFilter;
   readonly showResolved: boolean;
@@ -45,6 +60,10 @@ export interface ParleyClientState {
   setActivePtySession(sessionId: string | null): void;
   setActiveFilePath(filePath: string | null): void;
   setSelectedThread(threadId: string | null): void;
+  setPendingNewThread(pending: PendingNewThread): void;
+  clearPendingNewThread(): void;
+  markThreadDispatching(threadId: string): void;
+  clearThreadDispatching(threadId: string): void;
   setSidebarScope(scope: SidebarScope): void;
   setStatusFilter(filter: StatusFilter): void;
   setShowResolved(show: boolean): void;
@@ -71,6 +90,8 @@ export function createParleyStore(): ParleyStore {
     vaultThreadSummaries: [],
     activeFilePath: null,
     selectedThreadId: null,
+    pendingNewThread: null,
+    dispatchingThreadIds: {},
     sidebarScope: "active_file",
     statusFilter: "open",
     showResolved: false,
@@ -196,6 +217,21 @@ export function createParleyStore(): ParleyStore {
     setActivePtySession: (sessionId) => set({ activePtySessionId: sessionId }),
     setActiveFilePath: (filePath) => set({ activeFilePath: filePath }),
     setSelectedThread: (threadId) => set({ selectedThreadId: threadId }),
+    setPendingNewThread: (pending) => set({ pendingNewThread: pending }),
+    clearPendingNewThread: () => set({ pendingNewThread: null }),
+    markThreadDispatching: (threadId) =>
+      set((prev) => ({
+        dispatchingThreadIds: { ...prev.dispatchingThreadIds, [threadId]: true },
+      })),
+    clearThreadDispatching: (threadId) =>
+      set((prev) => {
+        if (!(threadId in prev.dispatchingThreadIds)) {
+          return prev;
+        }
+        const next = { ...prev.dispatchingThreadIds };
+        delete next[threadId];
+        return { dispatchingThreadIds: next };
+      }),
     setSidebarScope: (scope) => set({ sidebarScope: scope }),
     setStatusFilter: (filter) => set({ statusFilter: filter }),
     setShowResolved: (show) => set({ showResolved: show }),

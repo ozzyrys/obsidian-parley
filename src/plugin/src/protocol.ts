@@ -125,7 +125,8 @@ export interface CreateThreadPayload {
   readonly prefix?: string;
   readonly suffix?: string;
   readonly line_hint?: number;
-  readonly body: string;
+  /** Initial comment; omitted to create an empty thread (first message is drafted in the card). */
+  readonly body?: string;
   readonly author_name?: string;
   readonly pending_state?: PendingState;
 }

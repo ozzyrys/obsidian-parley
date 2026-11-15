@@ -340,6 +340,18 @@ describe("parley CM6 StateField", () => {
   });
 });
 
+/** Collects block-widget ranges from a decoration set (position + side). */
+function widgetRanges(deco: DecorationSet, docLength: number): Array<{ from: number; side: number }> {
+  const found: Array<{ from: number; side: number }> = [];
+  deco.between(0, docLength, (from, _to, value) => {
+    const spec = (value as unknown as { spec?: { widget?: unknown; side?: number } }).spec;
+    if (spec?.widget) {
+      found.push({ from, side: spec.side ?? 0 });
+    }
+  });
+  return found;
+}
+
 describe("parley CM6 inline thread card", () => {
   const threadA: CommentThread = {
     ...makeThread({ id: "thr_a" }),
@@ -365,8 +377,13 @@ describe("parley CM6 inline thread card", () => {
       getDefaultAutoSubmit: () => false,
       openCommentForActiveSelection: () => {},
       openFileCommentForActiveNote: () => {},
+      savePendingNewThread: async () => {},
+      cancelPendingNewThread: () => {},
       jumpToThread: async () => {},
       replyToThread: async () => {},
+      updateComment: async () => {},
+      deleteComment: async () => {},
+      sendThreadBatch: async () => {},
       acceptSuggestion: async () => {},
       rejectSuggestion: async () => {},
       setResolved: async () => {},
@@ -386,17 +403,6 @@ describe("parley CM6 inline thread card", () => {
       onBufferChanged: () => {},
       inlineCardController: controller,
     });
-  }
-
-  function widgetRanges(deco: DecorationSet, docLength: number): Array<{ from: number; side: number }> {
-    const found: Array<{ from: number; side: number }> = [];
-    deco.between(0, docLength, (from, _to, value) => {
-      const spec = (value as unknown as { spec?: { widget?: unknown; side?: number } }).spec;
-      if (spec?.widget) {
-        found.push({ from, side: spec.side ?? 0 });
-      }
-    });
-    return found;
   }
 
   function pushThreads(state: EditorState, threads: readonly CommentThread[]): EditorState {
@@ -479,5 +485,101 @@ describe("parley CM6 inline thread card", () => {
     const data = state.field(anchorField);
     expect(data.openInlineThreadId).toBe("thr_a");
     expect(widgetRanges(data.deco, 10)).toEqual([]);
+  });
+});
+
+describe("parley CM6 pending-thread composer", () => {
+  function makeComposerController(): ParleyThreadsController {
+    return {
+      store: null as unknown as ParleyStore,
+      getPresets: () => [],
+      getDefaultAutoSubmit: () => false,
+      openCommentForActiveSelection: () => {},
+      openFileCommentForActiveNote: () => {},
+      savePendingNewThread: async () => {},
+      cancelPendingNewThread: () => {},
+      jumpToThread: async () => {},
+      replyToThread: async () => {},
+      updateComment: async () => {},
+      deleteComment: async () => {},
+      sendThreadBatch: async () => {},
+      acceptSuggestion: async () => {},
+      rejectSuggestion: async () => {},
+      setResolved: async () => {},
+      reanchorToSelection: async () => {},
+      deleteThread: async () => {},
+      markThreadRead: async () => {},
+      closeInlineThread: () => {},
+      dispatchBatch: async () => {},
+    };
+  }
+
+  function pushPending(
+    state: EditorState,
+    pendingNewThread: { filePath: string; anchor: ThreadAnchor | null; quote: string | null; location: "sidebar" | "inline" },
+  ): EditorState {
+    return state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [],
+        selectedThreadId: null,
+        pendingNewThread,
+      }),
+    }).state;
+  }
+
+  const anchor = {
+    kind: "markdown_text" as const,
+    status: "attached" as const,
+    exact: "34567",
+    current_text: "34567",
+    prefix: "012",
+    suffix: "89",
+    start_offset: 3,
+    end_offset: 8,
+    start_line: 1,
+    end_line: 1,
+  };
+
+  it("renders the composer below the anchored line for an inline pending thread", () => {
+    const { extension, anchorField } = createParleyCm6Extension({
+      onSelectThread: () => {},
+      onAcceptSuggestion: () => {},
+      onRejectSuggestion: () => {},
+      onBufferChanged: () => {},
+      inlineCardController: makeComposerController(),
+    });
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+
+    // No inline pending yet (sidebar-located): nothing rendered in the editor.
+    state = pushPending(state, { filePath: "notes/a.md", anchor: null, quote: null, location: "sidebar" });
+    expect(widgetRanges(state.field(anchorField).deco, 10)).toEqual([]);
+
+    state = pushPending(state, { filePath: "notes/a.md", anchor, quote: "34567", location: "inline" });
+    const data = state.field(anchorField);
+    expect(data.pendingNewThread?.location).toBe("inline");
+    // Anchor ends mid-line (offset 8 of 10): the composer goes after the whole line.
+    expect(widgetRanges(data.deco, 10)).toEqual([{ from: 10, side: 1 }]);
+
+    // Clearing the pending state removes the widget again.
+    state = pushPending(state, { filePath: "notes/a.md", anchor: null, quote: null, location: "sidebar" });
+    expect(state.field(anchorField).pendingNewThread?.location).toBe("sidebar");
+    expect(widgetRanges(state.field(anchorField).deco, 10)).toEqual([]);
+  });
+
+  it("renders no composer for a pending thread from another file", () => {
+    const { extension, anchorField } = createParleyCm6Extension({
+      onSelectThread: () => {},
+      onAcceptSuggestion: () => {},
+      onRejectSuggestion: () => {},
+      onBufferChanged: () => {},
+      inlineCardController: makeComposerController(),
+    });
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+
+    state = pushPending(state, { filePath: "notes/other.md", anchor, quote: null, location: "inline" });
+
+    expect(state.field(anchorField).pendingNewThread?.filePath).toBe("notes/other.md");
+    expect(widgetRanges(state.field(anchorField).deco, 10)).toEqual([]);
   });
 });

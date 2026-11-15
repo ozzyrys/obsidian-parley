@@ -19,6 +19,7 @@ import type {
   DomainEventEnvelopeDto,
   MarkdownTextAnchor,
   PtySessionInfoDto,
+  ThreadAnchor,
 } from "./protocol";
 import {
   BUILTIN_AGENT_PRESETS,
@@ -49,7 +50,6 @@ import {
   type BatchTarget,
   type ParleyThreadsController,
 } from "./ui/ThreadsSidebar";
-import { CommentComposerModal } from "./ui/CommentComposerModal";
 
 export const PARLEY_THREADS_VIEW_TYPE = "parley-threads-view";
 export { PARLEY_TERMINAL_VIEW_TYPE };
@@ -278,7 +278,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       id: "add-comment-on-selection",
       name: "Add comment on selection",
       editorCallback: (editor, ctx) => {
-        void this.openCommentForActiveSelection(editor, ctx);
+        void this.openCommentForActiveSelection(editor, ctx, true);
       },
     });
 
@@ -304,7 +304,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
           item
             .setTitle("Add Parley comment")
             .setIcon("message-square")
-            .onClick(() => void this.openCommentForActiveSelection()),
+            .onClick(() => void this.openCommentForActiveSelection(undefined, undefined, true)),
         );
       }),
     );
@@ -615,10 +615,11 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     return this.currentSettings.autoSubmitBatch;
   }
 
-  async openCommentForActiveSelection(
+  openCommentForActiveSelection(
     editor?: Editor,
     ctx?: MarkdownView | MarkdownFileInfo,
-  ): Promise<void> {
+    openInline = false,
+  ): void {
     const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
     let ed = editor ?? activeView?.editor;
     let file = (ctx && "file" in ctx ? ctx.file : null) ?? activeView?.file;
@@ -652,25 +653,73 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
 
-    new CommentComposerModal(this.app, {
+    // No daemon call on trigger: the composer collects the first message and
+    // creates the thread only when saved. Editor-local triggers (context menu,
+    // command palette) show the composer inline at the anchor; the sidebar
+    // button shows it in the thread list instead.
+    this.store.getState().setPendingNewThread({
       filePath: file.path,
-      quotedText: selectionText,
-      onSave: (body, sendNow) => this.createThread(file.path, anchor, body, sendNow),
-    }).open();
+      anchor,
+      quote: selectionText,
+      location: openInline ? "inline" : "sidebar",
+    });
+    // Re-push so CM6 field data (and any stale inline composer) tracks the store.
+    this.pushEditorThreadsForFile(file.path);
   }
 
-  async openFileCommentForActiveNote(ctx?: MarkdownView | MarkdownFileInfo): Promise<void> {
+  openFileCommentForActiveNote(ctx?: MarkdownView | MarkdownFileInfo): void {
     const file = (ctx && "file" in ctx ? ctx.file : null) ?? this.app.workspace.getActiveFile();
     if (!file || !file.path.endsWith(".md")) {
       new Notice("Open a markdown note first.");
       return;
     }
 
-    new CommentComposerModal(this.app, {
+    // File-level threads have no anchor position to render an inline card at:
+    // the composer lives in the sidebar list, where the thread is created on save.
+    this.store.getState().setPendingNewThread({
       filePath: file.path,
-      quotedText: null,
-      onSave: (body, sendNow) => this.createThread(file.path, undefined, body, sendNow),
-    }).open();
+      anchor: null,
+      quote: null,
+      location: "sidebar",
+    });
+    this.pushEditorThreadsForFile(file.path);
+    // Command-palette triggers can run with the panel closed — reveal it so the
+    // composer is visible (no-op when already open).
+    void this.activateThreadsView();
+  }
+
+  async savePendingNewThread(body: string): Promise<void> {
+    const pending = this.store.getState().pendingNewThread;
+    if (!pending || body.trim().length === 0) {
+      return;
+    }
+
+    // On failure createThread notifies and returns null; the pending state is
+    // kept so the composer stays open for a retry.
+    const threadId = await this.createThread(pending.filePath, pending.anchor ?? undefined, body);
+    if (threadId === null) {
+      return;
+    }
+
+    this.store.getState().clearPendingNewThread();
+    // Re-push after clearing so CM6 drops the composer widget (createThread's
+    // own push ran while the pending state was still set).
+    this.pushEditorThreadsForFile(pending.filePath);
+    if (pending.location === "inline") {
+      this.openInlineThreadInViews(pending.filePath, threadId);
+      this.focusThreadReplyBox(threadId);
+    } else {
+      this.store.getState().setSelectedThread(threadId);
+    }
+  }
+
+  cancelPendingNewThread(): void {
+    const pending = this.store.getState().pendingNewThread;
+    if (!pending) {
+      return;
+    }
+    this.store.getState().clearPendingNewThread();
+    this.pushEditorThreadsForFile(pending.filePath);
   }
 
   async jumpToThread(filePath: string, thread: CommentThread): Promise<void> {
@@ -691,7 +740,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
   }
 
-  async replyToThread(filePath: string, threadId: string, body: string, sendNow: boolean): Promise<void> {
+  async replyToThread(filePath: string, threadId: string, body: string): Promise<void> {
     const client = await this.requireClient();
     if (!client) {
       return;
@@ -701,16 +750,93 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       const summary = await client.addComment(this.requireVaultId(), threadId, {
         author_role: "user",
         body,
-        pending_state: sendNow ? "pending_agent" : "draft",
+        pending_state: "draft",
       });
       this.store.getState().upsertThread(summary.file_path, summary.thread);
       this.pushEditorThreadsForFile(summary.file_path);
-      if (sendNow) {
-        await this.dispatchSingleThreadToAgent(threadId);
-      }
     } catch (err) {
       new Notice(`Reply failed: ${this.errorMessage(err)}`);
     }
+  }
+
+  async updateComment(filePath: string, threadId: string, commentId: string, body: string): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      const summary = await client.updateComment(this.requireVaultId(), threadId, commentId, body);
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("failed (409)")) {
+        // Draft became sent mid-edit: resync so the re-render shows the new state.
+        await this.refreshFileThreads(filePath);
+        return;
+      }
+      new Notice(`Save failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  async deleteComment(filePath: string, threadId: string, commentId: string): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.deleteComment(this.requireVaultId(), threadId, commentId);
+    } catch (err) {
+      new Notice(`Delete failed: ${this.errorMessage(err)}`);
+      return;
+    }
+
+    // The daemon deletes the whole thread when its last message was removed —
+    // refetch and reconcile instead of assuming the thread survives.
+    await this.refreshFileThreads(filePath);
+  }
+
+  async sendThreadBatch(threadId: string): Promise<void> {
+    const running = this.store.getState().ptySessions.find((s) => s.is_running);
+    const target: BatchTarget = running
+      ? { kind: "existing", sessionId: running.session_id }
+      : { kind: "spawn", presetId: this.getDefaultPreset().id };
+    try {
+      await this.dispatchBatch([threadId], target, this.currentSettings.autoSubmitBatch);
+    } catch (err) {
+      new Notice(`Send failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * Re-fetches the daemon's file document and reconciles the local store:
+   * upserts surviving threads, drops any that no longer exist.
+   */
+  private async refreshFileThreads(filePath: string): Promise<void> {
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      return;
+    }
+
+    try {
+      const doc = await client.getFileThreadsDocument(vaultId, filePath);
+      const surviving = new Set(doc.threads.map((t) => t.id));
+      for (const thread of doc.threads) {
+        this.store.getState().upsertThread(filePath, thread);
+      }
+      for (const known of this.store.getState().threadsByFile[filePath] ?? []) {
+        if (!surviving.has(known.id)) {
+          this.store.getState().removeThreadById(known.id, filePath);
+        }
+      }
+    } catch {
+      // File is not tracked yet — nothing to reconcile.
+    }
+
+    this.pushEditorThreadsForFile(filePath);
   }
 
   async acceptSuggestion(filePath: string, thread: CommentThread): Promise<void> {
@@ -840,7 +966,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
   }
 
-  // Serializes every agent dispatch (batch bar + per-thread "Send Now") so concurrent
+  // Serializes every agent dispatch (batch bar + per-thread Send) so concurrent
   // sends cannot interleave PTY prompt injection or double-spawn a session.
   private dispatchQueue: Promise<unknown> = Promise.resolve();
 
@@ -858,7 +984,19 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     target: BatchTarget,
     autoSubmit: boolean,
   ): Promise<void> {
-    return this.enqueueAgentDispatch(() => this.runDispatchBatch(threadIds, target, autoSubmit));
+    // Mark before enqueueing so Send buttons stay disabled while the batch is
+    // queued AND running — a second click inside that window would otherwise
+    // enqueue a zero-draft batch and inject a duplicate handoff prompt.
+    for (const id of threadIds) {
+      this.store.getState().markThreadDispatching(id);
+    }
+    try {
+      await this.enqueueAgentDispatch(() => this.runDispatchBatch(threadIds, target, autoSubmit));
+    } finally {
+      for (const id of threadIds) {
+        this.store.getState().clearThreadDispatching(id);
+      }
+    }
   }
 
   private async runDispatchBatch(
@@ -911,50 +1049,6 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     new Notice(`Review batch of ${threadIds.length} thread${threadIds.length === 1 ? "" : "s"} sent.`);
   }
 
-  /**
-   * Send a single thread to an agent session (composer/reply "Send Now").
-   * Reuses a running PTY session when one exists, otherwise spawns the
-   * default preset — then stages the thread through the same batch path
-   * that injects the handoff prompt.
-   */
-  private async dispatchSingleThreadToAgent(threadId: string): Promise<void> {
-    return this.enqueueAgentDispatch(() => this.runSingleThreadDispatch(threadId));
-  }
-
-  private async runSingleThreadDispatch(threadId: string): Promise<void> {
-    await this.ensureConnectedAndSynced();
-    const client = this.daemonClient;
-    const vaultId = this.store.getState().vaultId;
-    if (!client || !vaultId) {
-      throw new Error("Parley daemon is not connected.");
-    }
-
-    let sessionId: string | null = null;
-    const running = this.store.getState().ptySessions.find((s) => s.is_running);
-    if (running) {
-      sessionId = running.session_id;
-    } else {
-      await this.activateTerminalView();
-      const created = await this.spawnSession(this.getDefaultPreset());
-      sessionId = created.session_id;
-
-      // Wait for the fresh PTY to report running (bounded 1.5 s settle).
-      const deadline = Date.now() + 1500;
-      while (Date.now() < deadline) {
-        const session = this.store
-          .getState()
-          .ptySessions.find((s) => s.session_id === sessionId);
-        if (!session || session.is_running) {
-          break;
-        }
-        await sleep(100);
-      }
-    }
-
-    await client.createBatch(vaultId, [threadId], sessionId, this.currentSettings.autoSubmitBatch);
-    this.store.getState().clearExcludeOnDispatch([threadId]);
-  }
-
   // ------------------------------------------------------------------
   // CM6 / workspace helpers
   // ------------------------------------------------------------------
@@ -995,6 +1089,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
           filePath,
           threads,
           selectedThreadId: state.selectedThreadId,
+          pendingNewThread: state.pendingNewThread,
         }),
       });
     }
@@ -1007,6 +1102,37 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
     for (const cm6View of views) {
       cm6View.dispatch({ effects: setParleyInlineThread.of(null) });
+    }
+  }
+
+  private openInlineThreadInViews(filePath: string, threadId: string): void {
+    const views = this.cm6Views.get(filePath);
+    if (!views) {
+      return;
+    }
+    for (const cm6View of views) {
+      cm6View.dispatch({ effects: setParleyInlineThread.of(threadId) });
+    }
+  }
+
+  /** Best-effort focus of a thread card's reply box. The inline block widget
+      mounts asynchronously after the dispatch, so retry briefly. Never an error path.
+      Scoped to the inline card: the sidebar list card carries data-thread-id too,
+      and with a left-docked panel DOM order would focus the wrong textarea. */
+  private focusThreadReplyBox(threadId: string, attempt = 0): void {
+    try {
+      const el = document.querySelector<HTMLTextAreaElement>(
+        `[data-parley-inline-card="${CSS.escape(threadId)}"] .parley-textarea`,
+      );
+      if (el) {
+        el.focus();
+        return;
+      }
+    } catch {
+      return;
+    }
+    if (attempt < 6) {
+      window.setTimeout(() => this.focusThreadReplyBox(threadId, attempt + 1), 150);
     }
   }
 
@@ -1023,30 +1149,29 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
 
   private async createThread(
     filePath: string,
-    anchor: MarkdownTextAnchor | undefined,
-    body: string,
-    sendNow: boolean,
-  ): Promise<void> {
+    anchor?: ThreadAnchor,
+    body?: string,
+  ): Promise<string | null> {
     const client = await this.requireClient();
     if (!client) {
-      return;
+      return null;
     }
 
     try {
+      // With a body the daemon creates the thread with its first message
+      // (composer save); without one it creates an empty thread.
       const summary = await client.createThreadSummary(this.requireVaultId(), {
         file_path: filePath,
         anchor,
         body,
-        pending_state: sendNow ? "pending_agent" : "draft",
       });
       this.store.getState().upsertThread(summary.file_path, summary.thread);
       this.pushEditorThreadsForFile(summary.file_path);
-      if (sendNow) {
-        await this.dispatchSingleThreadToAgent(summary.thread.id);
-      }
-      new Notice(sendNow ? "Comment sent to agent." : "Draft saved.");
+      new Notice("Thread created.");
+      return summary.thread.id;
     } catch (err) {
       new Notice(`Create thread failed: ${this.errorMessage(err)}`);
+      return null;
     }
   }
 

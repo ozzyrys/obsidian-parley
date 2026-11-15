@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { App, PluginManifest } from "obsidian";
+import { Notice, type App, type PluginManifest } from "obsidian";
 import { ParleyDaemonClient } from "../src/daemon/client";
 import type { ParleyEventSocketOptions } from "../src/daemon/events";
 import ParleyPlugin from "../src/main";
-import type { PtySessionInfoDto } from "../src/protocol";
+import type { CommentThread, FileThreadsDocumentDto, PtySessionInfoDto } from "../src/protocol";
 
 const { eventSockets } = vi.hoisted(() => ({
   eventSockets: [] as Array<{ options: ParleyEventSocketOptions; stopped: boolean }>,
@@ -52,6 +52,12 @@ function makeClient() {
     registerVault: vi.fn().mockResolvedValue({ vault_id: "v_test" }),
     listPtySessions: vi.fn().mockResolvedValue([]),
     createPtySession: vi.fn(),
+    addComment: vi.fn(),
+    updateComment: vi.fn(),
+    deleteComment: vi.fn(),
+    getFileThreadsDocument: vi.fn(),
+    createThreadSummary: vi.fn(),
+    createBatch: vi.fn(),
     wsProtocols: [],
     buildEventsWsUrl: vi.fn().mockReturnValue("ws://events"),
   };
@@ -163,6 +169,315 @@ describe("plugin daemon/session synchronization", () => {
       expect(plugin.store.getState().ptySessions.map((item) => item.session_id)).toEqual(["one", "two"]);
     } finally {
       unsubscribe();
+      plugin.onunload();
+    }
+  });
+});
+
+// The vitest alias swaps in tests/obsidianMock.ts, whose Notice exposes
+// `instances`; the real obsidian types (used by tsc) do not.
+const mockNotices = Notice as unknown as { instances: Array<{ message?: unknown }> };
+
+describe("draft comment editing and thread batch send", () => {
+  const filePath = "notes/a.md";
+
+  function draftMessage(body: string) {
+    return {
+      id: "cmt_1",
+      role: "user" as const,
+      author_name: "me",
+      body,
+      delivery_state: "draft" as const,
+      batch_id: null,
+      created_at: "2026-01-01T00:00:00Z",
+    };
+  }
+
+  function draftThread(overrides: Partial<CommentThread> = {}): CommentThread {
+    return {
+      id: "thr_a",
+      status: "open",
+      pending_state: "draft",
+      active_batch_id: null,
+      unread: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      resolved_at: null,
+      anchor: { kind: "file", status: "attached" },
+      messages: [draftMessage("original draft")],
+      suggestion: null,
+      ...overrides,
+    };
+  }
+
+  function summaryOf(thread: CommentThread) {
+    return {
+      file_path: filePath,
+      thread,
+      surrounding_context: null,
+      context_start_line: null,
+      context_end_line: null,
+    };
+  }
+
+  function fileDoc(threads: readonly CommentThread[]): FileThreadsDocumentDto {
+    return {
+      schema_version: 1,
+      file_path: filePath,
+      file_sha256: null,
+      updated_at: "2026-01-01T00:00:00Z",
+      threads,
+    };
+  }
+
+  function createConnectedPlugin(client: ReturnType<typeof makeClient>) {
+    useClient(client);
+    // runDispatchBatch activates the terminal view; the mock workspace has none.
+    const app = {
+      workspace: {
+        getLeavesOfType: () => [],
+        getRightLeaf: () => null,
+        revealLeaf: async () => {},
+      },
+    } as unknown as App;
+    const plugin = new ParleyPlugin(app, {} as PluginManifest);
+    plugin.detectDaemonBinaryPath = () => "daemon.exe";
+    return plugin;
+  }
+
+  beforeEach(() => {
+    mockNotices.instances.length = 0;
+  });
+
+  it("createThread posts without a body so the daemon creates an empty thread", async () => {
+    const client = makeClient();
+    client.createThreadSummary.mockResolvedValue(
+      summaryOf(draftThread({ messages: [], pending_state: "idle" })),
+    );
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      const target = plugin as unknown as { createThread(filePath: string): Promise<void> };
+      await target.createThread(filePath);
+      expect(client.createThreadSummary).toHaveBeenCalledWith("v_test", {
+        file_path: filePath,
+        anchor: undefined,
+      });
+      const stored = plugin.store.getState().threadsByFile[filePath]?.[0];
+      expect(stored?.id).toBe("thr_a");
+      expect(stored?.messages).toEqual([]);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("savePendingNewThread posts the composer body, upserts the thread, and clears pending", async () => {
+    const client = makeClient();
+    client.createThreadSummary.mockResolvedValue(
+      summaryOf(draftThread({ messages: [draftMessage("first message")], pending_state: "idle" })),
+    );
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().setPendingNewThread({
+        filePath,
+        anchor: { kind: "file", status: "attached" },
+        quote: null,
+        location: "sidebar",
+      });
+
+      await plugin.savePendingNewThread("first message");
+
+      expect(client.createThreadSummary).toHaveBeenCalledWith("v_test", {
+        file_path: filePath,
+        anchor: { kind: "file", status: "attached" },
+        body: "first message",
+      });
+      const stored = plugin.store.getState().threadsByFile[filePath]?.[0];
+      expect(stored?.id).toBe("thr_a");
+      expect(plugin.store.getState().pendingNewThread).toBeNull();
+      // Sidebar-located save selects the new thread in the list.
+      expect(plugin.store.getState().selectedThreadId).toBe("thr_a");
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("savePendingNewThread keeps the composer open when creation fails", async () => {
+    const client = makeClient();
+    client.createThreadSummary.mockRejectedValue(new Error("boom"));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().setPendingNewThread({
+        filePath,
+        anchor: null,
+        quote: null,
+        location: "sidebar",
+      });
+
+      await expect(plugin.savePendingNewThread("hello")).resolves.toBeUndefined();
+
+      expect(plugin.store.getState().pendingNewThread).not.toBeNull();
+      expect(plugin.store.getState().threadsByFile[filePath]).toBeUndefined();
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("Create thread failed"))).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("cancelPendingNewThread clears pending without calling the daemon", async () => {
+    const client = makeClient();
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().setPendingNewThread({
+        filePath,
+        anchor: null,
+        quote: null,
+        location: "sidebar",
+      });
+
+      plugin.cancelPendingNewThread();
+
+      expect(plugin.store.getState().pendingNewThread).toBeNull();
+      expect(client.createThreadSummary).not.toHaveBeenCalled();
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("replyToThread always adds a draft and never dispatches", async () => {
+    const client = makeClient();
+    client.addComment.mockResolvedValue(summaryOf(draftThread()));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      await plugin.replyToThread(filePath, "thr_a", "hello");
+      expect(client.addComment).toHaveBeenCalledWith("v_test", "thr_a", {
+        author_role: "user",
+        body: "hello",
+        pending_state: "draft",
+      });
+      expect(client.createBatch).not.toHaveBeenCalled();
+      expect(plugin.store.getState().threadsByFile[filePath]?.[0]).toMatchObject({ id: "thr_a" });
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("updateComment PUTs the body and upserts the thread from the response", async () => {
+    const client = makeClient();
+    client.updateComment.mockResolvedValue(
+      summaryOf(draftThread({ messages: [draftMessage("edited")] })),
+    );
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      await plugin.updateComment(filePath, "thr_a", "cmt_1", "edited");
+      expect(client.updateComment).toHaveBeenCalledWith("v_test", "thr_a", "cmt_1", "edited");
+      const stored = plugin.store.getState().threadsByFile[filePath]?.[0];
+      expect(stored?.messages[0]?.body).toBe("edited");
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("updateComment reconciles from the daemon on a 409 instead of notifying", async () => {
+    const client = makeClient();
+    client.updateComment.mockRejectedValue(
+      new Error("Parley daemon PUT /v1/vaults/v_test/threads/thr_a/comments/cmt_1 failed (409): not a draft"),
+    );
+    client.getFileThreadsDocument.mockResolvedValue(fileDoc([draftThread({ pending_state: "pending_agent" })]));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      await plugin.updateComment(filePath, "thr_a", "cmt_1", "edited");
+      expect(client.getFileThreadsDocument).toHaveBeenCalledWith("v_test", filePath);
+      expect(plugin.store.getState().threadsByFile[filePath]?.[0]?.pending_state).toBe("pending_agent");
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("Save failed"))).toBe(false);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("deleteComment removes the thread when the daemon deleted it with its last message", async () => {
+    const client = makeClient();
+    client.getFileThreadsDocument.mockResolvedValue(fileDoc([]));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().upsertThread(filePath, draftThread());
+      await plugin.deleteComment(filePath, "thr_a", "cmt_1");
+      expect(client.deleteComment).toHaveBeenCalledWith("v_test", "thr_a", "cmt_1");
+      expect(plugin.store.getState().threadsByFile[filePath]).toEqual([]);
+      expect(plugin.store.getState().vaultThreadSummaries).toEqual([]);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("deleteComment keeps the thread when the daemon still returns it", async () => {
+    const client = makeClient();
+    client.getFileThreadsDocument.mockResolvedValue(fileDoc([draftThread({ messages: [] })]));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().upsertThread(filePath, draftThread());
+      await plugin.deleteComment(filePath, "thr_a", "cmt_1");
+      expect(plugin.store.getState().threadsByFile[filePath]?.[0]).toMatchObject({ id: "thr_a", messages: [] });
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("sendThreadBatch reuses a running session through the shared batch path", async () => {
+    const client = makeClient();
+    client.createPtySession.mockResolvedValue(session("one"));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.spawnSession();
+      plugin.store.getState().toggleDraftStaged("thr_a", false);
+      await plugin.sendThreadBatch("thr_a");
+      expect(client.createBatch).toHaveBeenCalledWith("v_test", ["thr_a"], "one", true);
+      expect(plugin.store.getState().excludedDraftIds).toEqual({});
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("sendThreadBatch spawns the default preset when no session is running", async () => {
+    const client = makeClient();
+    client.createPtySession.mockResolvedValue(session("fresh"));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.sendThreadBatch("thr_a");
+      expect(client.createPtySession).toHaveBeenCalledTimes(1);
+      expect(client.createBatch).toHaveBeenCalledWith("v_test", ["thr_a"], "fresh", true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("sendThreadBatch surfaces a Notice when the batch dispatch fails", async () => {
+    const client = makeClient();
+    client.createPtySession.mockResolvedValue(session("one"));
+    client.createBatch.mockRejectedValue(
+      new Error("Parley daemon POST /v1/vaults/v_test/batches failed (409): pty_session_not_running"),
+    );
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.spawnSession();
+      // The controller must swallow the rejection (Notice above) instead of
+      // letting it escape as an unhandled rejection from the Send button.
+      await expect(plugin.sendThreadBatch("thr_a")).resolves.toBeUndefined();
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(
+        messages.some((m) => m.includes("Send failed") && m.includes("pty_session_not_running")),
+      ).toBe(true);
+    } finally {
       plugin.onunload();
     }
   });

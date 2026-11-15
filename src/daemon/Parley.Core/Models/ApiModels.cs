@@ -110,7 +110,7 @@ public sealed record CreateThreadRequest
     public string AuthorName { get; init; } = "user";
 
     [JsonPropertyName("body")]
-    public required string Body { get; init; }
+    public string? Body { get; init; }
 
     [JsonPropertyName("pending_state")]
     public PendingState PendingState { get; init; } = PendingState.Draft;
@@ -138,6 +138,12 @@ public sealed record AddCommentRequest
 
     [JsonPropertyName("notify_user")]
     public bool NotifyUser { get; init; }
+}
+
+public sealed record UpdateCommentRequest
+{
+    [JsonPropertyName("body")]
+    public required string Body { get; init; }
 }
 
 public sealed record AddSuggestionRequest
