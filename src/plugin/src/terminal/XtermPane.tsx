@@ -71,21 +71,73 @@ export function extractDroppedPaths(dataTransfer: DataTransfer): string[] {
   return paths;
 }
 
+export function isDarkSurfaceColor(cssColor: string): boolean | null {
+  const trimmed = cssColor.trim();
+  if (trimmed.length === 0 || trimmed === "transparent") {
+    return null;
+  }
+
+  let r: number;
+  let g: number;
+  let b: number;
+
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed);
+  if (hexMatch) {
+    const hex = hexMatch[1]!;
+    if (hex.length === 3) {
+      r = parseInt(hex[0]! + hex[0]!, 16);
+      g = parseInt(hex[1]! + hex[1]!, 16);
+      b = parseInt(hex[2]! + hex[2]!, 16);
+    } else {
+      r = parseInt(hex.slice(0, 2), 16);
+      g = parseInt(hex.slice(2, 4), 16);
+      b = parseInt(hex.slice(4, 6), 16);
+    }
+  } else {
+    const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(trimmed);
+    if (!rgbMatch) {
+      return null;
+    }
+    if (rgbMatch[4] !== undefined && Number(rgbMatch[4]) === 0) {
+      return null;
+    }
+    r = Math.min(255, Number(rgbMatch[1]));
+    g = Math.min(255, Number(rgbMatch[2]));
+    b = Math.min(255, Number(rgbMatch[3]));
+  }
+
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return luminance < 0.5;
+}
+
 function resolveObsidianXtermTheme(hostEl: HTMLElement): ITheme {
   const docEl = hostEl.ownerDocument?.body ?? document.body;
-  const computed = getComputedStyle(docEl);
+  // Read computed styles from the terminal's own container so split-contrast
+  // dark sidebars (e.g. Amber Paper) propagate their local dark CSS tokens.
+  const computed = getComputedStyle(hostEl);
+  const bodyComputed = getComputedStyle(docEl);
   const readVar = (name: string, fallback: string): string => {
-    const val = computed.getPropertyValue(name).trim();
-    return val.length > 0 ? val : fallback;
+    const localVal = computed.getPropertyValue(name).trim();
+    if (localVal.length > 0) {
+      return localVal;
+    }
+    const bodyVal = bodyComputed.getPropertyValue(name).trim();
+    return bodyVal.length > 0 ? bodyVal : fallback;
   };
 
-  const isDark = docEl.classList.contains("theme-dark");
-  const background = readVar("--background-primary", isDark ? "#1e1e1e" : "#ffffff");
-  const foreground = readVar("--text-normal", isDark ? "#d4d4d4" : "#222222");
-  const accent = readVar("--color-accent", isDark ? "#7f6df2" : "#6c56f5");
+  const rawBg = readVar("--background-primary", "");
+  const detectedDark = isDarkSurfaceColor(rawBg);
+  const isDark =
+    detectedDark !== null
+      ? detectedDark
+      : computed.colorScheme.includes("dark") || docEl.classList.contains("theme-dark");
+
+  const background = rawBg.length > 0 ? rawBg : isDark ? "#19191b" : "#ffffff";
+  const foreground = readVar("--text-normal", isDark ? "#e6e6e8" : "#18181b");
+  const accent = readVar("--color-accent", isDark ? "#e59b38" : "#6c56f5");
   const selectionBg = readVar(
     "--text-selection",
-    isDark ? "rgba(127, 109, 242, 0.35)" : "rgba(108, 86, 245, 0.25)",
+    isDark ? "rgba(229, 155, 56, 0.25)" : "rgba(108, 86, 245, 0.25)",
   );
 
   return {
@@ -114,8 +166,7 @@ function resolveObsidianXtermTheme(hostEl: HTMLElement): ITheme {
 }
 
 function resolveMonospaceFont(hostEl: HTMLElement): string {
-  const docEl = hostEl.ownerDocument?.body ?? document.body;
-  const computed = getComputedStyle(docEl);
+  const computed = getComputedStyle(hostEl);
   const configured = computed.getPropertyValue("--font-monospace").trim();
   if (configured.length > 0) {
     return configured;

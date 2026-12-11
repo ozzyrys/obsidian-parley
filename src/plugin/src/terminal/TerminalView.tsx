@@ -132,8 +132,66 @@ function TerminalWorkspace({ controller }: TerminalWorkspaceProps) {
     [controller],
   );
 
+  const daemonStatusLabel =
+    connectionStatus === "connected"
+      ? "Daemon connected"
+      : connectionStatus === "connecting"
+        ? "Connecting to Parley daemon..."
+        : `Daemon ${connectionStatus}${connectionError ? `: ${connectionError}` : ""}`;
+
   return (
     <div className="parley-terminal-workspace">
+      <div className="parley-terminal-header">
+        <div className="parley-terminal-title-group">
+          <span
+            className={`parley-daemon-dot is-${connectionStatus}`}
+            title={daemonStatusLabel}
+            aria-label={daemonStatusLabel}
+          />
+          <span className="parley-terminal-title">Parley Terminal</span>
+        </div>
+
+        <div className="parley-terminal-actions">
+          <div className="parley-preset-dropdown" ref={menuRef}>
+            <button
+              type="button"
+              className="parley-btn parley-btn-new-tab"
+              disabled={busyAction}
+              onClick={() => setPresetMenuOpen((open) => !open)}
+              title="Launch a new CLI agent or shell tab"
+            >
+              + New Agent Tab
+            </button>
+            {presetMenuOpen && (
+              <div className="parley-preset-menu" role="menu">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="menuitem"
+                    className="parley-preset-menu-item"
+                    onClick={() => void handleSpawnPreset(preset)}
+                  >
+                    <span className="parley-preset-menu-label">{preset.label}</span>
+                    <span className="parley-preset-menu-cmd">{preset.command ?? "shell"}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="parley-btn parley-btn-reconnect"
+            disabled={busyAction}
+            onClick={() => void handleReconnect()}
+            title="Reconnect to Parley daemon and resync sessions"
+          >
+            Reconnect
+          </button>
+        </div>
+      </div>
+
       <div className="parley-terminal-tabbar" role="tablist" aria-label="Parley agent terminals">
         <div className="parley-terminal-tabs">
           {ptySessions.map((session) => {
@@ -180,46 +238,6 @@ function TerminalWorkspace({ controller }: TerminalWorkspaceProps) {
               </div>
             );
           })}
-        </div>
-
-        <div className="parley-terminal-actions">
-          <div className="parley-preset-dropdown" ref={menuRef}>
-            <button
-              type="button"
-              className="parley-btn parley-btn-new-tab"
-              disabled={busyAction}
-              onClick={() => setPresetMenuOpen((open) => !open)}
-              title="Launch a new CLI agent or shell tab"
-            >
-              + New Agent Tab
-            </button>
-            {presetMenuOpen && (
-              <div className="parley-preset-menu" role="menu">
-                {presets.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="menuitem"
-                    className="parley-preset-menu-item"
-                    onClick={() => void handleSpawnPreset(preset)}
-                  >
-                    <span className="parley-preset-menu-label">{preset.label}</span>
-                    <span className="parley-preset-menu-cmd">{preset.command ?? "shell"}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            className="parley-btn parley-btn-reconnect"
-            disabled={busyAction}
-            onClick={() => void handleReconnect()}
-            title="Reconnect to Parley daemon and resync sessions"
-          >
-            Reconnect
-          </button>
         </div>
       </div>
 

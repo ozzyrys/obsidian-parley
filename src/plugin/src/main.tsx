@@ -242,6 +242,9 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       onBufferChanged: (filePath, docText) => {
         void this.reconcileBufferFromEditor(filePath, docText);
       },
+      onAddCommentFromSelection: (filePath, docText, from, to) => {
+        this.openCommentForRange(filePath, docText, from, to, true);
+      },
       inlineCardController: this,
       onEditorAttached: (filePath, cm6View) => {
         if (filePath === null) {
@@ -315,6 +318,15 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.registerEvent(this.app.workspace.on("file-open", handleActiveFileChanged));
     this.registerEvent(this.app.workspace.on("active-leaf-change", handleActiveFileChanged));
     this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.syncFileNoteButtons();
+      }),
+    );
+    this.app.workspace.onLayoutReady?.(() => {
+      this.syncFileNoteButtons();
+    });
+    this.syncFileNoteButtons();
+    this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         void this.onFileRenamed(file.path, oldPath);
       }),
@@ -328,6 +340,11 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   override onunload(): void {
     this.unloaded = true;
     this.connectionGeneration += 1;
+    if (typeof document !== "undefined") {
+      for (const el of document.querySelectorAll("[data-parley-add-file-note]")) {
+        el.remove();
+      }
+    }
     // Cleanly detach WebSockets WITHOUT terminating `parley serve` so running PTY sessions survive reloads.
     this.eventSocket?.stop();
     this.eventSocket = null;
@@ -615,6 +632,36 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     return this.currentSettings.autoSubmitBatch;
   }
 
+  openCommentForRange(
+    filePath: string,
+    docText: string,
+    from: number,
+    to: number,
+    openInline = true,
+  ): void {
+    const selectionText = docText.slice(from, to);
+    if (selectionText.trim().length === 0) {
+      new Notice("Select text in the editor first.");
+      return;
+    }
+
+    let anchor: MarkdownTextAnchor;
+    try {
+      anchor = buildMarkdownAnchorFromDoc(docText, from, to);
+    } catch (err) {
+      new Notice(`Cannot anchor selection: ${this.errorMessage(err)}`);
+      return;
+    }
+
+    this.store.getState().setPendingNewThread({
+      filePath,
+      anchor,
+      quote: selectionText,
+      location: openInline ? "inline" : "sidebar",
+    });
+    this.pushEditorThreadsForFile(filePath);
+  }
+
   openCommentForActiveSelection(
     editor?: Editor,
     ctx?: MarkdownView | MarkdownFileInfo,
@@ -706,6 +753,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     // own push ran while the pending state was still set).
     this.pushEditorThreadsForFile(pending.filePath);
     if (pending.location === "inline") {
+      this.store.getState().setSelectedThread(threadId);
       this.openInlineThreadInViews(pending.filePath, threadId);
       this.focusThreadReplyBox(threadId);
     } else {
@@ -1175,7 +1223,40 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
   }
 
+  private syncFileNoteButtons(): void {
+    if (
+      typeof document === "undefined" ||
+      typeof this.app?.workspace?.getLeavesOfType !== "function"
+    ) {
+      return;
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) {
+        continue;
+      }
+      const actionsEl = view.containerEl?.querySelector<HTMLElement>(
+        ".view-header .view-actions",
+      );
+      if (!actionsEl || actionsEl.querySelector("[data-parley-add-file-note]")) {
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "parley-add-file-note-btn";
+      btn.setAttribute("data-parley-add-file-note", "true");
+      btn.title = "Add a file-level Parley note";
+      btn.textContent = "+ Add File Note";
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.openFileCommentForActiveNote(view);
+      });
+      actionsEl.prepend(btn);
+    }
+  }
+
   private async onActiveFileChanged(): Promise<void> {
+    this.syncFileNoteButtons();
     const file = this.app.workspace.getActiveFile();
     const filePath = file?.path ?? null;
     if (filePath !== null && filePath.endsWith(".md")) {

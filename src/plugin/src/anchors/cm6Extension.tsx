@@ -8,9 +8,11 @@ import {
 import {
   Decoration,
   EditorView,
+  showTooltip,
   ViewPlugin,
   WidgetType,
   type DecorationSet,
+  type Tooltip,
   type ViewUpdate,
 } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
@@ -26,6 +28,13 @@ export interface ParleyCm6Callbacks {
   onAcceptSuggestion(filePath: string, thread: CommentThread): void;
   onRejectSuggestion(filePath: string, thread: CommentThread): void;
   onBufferChanged(filePath: string, docText: string): void;
+  /** Opens a new inline comment composer for the given editor range. */
+  onAddCommentFromSelection?(
+    filePath: string,
+    docText: string,
+    from: number,
+    to: number,
+  ): void;
   /** Host controller for the inline thread card; optional so bare test editors can omit it. */
   inlineCardController?: ParleyThreadsController;
   /** Obsidian core fields are absent in bare test editors; optional by design. */
@@ -453,6 +462,119 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
     }
   }
 
+  function createCommentIconSvg(): SVGSVGElement {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("width", "15");
+    svg.setAttribute("height", "15");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+
+    const bubble = document.createElementNS(svgNs, "path");
+    bubble.setAttribute("d", "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z");
+    svg.appendChild(bubble);
+
+    const plusV = document.createElementNS(svgNs, "path");
+    plusV.setAttribute("d", "M12 7v6");
+    svg.appendChild(plusV);
+
+    const plusH = document.createElementNS(svgNs, "path");
+    plusH.setAttribute("d", "M9 10h6");
+    svg.appendChild(plusH);
+
+    return svg;
+  }
+
+  function computeSelectionTooltip(
+    state: EditorState,
+    prevTooltip: Tooltip | null,
+  ): Tooltip | null {
+    if (!callbacks.onAddCommentFromSelection) {
+      return null;
+    }
+    if (state.selection.ranges.length !== 1) {
+      return null;
+    }
+    const main = state.selection.main;
+    if (main.empty || main.from >= main.to) {
+      return null;
+    }
+    if (state.sliceDoc(main.from, main.to).trim().length === 0) {
+      return null;
+    }
+    const anchorData = state.field(anchorField);
+    const filePath = readEditorFilePath(state) ?? anchorData.filePath;
+    if (filePath === null) {
+      return null;
+    }
+    if (anchorData.pendingNewThread?.filePath === filePath) {
+      return null;
+    }
+    if (prevTooltip !== null && prevTooltip.pos === main.head && prevTooltip.end === main.to) {
+      return prevTooltip;
+    }
+    return {
+      pos: main.head,
+      end: main.to,
+      above: true,
+      arrow: false,
+      create(view) {
+        const dom = document.createElement("div");
+        dom.className = "parley-selection-tooltip";
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "parley-selection-comment-btn";
+        btn.setAttribute("aria-label", "Add Parley comment");
+        btn.appendChild(createCommentIconSvg());
+
+        btn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        btn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const cur = view.state.selection.main;
+          const curFilePath =
+            readEditorFilePath(view.state) ?? view.state.field(anchorField).filePath;
+          if (!cur.empty && curFilePath !== null) {
+            callbacks.onAddCommentFromSelection?.(
+              curFilePath,
+              view.state.doc.toString(),
+              cur.from,
+              cur.to,
+            );
+          }
+        });
+
+        dom.appendChild(btn);
+        return { dom, offset: { x: 4, y: 4 } };
+      },
+    };
+  }
+
+  const selectionTooltipField = StateField.define<Tooltip | null>({
+    create(state) {
+      return computeSelectionTooltip(state, null);
+    },
+    update(prev, tr) {
+      if (
+        !tr.docChanged &&
+        !tr.selection &&
+        !tr.effects.some((effect) => effect.is(setParleyEditorThreads))
+      ) {
+        return prev;
+      }
+      return computeSelectionTooltip(tr.state, prev);
+    },
+  });
+
   class ParleyInteractionValue {
     private debounceTimer: ReturnType<typeof setTimeout> | undefined;
     private alive = true;
@@ -528,9 +650,10 @@ export function createParleyCm6Extension(callbacks: ParleyCm6Callbacks): ParleyC
   // The view only renders range decorations published on this facet;
   // the field alone is invisible to the render loop.
   const decorations = EditorView.decorations.from(anchorField, (data) => data.deco);
+  const selectionTooltip = showTooltip.from(selectionTooltipField);
 
   return {
-    extension: [anchorField, decorations, interaction],
+    extension: [anchorField, decorations, selectionTooltipField, selectionTooltip, interaction],
     anchorField,
   };
 }

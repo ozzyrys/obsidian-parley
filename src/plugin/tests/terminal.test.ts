@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { extractDroppedPaths } from "../src/terminal/XtermPane";
+import { extractDroppedPaths, isDarkSurfaceColor } from "../src/terminal/XtermPane";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
@@ -16,4 +16,25 @@ describe("Obsidian terminal file drops", () => {
       expect(extractDroppedPaths(transfer)).toEqual([file]);
     },
   );
+});
+
+describe("isDarkSurfaceColor", () => {
+  it("classifies dark charcoal surfaces as dark", () => {
+    expect(isDarkSurfaceColor("#19191b")).toBe(true);
+    expect(isDarkSurfaceColor("rgb(25, 25, 27)")).toBe(true);
+    expect(isDarkSurfaceColor("#111")).toBe(true);
+  });
+
+  it("classifies light paper surfaces as light", () => {
+    expect(isDarkSurfaceColor("#ffffff")).toBe(false);
+    expect(isDarkSurfaceColor("rgb(255, 255, 255)")).toBe(false);
+    expect(isDarkSurfaceColor("#f7f7f8")).toBe(false);
+  });
+
+  it("returns null for transparent or unparseable colors", () => {
+    expect(isDarkSurfaceColor("")).toBeNull();
+    expect(isDarkSurfaceColor("transparent")).toBeNull();
+    expect(isDarkSurfaceColor("rgba(0, 0, 0, 0)")).toBeNull();
+    expect(isDarkSurfaceColor("var(--background-primary)")).toBeNull();
+  });
 });

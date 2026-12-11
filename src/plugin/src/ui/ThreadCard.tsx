@@ -1,10 +1,22 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { useStore } from "zustand";
 import type { CommentThread, ThreadSummaryDto } from "../protocol";
+import { formatAnchorRange, isAnchorUnhealthy } from "./anchorLabel";
+import { formatMessageTimestamp } from "./formatTimestamp";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
 import { renderInlineMarkdown } from "./inlineMarkdown";
-import { CheckIcon, CloseIcon, ReanchorIcon, ReopenIcon, SaveIcon, SendIcon, TrashIcon } from "./icons";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  CloseIcon,
+  EditIcon,
+  ReanchorIcon,
+  ReopenIcon,
+  SaveIcon,
+  SendIcon,
+  TrashIcon,
+} from "./icons";
 
 export interface ThreadCardProps {
   readonly summary: ThreadSummaryDto;
@@ -30,22 +42,14 @@ export function statusDotClass(thread: CommentThread): string {
   return "is-open";
 }
 
-function anchorPill(thread: CommentThread): string {
-  const anchor = thread.anchor;
-  if (anchor.kind === "markdown_text") {
-    const range =
-      anchor.end_line > anchor.start_line
-        ? `L${anchor.start_line}–L${anchor.end_line}`
-        : `L${anchor.start_line}`;
-    if (anchor.status === "drifted" || anchor.status === "orphaned") {
-      return `${range} ${anchor.status}`;
-    }
-    return range;
+function quoteLabel(thread: CommentThread): string {
+  if (thread.anchor.kind === "markdown_text") {
+    return `“${thread.anchor.exact}”`;
   }
-  if (anchor.kind === "file") {
-    return "file";
+  if (thread.anchor.kind === "file") {
+    return "File note";
   }
-  return anchor.kind;
+  return thread.anchor.kind;
 }
 
 export function ThreadCard({ summary, isSelected, controller, inline = false }: ThreadCardProps) {
@@ -54,6 +58,8 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+
+  const isExpanded = inline || isSelected;
 
   useEffect(() => {
     if (isSelected && thread.unread) {
@@ -134,212 +140,382 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
   );
 
   const suggestion = thread.suggestion;
-  const needsReanchor =
-    thread.anchor.kind === "markdown_text" &&
-    (thread.anchor.status === "drifted" || thread.anchor.status === "orphaned");
+  const needsReanchor = isAnchorUnhealthy(thread.anchor);
+  const firstDraft = hasDrafts
+    ? thread.messages.find((m) => m.delivery_state === "draft")
+    : undefined;
+  const latestMessage =
+    thread.messages.length > 0 ? thread.messages[thread.messages.length - 1] : undefined;
+
+  const toggleSidebarSelection = () => {
+    if (inline) {
+      return;
+    }
+    controller.store.getState().setSelectedThread(isSelected ? null : thread.id);
+  };
+
+  const handleCardClick = () => {
+    if (!inline && !isSelected) {
+      controller.store.getState().setSelectedThread(thread.id);
+    }
+  };
+
+  const stopIfButton = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.("button")) {
+      event.stopPropagation();
+    }
+  };
 
   return (
-    <div className={`parley-thread-card${isSelected ? " is-selected" : ""}`} data-thread-id={thread.id}>
-      {/* The inline card sits directly below the anchored text: the line pill,
-          quote and status dot all repeat context the reader already has — the
-          shell header carries the dot instead. */}
+    <div
+      className={`parley-thread-card${isSelected ? " is-selected" : ""}${!inline && !isSelected ? " is-collapsed" : ""}`}
+      data-thread-id={thread.id}
+      onClick={handleCardClick}
+    >
+      {/* Sidebar card header: single-line quote-first row with a dedicated
+          toggle button and sibling action buttons (no nested interactive controls). */}
       {!inline && (
         <div className="parley-thread-card-header">
-          <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
           <button
             type="button"
-            className="parley-anchor-pill"
-            onClick={() => void controller.jumpToThread(summary.file_path, thread)}
+            className="parley-thread-header-toggle"
+            aria-expanded={isSelected}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleSidebarSelection();
+            }}
+          >
+            <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
+            <span className="parley-thread-quote" title={quoteLabel(thread)}>
+              {quoteLabel(thread)}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`parley-anchor-ref${needsReanchor ? " is-unhealthy" : ""}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void controller.jumpToThread(summary.file_path, thread);
+            }}
             title="Jump to anchor"
           >
-            {anchorPill(thread)}
+            {needsReanchor && <AlertTriangleIcon size={12} />}
+            <span>{formatAnchorRange(thread.anchor)}</span>
           </button>
-          {thread.anchor.kind === "markdown_text" && (
-            <button
-              type="button"
-              className="parley-thread-quote"
-              onClick={() => void controller.jumpToThread(summary.file_path, thread)}
-              title="Quote snippet"
-            >
-              “{thread.anchor.exact.slice(0, 48)}”
-            </button>
-          )}
           {hasDrafts && (
             <button
               type="button"
-              className="parley-btn parley-icon-btn"
+              className="parley-icon-btn parley-send-btn mod-cta"
               title="Send all drafts in this thread to the agent"
               aria-label="Send thread to agent"
               disabled={busyAction !== null || isDispatching}
-              onClick={() => void runAction("send-batch", () => controller.sendThreadBatch(thread.id))}
+              onClick={(event) => {
+                event.stopPropagation();
+                void runAction("send-batch", () => controller.sendThreadBatch(thread.id));
+              }}
             >
-              <SendIcon />
+              <SendIcon size={13} />
             </button>
+          )}
+          {isSelected && (
+            <>
+              <button
+                type="button"
+                className="parley-icon-btn"
+                title={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
+                aria-label={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
+                disabled={busyAction !== null}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void runAction("resolve", () =>
+                    controller.setResolved(summary.file_path, thread.id, thread.status !== "resolved"),
+                  );
+                }}
+              >
+                {thread.status === "resolved" ? <ReopenIcon size={14} /> : <CheckIcon size={14} />}
+              </button>
+              <button
+                type="button"
+                className="parley-icon-btn parley-icon-btn-danger"
+                title="Delete thread"
+                aria-label="Delete thread"
+                disabled={busyAction !== null}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void runAction("delete", () => controller.deleteThread(summary.file_path, thread.id));
+                }}
+              >
+                <TrashIcon size={14} />
+              </button>
+            </>
           )}
         </div>
       )}
 
-      <ul className="parley-thread-messages">
-        {thread.messages.map((message) => {
-          const isDraft = message.delivery_state === "draft";
-          const isEditing = isDraft && editingMessageId === message.id;
-          return (
-            <li key={message.id} className={`parley-message is-${message.role}${isDraft ? " is-draft" : ""}`}>
-              <span className="parley-message-author">{message.author_name}</span>
-              {isEditing ? (
-                <div className="parley-draft-edit">
-                  <textarea
-                    className="parley-textarea parley-draft-edit-input"
-                    value={editBody}
-                    autoFocus
-                    onChange={(event) => setEditBody(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && event.ctrlKey) {
-                        event.preventDefault();
-                        saveDraftEdit(message.id);
-                      } else if (event.key === "Escape") {
-                        event.preventDefault();
-                        cancelDraftEdit();
-                      }
-                    }}
-                  />
-                  <div className="parley-draft-edit-actions">
-                    <button
-                      type="button"
-                      className="parley-btn parley-icon-btn"
-                      title="Save draft"
-                      aria-label="Save draft"
-                      disabled={busyAction !== null || editBody.trim().length === 0}
-                      onClick={() => saveDraftEdit(message.id)}
-                    >
-                      <CheckIcon />
-                    </button>
-                    <button
-                      type="button"
-                      className="parley-btn parley-icon-btn"
-                      title="Cancel editing"
-                      aria-label="Cancel editing"
-                      disabled={busyAction !== null}
-                      onClick={cancelDraftEdit}
-                    >
-                      <CloseIcon />
-                    </button>
-                  </div>
-                </div>
-              ) : isDraft ? (
-                <span
-                  className="parley-message-body parley-draft-bubble"
-                  role="button"
-                  tabIndex={0}
-                  title="Click to edit this draft"
-                  onClick={() => beginDraftEdit(message.id, message.body)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      beginDraftEdit(message.id, message.body);
-                    }
+      {/* Collapsed sidebar preview: one contextual strip below the single-line header. */}
+      {!isExpanded && (
+        <div className="parley-thread-collapsed-preview">
+          {suggestion?.status === "pending" ? (
+            <div onClick={stopIfButton}>
+              <DiffPreview
+                suggestion={suggestion}
+                onAccept={() => void runAction("accept", () => controller.acceptSuggestion(summary.file_path, thread))}
+                onReject={() => void runAction("reject", () => controller.rejectSuggestion(summary.file_path, thread))}
+              />
+            </div>
+          ) : needsReanchor ? (
+            <div className="parley-drifted-row">
+              <span className="parley-drifted-label">Anchor {thread.anchor.status}</span>
+              <button
+                type="button"
+                className="parley-btn parley-reanchor-btn"
+                title="Re-anchor to selection"
+                aria-label="Re-anchor to selection"
+                disabled={busyAction !== null}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void runAction("reanchor", () => controller.reanchorToSelection(summary.file_path, thread.id));
+                }}
+              >
+                <ReanchorIcon size={13} /> Re-anchor
+              </button>
+              <div className="parley-drifted-actions">
+                <button
+                  type="button"
+                  className="parley-icon-btn"
+                  title={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
+                  aria-label={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
+                  disabled={busyAction !== null}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void runAction("resolve", () =>
+                      controller.setResolved(summary.file_path, thread.id, thread.status !== "resolved"),
+                    );
                   }}
                 >
-                  {/* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */}
-                  <span dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }} />
-                  <button
-                    type="button"
-                    className="parley-btn parley-icon-btn parley-draft-delete"
-                    title="Delete draft"
-                    aria-label="Delete draft"
-                    disabled={busyAction !== null}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      deleteDraftMessage(message.id);
-                    }}
-                  >
-                    <CloseIcon size={12} />
-                  </button>
-                </span>
-              ) : (
-                /* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */
-                <span
-                  className="parley-message-body"
-                  dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }}
-                />
-              )}
-            </li>
-          );
-        })}
-      </ul>
-
-      {suggestion && (
-        <DiffPreview
-          suggestion={suggestion}
-          onAccept={() => void runAction("accept", () => controller.acceptSuggestion(summary.file_path, thread))}
-          onReject={() => void runAction("reject", () => controller.rejectSuggestion(summary.file_path, thread))}
-        />
+                  {thread.status === "resolved" ? <ReopenIcon size={14} /> : <CheckIcon size={14} />}
+                </button>
+                <button
+                  type="button"
+                  className="parley-icon-btn parley-icon-btn-danger"
+                  title="Delete thread"
+                  aria-label="Delete thread"
+                  disabled={busyAction !== null}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void runAction("delete", () => controller.deleteThread(summary.file_path, thread.id));
+                  }}
+                >
+                  <TrashIcon size={14} />
+                </button>
+              </div>
+            </div>
+          ) : firstDraft ? (
+            <div className="parley-draft-preview-chip">
+              <span className="parley-draft-badge">Draft</span>
+              <span className="parley-draft-preview-text">
+                {firstDraft.author_name}: {firstDraft.body}
+              </span>
+            </div>
+          ) : latestMessage ? (
+            <div className="parley-message-preview">
+              {latestMessage.author_name}: {latestMessage.body}
+            </div>
+          ) : null}
+        </div>
       )}
 
-      <div className="parley-thread-reply">
-        <textarea
-          className="parley-textarea"
-          placeholder="Reply to this thread..."
-          value={replyBody}
-          onChange={(event) => setReplyBody(event.target.value)}
-        />
-        <div className="parley-thread-reply-actions">
-          <button
-            type="button"
-            className="parley-btn parley-icon-btn"
-            title="Add draft"
-            aria-label="Add draft"
-            disabled={busyAction !== null || replyBody.trim().length === 0}
-            onClick={handleReply}
-          >
-            <SaveIcon />
-          </button>
-        </div>
-      </div>
+      {/* Full thread view: rendered for the inline card OR focused sidebar card. */}
+      {isExpanded && (
+        <>
+          <ul className="parley-thread-messages">
+            {thread.messages.map((message) => {
+              const isDraft = message.delivery_state === "draft";
+              const isEditing = isDraft && editingMessageId === message.id;
+              const formattedTime = formatMessageTimestamp(message.created_at);
+              return (
+                <li
+                  key={message.id}
+                  className={`parley-message is-${message.role}${isDraft ? " is-draft" : ""}`}
+                >
+                  {isEditing ? (
+                    <>
+                      <div className="parley-message-header">
+                        <span className="parley-draft-badge">Draft</span>
+                        <span className="parley-message-author">{message.author_name}</span>
+                      </div>
+                      <div className="parley-draft-edit">
+                        <textarea
+                          className="parley-textarea parley-draft-edit-input"
+                          value={editBody}
+                          autoFocus
+                          onChange={(event) => setEditBody(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && event.ctrlKey) {
+                              event.preventDefault();
+                              saveDraftEdit(message.id);
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              cancelDraftEdit();
+                            }
+                          }}
+                        />
+                        <div className="parley-draft-edit-actions">
+                          <button
+                            type="button"
+                            className="parley-icon-btn"
+                            title="Save draft"
+                            aria-label="Save draft"
+                            disabled={busyAction !== null || editBody.trim().length === 0}
+                            onClick={() => saveDraftEdit(message.id)}
+                          >
+                            <CheckIcon size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="parley-icon-btn"
+                            title="Cancel editing"
+                            aria-label="Cancel editing"
+                            disabled={busyAction !== null}
+                            onClick={cancelDraftEdit}
+                          >
+                            <CloseIcon size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  ) : isDraft ? (
+                    <div className="parley-draft-bubble">
+                      <div className="parley-draft-bubble-header">
+                        <span className="parley-draft-badge">Draft</span>
+                        <span className="parley-message-author">{message.author_name}</span>
+                        <div className="parley-draft-bubble-actions">
+                          <button
+                            type="button"
+                            className="parley-icon-btn"
+                            title="Edit draft"
+                            aria-label="Edit draft"
+                            disabled={busyAction !== null}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              beginDraftEdit(message.id, message.body);
+                            }}
+                          >
+                            <EditIcon size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="parley-icon-btn parley-icon-btn-danger"
+                            title="Delete draft"
+                            aria-label="Delete draft"
+                            disabled={busyAction !== null}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              deleteDraftMessage(message.id);
+                            }}
+                          >
+                            <CloseIcon size={13} />
+                          </button>
+                        </div>
+                      </div>
+                      <div
+                        className="parley-draft-body-trigger"
+                        role="button"
+                        tabIndex={0}
+                        title="Click to edit this draft"
+                        onClick={() => beginDraftEdit(message.id, message.body)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            beginDraftEdit(message.id, message.body);
+                          }
+                        }}
+                      >
+                        {/* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */}
+                        <span
+                          className="parley-message-body"
+                          dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="parley-message-header">
+                        <span className="parley-message-author">{message.author_name}</span>
+                        {formattedTime.length > 0 && (
+                          <time
+                            className="parley-message-time"
+                            dateTime={message.created_at}
+                            title={message.created_at}
+                          >
+                            {formattedTime}
+                          </time>
+                        )}
+                      </div>
+                      {/* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */}
+                      <span
+                        className="parley-message-body"
+                        dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }}
+                      />
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
 
-      {(needsReanchor || !inline) && (
-        <div className="parley-thread-card-actions">
-          {!inline && (
-            <button
-              type="button"
-              className="parley-btn parley-icon-btn"
-              title={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
-              aria-label={thread.status === "resolved" ? "Reopen thread" : "Resolve thread"}
-              disabled={busyAction !== null}
-              onClick={() =>
-                void runAction("resolve", () =>
-                  controller.setResolved(summary.file_path, thread.id, thread.status !== "resolved"),
-                )
-              }
-            >
-              {thread.status === "resolved" ? <ReopenIcon /> : <CheckIcon />}
-            </button>
+          {suggestion && (
+            <DiffPreview
+              suggestion={suggestion}
+              onAccept={() => void runAction("accept", () => controller.acceptSuggestion(summary.file_path, thread))}
+              onReject={() => void runAction("reject", () => controller.rejectSuggestion(summary.file_path, thread))}
+            />
           )}
+
           {needsReanchor && (
-            <button
-              type="button"
-              className="parley-btn parley-icon-btn"
-              title="Re-anchor to selection"
-              aria-label="Re-anchor to selection"
-              disabled={busyAction !== null}
-              onClick={() => void runAction("reanchor", () => controller.reanchorToSelection(summary.file_path, thread.id))}
-            >
-              <ReanchorIcon />
-            </button>
+            <div className="parley-drifted-row">
+              <span className="parley-drifted-label">Anchor {thread.anchor.status}</span>
+              <button
+                type="button"
+                className="parley-btn parley-reanchor-btn"
+                title="Re-anchor to selection"
+                aria-label="Re-anchor to selection"
+                disabled={busyAction !== null}
+                onClick={() => void runAction("reanchor", () => controller.reanchorToSelection(summary.file_path, thread.id))}
+              >
+                <ReanchorIcon size={13} /> Re-anchor
+              </button>
+            </div>
           )}
-          {!inline && (
-            <button
-              type="button"
-              className="parley-btn parley-btn-danger parley-icon-btn"
-              title="Delete thread"
-              aria-label="Delete thread"
-              disabled={busyAction !== null}
-              onClick={() => void runAction("delete", () => controller.deleteThread(summary.file_path, thread.id))}
-            >
-              <TrashIcon />
-            </button>
-          )}
-        </div>
+
+          <div className="parley-thread-reply">
+            <textarea
+              className="parley-textarea"
+              placeholder="Reply to this thread..."
+              value={replyBody}
+              onChange={(event) => setReplyBody(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && event.ctrlKey) {
+                  event.preventDefault();
+                  handleReply();
+                }
+              }}
+            />
+            <div className="parley-thread-reply-actions">
+              <button
+                type="button"
+                className="parley-btn parley-save-draft-btn"
+                title="Save reply as draft (Ctrl+Enter)"
+                aria-label="Save Draft"
+                disabled={busyAction !== null || replyBody.trim().length === 0}
+                onClick={handleReply}
+              >
+                <SaveIcon size={13} /> Save Draft
+              </button>
+            </div>
+          </div>
+        </>
       )}
     </div>
   );

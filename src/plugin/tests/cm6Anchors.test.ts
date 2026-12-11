@@ -1,5 +1,5 @@
-import { EditorState, RangeSet } from "@codemirror/state";
-import { EditorView, type DecorationSet } from "@codemirror/view";
+import { EditorSelection, EditorState, RangeSet } from "@codemirror/state";
+import { EditorView, showTooltip, type DecorationSet, type Tooltip } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 import type { CommentThread, ThreadAnchor } from "../src/protocol";
 import {
@@ -581,5 +581,113 @@ describe("parley CM6 pending-thread composer", () => {
 
     expect(state.field(anchorField).pendingNewThread?.filePath).toBe("notes/other.md");
     expect(widgetRanges(state.field(anchorField).deco, 10)).toEqual([]);
+  });
+});
+
+describe("parley CM6 selection comment tooltip", () => {
+  function activeTooltips(state: EditorState): readonly Tooltip[] {
+    return state
+      .facet(showTooltip)
+      .filter((t): t is Tooltip => t !== null);
+  }
+
+  function makeSelectionState(
+    doc: string,
+    selection: EditorSelection,
+    options: { withCallback?: boolean; filePath?: string; pendingSameFile?: boolean } = {},
+  ): EditorState {
+    const { extension } = createParleyCm6Extension({
+      onSelectThread: () => {},
+      onAcceptSuggestion: () => {},
+      onRejectSuggestion: () => {},
+      onBufferChanged: () => {},
+      onAddCommentFromSelection: options.withCallback === false ? undefined : () => {},
+    });
+
+    let state = EditorState.create({
+      doc,
+      selection,
+      extensions: [EditorState.allowMultipleSelections.of(true), extension],
+    });
+
+    if (options.filePath !== undefined) {
+      state = state.update({
+        effects: setParleyEditorThreads.of({
+          filePath: options.filePath,
+          threads: [],
+          selectedThreadId: null,
+          pendingNewThread: options.pendingSameFile
+            ? {
+                filePath: options.filePath,
+                anchor: null,
+                quote: "abc",
+                location: "inline",
+              }
+            : null,
+        }),
+      }).state;
+    }
+
+    return state;
+  }
+
+  it("returns no tooltip when selection is empty", () => {
+    const state = makeSelectionState("hello world", EditorSelection.create([EditorSelection.cursor(2)]), {
+      filePath: "notes/a.md",
+    });
+    expect(activeTooltips(state)).toEqual([]);
+  });
+
+  it("shows a tooltip above selection head for a non-empty selection on a tracked file", () => {
+    const state = makeSelectionState("hello world", EditorSelection.single(0, 5), {
+      filePath: "notes/a.md",
+    });
+    const tooltips = activeTooltips(state);
+    expect(tooltips).toHaveLength(1);
+    expect(tooltips[0]?.pos).toBe(5);
+    expect(tooltips[0]?.end).toBe(5);
+    expect(tooltips[0]?.above).toBe(true);
+  });
+
+  it("returns no tooltip for whitespace-only selections", () => {
+    const state = makeSelectionState("hello   world", EditorSelection.single(5, 8), {
+      filePath: "notes/a.md",
+    });
+    expect(activeTooltips(state)).toEqual([]);
+  });
+
+  it("returns no tooltip for multi-cursor selections", () => {
+    const state = makeSelectionState(
+      "hello world",
+      EditorSelection.create([EditorSelection.range(0, 2), EditorSelection.range(6, 9)]),
+      { filePath: "notes/a.md" },
+    );
+    expect(activeTooltips(state)).toEqual([]);
+  });
+
+  it("hides the tooltip while pendingNewThread is open for the file and restores on clear", () => {
+    let state = makeSelectionState("hello world", EditorSelection.single(0, 5), {
+      filePath: "notes/a.md",
+      pendingSameFile: true,
+    });
+    expect(activeTooltips(state)).toEqual([]);
+
+    state = state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [],
+        selectedThreadId: null,
+        pendingNewThread: null,
+      }),
+    }).state;
+    expect(activeTooltips(state)).toHaveLength(1);
+  });
+
+  it("returns no tooltip when onAddCommentFromSelection callback is omitted", () => {
+    const state = makeSelectionState("hello world", EditorSelection.single(0, 5), {
+      filePath: "notes/a.md",
+      withCallback: false,
+    });
+    expect(activeTooltips(state)).toEqual([]);
   });
 });

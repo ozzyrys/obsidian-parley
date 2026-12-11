@@ -5,6 +5,7 @@ import type { AgentPreset } from "../settings";
 import {
   filterSummaries,
   sortByDocumentOrder,
+  stageDrafts,
   type ParleyStore,
   type SidebarScope,
   type StatusFilter,
@@ -73,6 +74,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   // Subscribe only to stable slices; zustand v5 re-renders on every store
   // change when a selector returns a fresh reference (React error #185).
   const summaries = useStore(controller.store, (s) => s.vaultThreadSummaries);
+  const excludedDraftIds = useStore(controller.store, (s) => s.excludedDraftIds);
   const sidebarScope = useStore(controller.store, (s) => s.sidebarScope);
   const statusFilter = useStore(controller.store, (s) => s.statusFilter);
   const showResolved = useStore(controller.store, (s) => s.showResolved);
@@ -85,64 +87,61 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
     [summaries, sidebarScope, activeFilePath, statusFilter, showResolved],
   );
   const sorted = useMemo(() => sortByDocumentOrder(filtered), [filtered]);
+  const staged = useMemo(
+    () => stageDrafts({ summaries, excludedDraftIds }),
+    [summaries, excludedDraftIds],
+  );
 
   return (
     <div className="parley-threads-sidebar">
+      <div className="parley-sidebar-header">
+        <span className="parley-sidebar-title">Parley Threads</span>
+        {staged.items.length > 0 && (
+          <span className="parley-sidebar-draft-summary">
+            {staged.items.length} draft{staged.items.length === 1 ? "" : "s"} across{" "}
+            {staged.fileCount} file{staged.fileCount === 1 ? "" : "s"}
+          </span>
+        )}
+      </div>
+
       <div className="parley-sidebar-toolbar">
-        <div className="parley-scope-toggle">
-          {SCOPE_OPTIONS.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className={`parley-btn${sidebarScope === option.value ? " is-active" : ""}`}
-              onClick={() => controller.store.getState().setSidebarScope(option.value)}
-            >
-              {option.label}
-            </button>
-          ))}
+        <div className="parley-filter-row">
+          <div className="parley-filter-pills">
+            {STATUS_FILTERS.map((filter) => (
+              <button
+                key={filter.value}
+                type="button"
+                className={`parley-pill${statusFilter === filter.value ? " is-active" : ""}`}
+                onClick={() => controller.store.getState().setStatusFilter(filter.value)}
+              >
+                {filter.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="parley-show-resolved">
+            <input
+              type="checkbox"
+              checked={showResolved}
+              onChange={(event) => controller.store.getState().setShowResolved(event.target.checked)}
+            />
+            Show Resolved
+          </label>
+
+          <div className="parley-scope-toggle">
+            {SCOPE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                className={`parley-scope-btn${sidebarScope === option.value ? " is-active" : ""}`}
+                onClick={() => controller.store.getState().setSidebarScope(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
-
-        <div className="parley-filter-pills">
-          {STATUS_FILTERS.map((filter) => (
-            <button
-              key={filter.value}
-              type="button"
-              className={`parley-pill${statusFilter === filter.value ? " is-active" : ""}`}
-              onClick={() => controller.store.getState().setStatusFilter(filter.value)}
-            >
-              {filter.label}
-            </button>
-          ))}
-        </div>
-
-        <label className="parley-show-resolved">
-          <input
-            type="checkbox"
-            checked={showResolved}
-            onChange={(event) => controller.store.getState().setShowResolved(event.target.checked)}
-          />
-          Show Resolved
-        </label>
       </div>
-
-      <div className="parley-sidebar-actions">
-        <button
-          type="button"
-          className="parley-btn"
-          onClick={() => controller.openCommentForActiveSelection()}
-        >
-          + Selection
-        </button>
-        <button
-          type="button"
-          className="parley-btn"
-          onClick={() => controller.openFileCommentForActiveNote()}
-        >
-          + File Note
-        </button>
-      </div>
-
-      <ReviewBatchBar controller={controller} />
 
       <div className="parley-thread-list">
         {/* Composer for a not-yet-created thread. The fallback clause keeps an
@@ -169,6 +168,8 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
           ))
         )}
       </div>
+
+      <ReviewBatchBar controller={controller} />
     </div>
   );
 }

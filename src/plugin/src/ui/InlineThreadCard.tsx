@@ -1,8 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useStore } from "zustand";
+import { formatAnchorRange, isAnchorUnhealthy } from "./anchorLabel";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { ThreadCard, statusDotClass } from "./ThreadCard";
-import { CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
+import { AlertTriangleIcon, CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
 
 export interface InlineThreadCardProps {
   readonly filePath: string;
@@ -15,7 +16,7 @@ export interface InlineThreadCardProps {
  * editor) and React: subscribes to the store slice directly so the card
  * re-renders on thread updates without CM6 rebuilding the widget.
  *
- * Renders the whole card chrome: header (title + resolve/delete/close icons)
+ * Renders the whole card chrome: header (status + line ref + actions | close)
  * plus the inline ThreadCard variant.
  */
 export function InlineThreadCard({ filePath, threadId, controller }: InlineThreadCardProps) {
@@ -28,6 +29,7 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
     controller.store,
     (s) => s.dispatchingThreadIds[threadId] === true,
   );
+  const [busyAction, setBusyAction] = useState<"resolve" | "delete" | null>(null);
 
   const summary = useMemo(
     () => summaries.find((s) => s.file_path === filePath && s.thread.id === threadId),
@@ -42,50 +44,79 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
 
   const thread = summary.thread;
   const hasDrafts = thread.messages.some((m) => m.delivery_state === "draft");
+  const unhealthy = isAnchorUnhealthy(thread.anchor);
+
+  const runHeaderAction = (name: "resolve" | "delete", action: () => Promise<void>) => {
+    if (busyAction !== null) {
+      return;
+    }
+    setBusyAction(name);
+    void action().finally(() => setBusyAction(null));
+  };
 
   return (
     <>
       <div className="parley-inline-thread-card-header">
         <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
-        <button
-          type="button"
-          className="parley-icon-btn"
-          title="Resolve thread"
-          aria-label="Resolve thread"
-          onClick={() => void controller.setResolved(filePath, threadId, true)}
-        >
-          <CheckIcon />
-        </button>
-        <button
-          type="button"
-          className="parley-icon-btn parley-icon-btn-danger"
-          title="Delete thread"
-          aria-label="Delete thread"
-          onClick={() => void controller.deleteThread(filePath, threadId)}
-        >
-          <TrashIcon />
-        </button>
-        {hasDrafts && (
+        <span className="parley-inline-thread-card-title">
+          Thread · {formatAnchorRange(thread.anchor)}
+        </span>
+        {unhealthy && (
+          <span
+            className="parley-inline-anchor-warning"
+            title={`Anchor ${thread.anchor.status}`}
+          >
+            <AlertTriangleIcon size={12} /> {thread.anchor.status}
+          </span>
+        )}
+        <div className="parley-inline-thread-card-actions">
+          {hasDrafts && (
+            <button
+              type="button"
+              className="parley-icon-btn parley-send-btn mod-cta parley-inline-thread-card-send"
+              title="Send all drafts in this thread to the agent"
+              aria-label="Send thread to agent"
+              disabled={thread.pending_state === "pending_agent" || isDispatching}
+              onClick={() => void controller.sendThreadBatch(thread.id)}
+            >
+              <SendIcon size={14} />
+            </button>
+          )}
           <button
             type="button"
-            className="parley-icon-btn parley-inline-thread-card-send"
-            title="Send all drafts in this thread to the agent"
-            aria-label="Send thread to agent"
-            disabled={thread.pending_state === "pending_agent" || isDispatching}
-            onClick={() => void controller.sendThreadBatch(thread.id)}
+            className="parley-icon-btn"
+            title="Resolve thread"
+            aria-label="Resolve thread"
+            disabled={busyAction !== null}
+            onClick={() =>
+              runHeaderAction("resolve", () => controller.setResolved(filePath, threadId, true))
+            }
           >
-            <SendIcon />
+            <CheckIcon size={15} />
           </button>
-        )}
-        <button
-          type="button"
-          className="parley-icon-btn parley-inline-thread-card-close"
-          title="Close card"
-          aria-label="Close thread card"
-          onClick={() => controller.closeInlineThread(filePath)}
-        >
-          <CloseIcon />
-        </button>
+          <button
+            type="button"
+            className="parley-icon-btn parley-icon-btn-danger"
+            title="Delete thread"
+            aria-label="Delete thread"
+            disabled={busyAction !== null}
+            onClick={() =>
+              runHeaderAction("delete", () => controller.deleteThread(filePath, threadId))
+            }
+          >
+            <TrashIcon size={15} />
+          </button>
+          <span className="parley-header-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="parley-icon-btn parley-inline-thread-card-close"
+            title="Close card"
+            aria-label="Close thread card"
+            onClick={() => controller.closeInlineThread(filePath)}
+          >
+            <CloseIcon size={15} />
+          </button>
+        </div>
       </div>
       <div className="parley-inline-thread-card-body">
         <ThreadCard summary={summary} isSelected={false} controller={controller} inline />

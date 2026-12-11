@@ -1,6 +1,8 @@
 import { Notice } from "obsidian";
 import { useMemo, useState } from "react";
 import { useStore } from "zustand";
+import { formatAnchorRange } from "./anchorLabel";
+import { SendIcon } from "./icons";
 import { stageDrafts } from "../state/store";
 import type { BatchTarget, ParleyThreadsController } from "./ThreadsSidebar";
 
@@ -13,14 +15,24 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
   // be passed straight to zustand v5's useStore.
   const summaries = useStore(controller.store, (s) => s.vaultThreadSummaries);
   const excludedDraftIds = useStore(controller.store, (s) => s.excludedDraftIds);
-  const staged = useMemo(() => stageDrafts({ summaries, excludedDraftIds }), [summaries, excludedDraftIds]);
+  const allOpenDrafts = useMemo(
+    () =>
+      summaries.filter(
+        (s) => s.thread.pending_state === "draft" && s.thread.status === "open",
+      ),
+    [summaries],
+  );
+  const staged = useMemo(
+    () => stageDrafts({ summaries, excludedDraftIds }),
+    [summaries, excludedDraftIds],
+  );
   const ptySessions = useStore(controller.store, (s) => s.ptySessions);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [autoSubmit, setAutoSubmit] = useState(controller.getDefaultAutoSubmit());
   const [targetValue, setTargetValue] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (staged.items.length === 0) {
+  if (allOpenDrafts.length === 0) {
     return null;
   }
 
@@ -74,31 +86,48 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
       <button
         type="button"
         className="parley-batch-bar-header"
+        aria-expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
       >
-        {staged.items.length} draft{staged.items.length === 1 ? "" : "s"} across{" "}
-        {staged.fileCount} file{staged.fileCount === 1 ? "" : "s"}
+        <span>
+          {staged.items.length} draft{staged.items.length === 1 ? "" : "s"} across{" "}
+          {staged.fileCount} file{staged.fileCount === 1 ? "" : "s"}
+        </span>
         <span className="parley-batch-bar-caret">{expanded ? "▾" : "▸"}</span>
       </button>
 
       {expanded && (
         <div className="parley-batch-bar-body">
           <ul className="parley-batch-draft-list">
-            {staged.items.map((summary) => (
-              <li key={summary.thread.id} className="parley-batch-draft-item">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked
-                    onChange={() => controller.store.getState().toggleDraftStaged(summary.thread.id, false)}
-                  />
-                  <span className="parley-batch-draft-file">{summary.file_path}</span>
-                </label>
-              </li>
-            ))}
+            {allOpenDrafts.map((summary) => {
+              const checked = excludedDraftIds[summary.thread.id] !== true;
+              const anchorDetail =
+                summary.thread.anchor.kind === "file"
+                  ? "File note"
+                  : formatAnchorRange(summary.thread.anchor);
+              return (
+                <li key={summary.thread.id} className="parley-batch-draft-item">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        controller.store.getState().toggleDraftStaged(summary.thread.id)
+                      }
+                    />
+                    <span
+                      className="parley-batch-draft-file"
+                      title={`${summary.file_path} · ${anchorDetail}`}
+                    >
+                      {summary.file_path} · {anchorDetail}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
           </ul>
 
-          <div className="parley-batch-target-row">
+          <div className="parley-batch-footer-row">
             <select
               className="parley-select"
               value={resolvedTargetValue}
@@ -122,16 +151,16 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
                 Auto-submit
               </label>
             )}
-          </div>
 
-          <button
-            type="button"
-            className="parley-btn parley-batch-send"
-            disabled={busy || resolvedTargetValue.length === 0}
-            onClick={() => void handleSend()}
-          >
-            Send Batch to Agent
-          </button>
+            <button
+              type="button"
+              className="parley-btn parley-btn-primary mod-cta parley-batch-send"
+              disabled={busy || staged.items.length === 0 || resolvedTargetValue.length === 0}
+              onClick={() => void handleSend()}
+            >
+              <SendIcon size={13} /> Send Batch
+            </button>
+          </div>
         </div>
       )}
     </div>

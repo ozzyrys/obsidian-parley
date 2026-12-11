@@ -1,0 +1,1159 @@
+/* ==========================================================================
+   Amber Paper — An Obsidian Theme
+   Split-contrast warm charcoal chrome + crisp white paper editor in Light mode,
+   and cohesive warm charcoal + amber craftsmanship in Dark mode.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Shared Palette Tokens & Typography
+   -------------------------------------------------------------------------- */
+body {
+  /* Typography — clean native sans & mono stack (no external dependencies) */
+  --font-interface-theme: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter",
+    "Roboto", "Helvetica Neue", Arial, sans-serif;
+  --font-text-theme: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter",
+    "Roboto", "Helvetica Neue", Arial, sans-serif;
+  --font-monospace-theme: "JetBrains Mono", "Cascadia Code", "SF Mono",
+    "Fira Code", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+  /* Signature Amber / Gold Accent */
+  --ap-amber: #e59b38;
+  --ap-amber-deep: #d98a2b;
+  --ap-amber-bright: #f0ad4e;
+  --ap-amber-tint: rgba(229, 155, 56, 0.16);
+  --ap-amber-tint-strong: rgba(229, 155, 56, 0.25);
+  --ap-amber-border: rgba(229, 155, 56, 0.36);
+  --ap-amber-ink: #161412;
+
+  /* Secondary Steel-Blue & Semantic Colors */
+  --ap-blue-light: #4b83c3;
+  --ap-blue-dark: #5898d4;
+  --ap-green-light: #2f9e44;
+  --ap-green-dark: #3fb950;
+  --ap-red-light: #d9534f;
+  --ap-red-dark: #e05252;
+
+  /* Warm Brownish-Charcoal Chrome Palette (Mockup Sidebars, Ribbon, Headers) */
+  --ap-chrome-deep: #22211e;
+  --ap-chrome-topbar: #32302c;
+  --ap-chrome-sidebar: #242320;
+  --ap-chrome-header: #2d2b27;
+  --ap-chrome-elevated: #2e2c28;
+  --ap-chrome-hover: #383530;
+  --ap-chrome-active: #413d37;
+  --ap-chrome-border: #3d3a34;
+  --ap-chrome-border-subtle: #312e29;
+  --ap-chrome-text: #eceae4;
+  --ap-chrome-muted: #a8a49c;
+  --ap-chrome-faint: #7d7971;
+
+  /* Crisp White Paper Palette */
+  --ap-paper: #ffffff;
+  --ap-paper-alt: #f7f7f8;
+  --ap-paper-elevated: #f1f1f4;
+  --ap-paper-border: #e4e4e7;
+  --ap-paper-border-subtle: #ededf0;
+  --ap-paper-text: #18181b;
+  --ap-paper-muted: #52525b;
+  --ap-paper-faint: #8e8e98;
+
+  /* Obsidian Accent HSL (Amber #e59b38 ≈ hsl(34, 77%, 56%)) */
+  --accent-h: 34;
+  --accent-s: 77%;
+  --accent-l: 56%;
+  --color-accent: var(--ap-amber);
+  --color-accent-1: var(--ap-amber);
+  --color-accent-2: var(--ap-amber-deep);
+  --interactive-accent: var(--ap-amber);
+  --interactive-accent-hover: var(--ap-amber-deep);
+  --text-on-accent: var(--ap-amber-ink);
+  --text-on-accent-inverted: #ffffff;
+
+  /* Geometry & Layout Polish */
+  --radius-s: 5px;
+  --radius-m: 7px;
+  --radius-l: 10px;
+  --radius-xl: 14px;
+  --tab-radius: 5px;
+  --tab-radius-active: 5px 5px 0 0;
+  --tab-curve: 0px;
+  --tab-outline-width: 0px;
+  --tab-height: 28px;
+  --header-height: 32px;
+  --ribbon-width: 44px;
+  --nav-item-padding: 5px 8px;
+  --nav-item-radius: 6px;
+  --checkbox-radius: 4px;
+  --cursor: pointer;
+
+  /* Typography Scale */
+  --h1-size: 1.85em;
+  --h2-size: 1.42em;
+  --h3-size: 1.18em;
+  --h4-size: 1.05em;
+  --h5-size: 0.96em;
+  --h6-size: 0.9em;
+  --h1-weight: 700;
+  --h2-weight: 650;
+  --h3-weight: 620;
+  --h4-weight: 600;
+  --line-height-normal: 1.6;
+  --line-height-tight: 1.32;
+}
+
+/* --------------------------------------------------------------------------
+   2. Light Theme — Crisp White Paper Canvas (Base)
+   -------------------------------------------------------------------------- */
+.theme-light {
+  color-scheme: light;
+
+  /* Paper Surfaces */
+  --background-primary: var(--ap-paper);
+  --background-primary-alt: var(--ap-paper-alt);
+  --background-secondary: var(--ap-paper-alt);
+  --background-secondary-alt: #efeff2;
+  --background-modifier-hover: rgba(24, 24, 27, 0.05);
+  --background-modifier-active-hover: var(--ap-amber-tint);
+  --background-modifier-border: var(--ap-paper-border);
+  --background-modifier-border-hover: #d4d4d8;
+  --background-modifier-border-focus: var(--ap-amber);
+  --background-modifier-form-field: #ffffff;
+  --background-modifier-message: #18181b;
+  --background-modifier-cover: rgba(20, 20, 22, 0.45);
+  --background-modifier-error: var(--ap-red-light);
+  --background-modifier-error-rgb: 217, 83, 79;
+  --background-modifier-error-hover: #c94642;
+  --background-modifier-success: var(--ap-green-light);
+  --background-modifier-success-rgb: 47, 158, 68;
+
+  /* Ink & Typography */
+  --text-normal: var(--ap-paper-text);
+  --text-muted: var(--ap-paper-muted);
+  --text-faint: var(--ap-paper-faint);
+  --text-error: var(--ap-red-light);
+  --text-success: var(--ap-green-light);
+  --text-warning: var(--ap-amber-deep);
+  --text-accent: var(--ap-blue-light);
+  --text-accent-hover: #3a6ea8;
+  --text-selection: rgba(229, 155, 56, 0.22);
+  --text-highlight-bg: var(--ap-amber-tint);
+  --text-highlight-bg-active: var(--ap-amber-tint-strong);
+
+  /* Semantic Colors */
+  --color-red: var(--ap-red-light);
+  --color-red-rgb: 217, 83, 79;
+  --color-orange: var(--ap-amber-deep);
+  --color-orange-rgb: 217, 138, 43;
+  --color-yellow: var(--ap-amber);
+  --color-yellow-rgb: 229, 155, 56;
+  --color-green: var(--ap-green-light);
+  --color-green-rgb: 47, 158, 68;
+  --color-blue: var(--ap-blue-light);
+  --color-blue-rgb: 75, 131, 195;
+  --color-cyan: #2a9d8f;
+  --color-purple: #7c5cbf;
+  --color-pink: #c95d84;
+
+  /* Links */
+  --link-color: var(--ap-blue-light);
+  --link-color-hover: #3a6ea8;
+  --link-external-color: var(--ap-blue-light);
+  --link-external-color-hover: #3a6ea8;
+  --link-unresolved-color: var(--ap-amber-deep);
+  --link-unresolved-opacity: 0.85;
+
+  /* Code, Quotes & Tags */
+  --code-background: #f4f4f6;
+  --code-normal: #18181b;
+  --code-comment: #71717a;
+  --code-function: #3a6ea8;
+  --code-keyword: #b45309;
+  --code-string: #2f9e44;
+  --code-operator: #52525b;
+  --code-property: #4b83c3;
+  --code-value: #b91c1c;
+  --blockquote-border-color: var(--ap-amber);
+  --blockquote-background-color: #fafafa;
+  --hr-color: var(--ap-paper-border);
+  --tag-background: rgba(229, 155, 56, 0.14);
+  --tag-background-hover: rgba(229, 155, 56, 0.24);
+  --tag-color: #8f5310;
+  --tag-border-color: rgba(229, 155, 56, 0.3);
+
+  /* Checkboxes */
+  --checkbox-color: var(--ap-amber);
+  --checkbox-color-hover: var(--ap-amber-deep);
+  --checkbox-border-color: #a1a1aa;
+  --checkbox-border-color-hover: var(--ap-amber-deep);
+  --checkbox-marker-color: var(--ap-amber-ink);
+
+  /* Tables */
+  --table-border-color: var(--ap-paper-border);
+  --table-header-background: var(--ap-paper-alt);
+  --table-header-background-hover: #efeff2;
+  --table-row-alt-background: #fafafa;
+  --table-row-background-hover: rgba(229, 155, 56, 0.06);
+
+  /* Interactive Controls */
+  --interactive-normal: #ffffff;
+  --interactive-hover: #f4f4f6;
+  --interactive-success: var(--ap-green-light);
+  --icon-color: var(--ap-paper-muted);
+  --icon-color-hover: var(--ap-paper-text);
+  --icon-color-active: var(--ap-amber-deep);
+  --icon-color-focused: var(--ap-blue-light);
+
+  /* Scrollbars */
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb-bg: rgba(24, 24, 27, 0.16);
+  --scrollbar-active-thumb-bg: rgba(24, 24, 27, 0.3);
+
+  /* Pure Light Workspace Defaults (overridden in Split-Contrast below) */
+  --divider-color: var(--ap-paper-border);
+  --divider-color-hover: var(--ap-amber);
+  --titlebar-background: var(--ap-paper-alt);
+  --titlebar-background-focused: var(--ap-paper-alt);
+  --titlebar-text-color: var(--ap-paper-muted);
+  --titlebar-text-color-focused: var(--ap-paper-text);
+  --ribbon-background: var(--ap-paper-alt);
+  --ribbon-background-collapsed: var(--ap-paper-alt);
+  --tab-container-background: var(--ap-paper-alt);
+  --tab-background-active: var(--ap-paper);
+  --tab-text-color: var(--ap-paper-muted);
+  --tab-text-color-active: var(--ap-paper-text);
+  --tab-text-color-focused: var(--ap-paper-muted);
+  --tab-text-color-focused-active: var(--ap-paper-text);
+  --tab-outline-color: var(--ap-paper-border);
+  --tab-divider-color: var(--ap-paper-border);
+  --nav-item-color: var(--ap-paper-muted);
+  --nav-item-color-hover: var(--ap-paper-text);
+  --nav-item-color-active: var(--ap-amber-ink);
+  --nav-item-background-hover: rgba(24, 24, 27, 0.05);
+  --nav-item-background-active: var(--ap-amber);
+  --nav-indentation-guide-color: rgba(24, 24, 27, 0.1);
+}
+
+/* --------------------------------------------------------------------------
+   3. Light Theme Split-Contrast Mode (Exact Mockup Default)
+      Warm Charcoal Chrome + Dark Sidebars paired with Crisp White Paper Editor
+   -------------------------------------------------------------------------- */
+.theme-light:not(.ap-pure-light) {
+  --titlebar-background: var(--ap-chrome-topbar);
+  --titlebar-background-focused: var(--ap-chrome-topbar);
+  --titlebar-text-color: var(--ap-chrome-muted);
+  --titlebar-text-color-focused: var(--ap-chrome-text);
+  --ribbon-background: var(--ap-chrome-deep);
+  --ribbon-background-collapsed: var(--ap-chrome-deep);
+  --tab-container-background: var(--ap-chrome-topbar);
+  --tab-divider-color: var(--ap-chrome-border);
+  --status-bar-background: #262421;
+  --status-bar-text-color: var(--ap-chrome-muted);
+  --status-bar-border-color: var(--ap-chrome-border);
+}
+
+/* Scoped dark charcoal variable overrides on all chrome & sidebar containers */
+.theme-light:not(.ap-pure-light) .workspace-ribbon,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split,
+.theme-light:not(.ap-pure-light) .workspace-sidedock-vault-profile,
+.theme-light:not(.ap-pure-light) .titlebar,
+.theme-light:not(.ap-pure-light) .status-bar,
+.theme-light:not(.ap-pure-light) .workspace-tab-header-container {
+  color-scheme: dark;
+
+  --background-primary: var(--ap-chrome-sidebar);
+  --background-primary-alt: var(--ap-chrome-header);
+  --background-secondary: var(--ap-chrome-sidebar);
+  --background-secondary-alt: var(--ap-chrome-deep);
+  --background-modifier-hover: rgba(255, 255, 255, 0.06);
+  --background-modifier-active-hover: var(--ap-amber-tint);
+  --background-modifier-border: var(--ap-chrome-border);
+  --background-modifier-border-hover: #4b4740;
+  --background-modifier-border-focus: var(--ap-amber);
+  --background-modifier-form-field: var(--ap-chrome-elevated);
+  --background-modifier-form-field-highlighted: var(--ap-chrome-hover);
+
+  --text-normal: var(--ap-chrome-text);
+  --text-muted: var(--ap-chrome-muted);
+  --text-faint: var(--ap-chrome-faint);
+  --text-accent: var(--ap-blue-dark);
+  --text-accent-hover: #73aee3;
+  --text-error: var(--ap-red-dark);
+  --text-success: var(--ap-green-dark);
+  --text-warning: var(--ap-amber);
+
+  --link-color: var(--ap-blue-dark);
+  --link-color-hover: #73aee3;
+  --code-background: var(--ap-chrome-elevated);
+  --code-normal: var(--ap-chrome-text);
+
+  --interactive-normal: var(--ap-chrome-elevated);
+  --interactive-hover: var(--ap-chrome-hover);
+  --icon-color: var(--ap-chrome-muted);
+  --icon-color-hover: var(--ap-chrome-text);
+  --icon-color-active: var(--ap-amber);
+  --icon-color-focused: var(--ap-chrome-text);
+
+  --nav-item-color: #d6d3cb;
+  --nav-item-color-hover: var(--ap-chrome-text);
+  --nav-item-color-active: var(--ap-amber-ink);
+  --nav-item-background-hover: rgba(255, 255, 255, 0.06);
+  --nav-item-background-active: var(--ap-amber);
+  --nav-collapse-icon-color: var(--ap-chrome-faint);
+  --nav-collapse-icon-color-collapsed: var(--ap-chrome-faint);
+  --nav-indentation-guide-color: rgba(255, 255, 255, 0.09);
+
+  --tab-container-background: var(--ap-chrome-topbar);
+  --tab-background-active: var(--ap-chrome-elevated);
+  --tab-text-color: var(--ap-chrome-muted);
+  --tab-text-color-active: var(--ap-chrome-text);
+  --tab-text-color-focused: var(--ap-chrome-muted);
+  --tab-text-color-focused-active: var(--ap-chrome-text);
+  --tab-outline-color: var(--ap-chrome-border);
+  --tab-divider-color: var(--ap-chrome-border);
+
+  --divider-color: var(--ap-chrome-border);
+  --divider-color-hover: var(--ap-amber);
+  --scrollbar-thumb-bg: rgba(255, 255, 255, 0.16);
+  --scrollbar-active-thumb-bg: rgba(255, 255, 255, 0.3);
+
+  --tag-background: rgba(229, 155, 56, 0.16);
+  --tag-color: var(--ap-amber-bright);
+  --tag-border-color: rgba(229, 155, 56, 0.34);
+  --checkbox-border-color: #6b675f;
+}
+
+/* Keep the center workspace chrome clean white paper where the editor meets its active tab */
+.theme-light:not(.ap-pure-light) .workspace-split.mod-root {
+  background-color: var(--ap-paper);
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header-container {
+  background-color: var(--ap-chrome-topbar);
+  border-bottom: none;
+  box-shadow: none;
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header.is-active {
+  --tab-background-active: var(--ap-paper);
+  --tab-text-color-active: var(--ap-paper-text);
+  --tab-text-color-focused-active: var(--ap-paper-text);
+  --icon-color: var(--ap-paper-muted);
+  --icon-color-hover: var(--ap-paper-text);
+  --background-modifier-hover: rgba(24, 24, 27, 0.08);
+  background-color: var(--ap-paper);
+  color: var(--ap-paper-text);
+  box-shadow: 0 2px 0 0 var(--ap-paper);
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-title,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-icon,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-close-button {
+  color: var(--ap-paper-text);
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header:not(.is-active) {
+  color: var(--ap-chrome-muted);
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-root
+  .workspace-tab-header:not(.is-active):hover {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: var(--ap-chrome-text);
+}
+
+/* Ensure sidebar containers and custom plugin panes render on dark charcoal */
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split .workspace-leaf-content,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split .workspace-leaf-content {
+  background-color: var(--ap-chrome-sidebar);
+  color: var(--ap-chrome-text);
+}
+
+.theme-light:not(.ap-pure-light) .workspace-ribbon {
+  background-color: var(--ap-chrome-deep);
+  border-right: 1px solid var(--ap-chrome-border-subtle);
+}
+
+.theme-light:not(.ap-pure-light) .workspace-sidedock-vault-profile {
+  background-color: #262421;
+  border-top: 1px solid var(--ap-chrome-border-subtle);
+}
+
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split {
+  border-right: 1px solid var(--ap-chrome-border);
+}
+
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split {
+  border-left: 1px solid var(--ap-chrome-border);
+}
+
+/* Split-contrast sidebar tabs stay warm charcoal with slightly brighter header bar */
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-left-split
+  .workspace-tab-header-container,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-right-split
+  .workspace-tab-header-container {
+  background-color: var(--ap-chrome-header);
+  border-bottom: 1px solid var(--ap-chrome-border-subtle);
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-left-split
+  .workspace-tab-header.is-active,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-right-split
+  .workspace-tab-header.is-active,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-left-split
+  .workspace-tab-header.is-active.mod-active,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-right-split
+  .workspace-tab-header.is-active.mod-active {
+  --icon-color: var(--ap-amber);
+  --icon-color-focused: var(--ap-amber);
+  --tab-text-color-active: var(--ap-amber);
+  --tab-text-color-focused-active: var(--ap-amber);
+  background-color: var(--ap-chrome-elevated);
+  color: var(--ap-amber);
+  box-shadow: none;
+}
+
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-left-split
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-icon,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-right-split
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-icon,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-left-split
+  .workspace-tab-header.is-active
+  svg,
+.theme-light:not(.ap-pure-light)
+  .workspace-split.mod-right-split
+  .workspace-tab-header.is-active
+  svg {
+  color: var(--ap-amber);
+}
+
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split .view-header,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split .view-header {
+  background-color: var(--ap-chrome-header);
+  border-bottom: 1px solid var(--ap-chrome-border-subtle);
+}
+
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split :is(select, textarea, input[type="text"], input[type="search"]),
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split :is(select, textarea, input[type="text"], input[type="search"]),
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split :is(select, textarea, input[type="text"], input[type="search"]):hover,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split :is(select, textarea, input[type="text"], input[type="search"]):hover,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split :is(select, textarea, input[type="text"], input[type="search"]):focus,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split :is(select, textarea, input[type="text"], input[type="search"]):focus,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-left-split select option,
+.theme-light:not(.ap-pure-light) .workspace-split.mod-right-split select option {
+  color-scheme: dark;
+  background-color: var(--ap-chrome-elevated);
+  color: var(--ap-chrome-text);
+}
+
+/* --------------------------------------------------------------------------
+   4. Dark Theme — Full Warm Charcoal & Amber Mode
+   -------------------------------------------------------------------------- */
+.theme-dark {
+  color-scheme: dark;
+
+  /* Warm Brownish-Charcoal Surfaces */
+  --background-primary: #242320;
+  --background-primary-alt: #2d2b27;
+  --background-secondary: #21201d;
+  --background-secondary-alt: #22211e;
+  --background-modifier-hover: rgba(255, 255, 255, 0.06);
+  --background-modifier-active-hover: var(--ap-amber-tint);
+  --background-modifier-border: #3d3a34;
+  --background-modifier-border-hover: #4b4740;
+  --background-modifier-border-focus: var(--ap-amber);
+  --background-modifier-form-field: #2e2c28;
+  --background-modifier-form-field-highlighted: #383530;
+  --background-modifier-message: #32302c;
+  --background-modifier-cover: rgba(18, 17, 15, 0.65);
+  --background-modifier-error: var(--ap-red-dark);
+  --background-modifier-error-rgb: 224, 82, 82;
+  --background-modifier-error-hover: #cc4444;
+  --background-modifier-success: var(--ap-green-dark);
+  --background-modifier-success-rgb: 63, 185, 80;
+
+  /* Ink & Typography */
+  --text-normal: var(--ap-chrome-text);
+  --text-muted: var(--ap-chrome-muted);
+  --text-faint: var(--ap-chrome-faint);
+  --text-error: var(--ap-red-dark);
+  --text-success: var(--ap-green-dark);
+  --text-warning: var(--ap-amber);
+  --text-accent: var(--ap-blue-dark);
+  --text-accent-hover: #73aee3;
+  --text-selection: rgba(229, 155, 56, 0.25);
+  --text-highlight-bg: rgba(229, 155, 56, 0.18);
+  --text-highlight-bg-active: rgba(229, 155, 56, 0.32);
+
+  /* Semantic Colors */
+  --color-red: var(--ap-red-dark);
+  --color-red-rgb: 224, 82, 82;
+  --color-orange: var(--ap-amber);
+  --color-orange-rgb: 229, 155, 56;
+  --color-yellow: var(--ap-amber-bright);
+  --color-yellow-rgb: 240, 173, 78;
+  --color-green: var(--ap-green-dark);
+  --color-green-rgb: 63, 185, 80;
+  --color-blue: var(--ap-blue-dark);
+  --color-blue-rgb: 88, 152, 212;
+  --color-cyan: #48c9b0;
+  --color-purple: #a78bfa;
+  --color-pink: #f472b6;
+
+  /* Links */
+  --link-color: var(--ap-blue-dark);
+  --link-color-hover: #7bb4e8;
+  --link-external-color: var(--ap-blue-dark);
+  --link-external-color-hover: #7bb4e8;
+  --link-unresolved-color: var(--ap-amber);
+  --link-unresolved-opacity: 0.85;
+
+  /* Code, Quotes & Tags */
+  --code-background: #2b2925;
+  --code-normal: #eceae4;
+  --code-comment: #858077;
+  --code-function: #73aee3;
+  --code-keyword: #f0ad4e;
+  --code-string: #64d275;
+  --code-operator: #a8a49c;
+  --code-property: #5898d4;
+  --code-value: #f27979;
+  --blockquote-border-color: var(--ap-amber);
+  --blockquote-background-color: #292724;
+  --hr-color: #3d3a34;
+  --tag-background: rgba(229, 155, 56, 0.16);
+  --tag-background-hover: rgba(229, 155, 56, 0.26);
+  --tag-color: var(--ap-amber-bright);
+  --tag-border-color: rgba(229, 155, 56, 0.34);
+
+  /* Checkboxes */
+  --checkbox-color: var(--ap-amber);
+  --checkbox-color-hover: var(--ap-amber-bright);
+  --checkbox-border-color: #6b675f;
+  --checkbox-border-color-hover: var(--ap-amber);
+  --checkbox-marker-color: var(--ap-amber-ink);
+
+  /* Tables */
+  --table-border-color: #3d3a34;
+  --table-header-background: #2d2b27;
+  --table-header-background-hover: #36332e;
+  --table-row-alt-background: rgba(255, 255, 255, 0.025);
+  --table-row-background-hover: rgba(229, 155, 56, 0.07);
+
+  /* Chrome & Tabs */
+  --titlebar-background: #32302c;
+  --titlebar-background-focused: #32302c;
+  --titlebar-text-color: var(--ap-chrome-muted);
+  --titlebar-text-color-focused: var(--ap-chrome-text);
+  --ribbon-background: #22211e;
+  --ribbon-background-collapsed: #22211e;
+  --tab-container-background: #32302c;
+  --tab-background-active: #242320;
+  --tab-text-color: var(--ap-chrome-muted);
+  --tab-text-color-active: var(--ap-chrome-text);
+  --tab-text-color-focused: var(--ap-chrome-muted);
+  --tab-text-color-focused-active: var(--ap-chrome-text);
+  --tab-outline-color: #3d3a34;
+  --tab-divider-color: #3d3a34;
+  --status-bar-background: #262421;
+  --status-bar-text-color: var(--ap-chrome-muted);
+  --status-bar-border-color: #3d3a34;
+
+  /* Navigation & Dividers */
+  --nav-item-color: #d6d3cb;
+  --nav-item-color-hover: var(--ap-chrome-text);
+  --nav-item-color-active: var(--ap-amber-ink);
+  --nav-item-background-hover: rgba(255, 255, 255, 0.06);
+  --nav-item-background-active: var(--ap-amber);
+  --nav-indentation-guide-color: rgba(255, 255, 255, 0.09);
+  --divider-color: #3d3a34;
+  --divider-color-hover: var(--ap-amber);
+
+  /* Interactive Controls */
+  --interactive-normal: #2e2c28;
+  --interactive-hover: #383530;
+  --interactive-success: var(--ap-green-dark);
+  --icon-color: var(--ap-chrome-muted);
+  --icon-color-hover: var(--ap-chrome-text);
+  --icon-color-active: var(--ap-amber);
+  --icon-color-focused: var(--ap-chrome-text);
+
+  /* Scrollbars */
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb-bg: rgba(255, 255, 255, 0.16);
+  --scrollbar-active-thumb-bg: rgba(255, 255, 255, 0.3);
+}
+
+.theme-dark .workspace-split.mod-root .workspace-tab-header.is-active {
+  background-color: #242320;
+  color: var(--ap-chrome-text);
+}
+
+.theme-dark .workspace-split.mod-left-split .workspace-tab-header-container,
+.theme-dark .workspace-split.mod-right-split .workspace-tab-header-container {
+  background-color: #2d2b27;
+}
+
+.theme-dark .workspace-split.mod-left-split .workspace-tab-header.is-active,
+.theme-dark .workspace-split.mod-right-split .workspace-tab-header.is-active,
+.theme-dark .workspace-split.mod-left-split .workspace-tab-header.is-active.mod-active,
+.theme-dark .workspace-split.mod-right-split .workspace-tab-header.is-active.mod-active {
+  --icon-color: var(--ap-amber);
+  --icon-color-focused: var(--ap-amber);
+  --tab-text-color-active: var(--ap-amber);
+  --tab-text-color-focused-active: var(--ap-amber);
+  background-color: #35322e;
+  color: var(--ap-amber);
+  box-shadow: none;
+}
+
+.theme-dark
+  .workspace-split.mod-left-split
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-icon,
+.theme-dark
+  .workspace-split.mod-right-split
+  .workspace-tab-header.is-active
+  .workspace-tab-header-inner-icon,
+.theme-dark .workspace-split.mod-left-split .workspace-tab-header.is-active svg,
+.theme-dark .workspace-split.mod-right-split .workspace-tab-header.is-active svg {
+  color: var(--ap-amber);
+}
+
+/* --------------------------------------------------------------------------
+   5. Workspace Chrome, Tabs, Ribbon & File Explorer
+   -------------------------------------------------------------------------- */
+.workspace-ribbon .sidebar-toggle-button,
+.workspace-ribbon .side-dock-ribbon-action {
+  border-radius: var(--radius-s);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.workspace-tab-header {
+  border-radius: var(--tab-radius) var(--tab-radius) 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.workspace-tab-header.is-active {
+  font-weight: 600;
+}
+
+.workspace-tab-header-inner::after {
+  display: none;
+}
+
+/* Compact root document tabs: flush left, top-only rounding, no bottom curve */
+.workspace-split.mod-root .workspace-tab-header-container {
+  padding-left: 0;
+  height: var(--header-height);
+  overflow: visible;
+  border-bottom: none;
+  box-shadow: none;
+}
+
+.workspace-split.mod-root .workspace-tab-container {
+  border-top: none;
+}
+
+.workspace-split.mod-root .workspace-tab-header-container-inner {
+  padding: 4px 4px 0 0;
+  margin: 0;
+  gap: 2px;
+  overflow: visible;
+}
+
+.workspace-split.mod-root .workspace-tab-header {
+  padding: 0;
+  margin: 0;
+  border-radius: 5px 5px 0 0;
+  max-width: 170px;
+  font-size: 12.5px;
+}
+
+.workspace-split.mod-root .workspace-tab-header.is-active {
+  position: relative;
+  z-index: 1;
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+  border-bottom: none;
+  box-shadow: 0 2px 0 0 var(--tab-background-active);
+}
+
+.workspace-split.mod-root .workspace-tab-header::before,
+.workspace-split.mod-root .workspace-tab-header::after {
+  display: none;
+}
+
+.workspace-split.mod-root .workspace-tab-header-inner {
+  padding: 0 8px;
+  gap: 4px;
+}
+
+/* Note View Header / Breadcrumbs */
+.workspace-split.mod-root .view-header {
+  border-bottom: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+}
+
+.view-header-title-container {
+  gap: 4px;
+}
+
+.view-header-breadcrumb {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.view-header-title {
+  color: var(--text-normal);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* File Explorer — Signature Amber Active File Pill */
+.nav-files-container {
+  padding: 6px 8px;
+}
+
+.nav-file-title,
+.nav-folder-title {
+  border-radius: var(--nav-item-radius);
+  padding: 4px 8px;
+  margin-bottom: 1px;
+  font-size: 13px;
+  line-height: 1.4;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.nav-folder-title {
+  font-weight: 550;
+}
+
+.nav-file-title.is-active,
+.nav-file-title.is-active:hover,
+.nav-file-title.has-active-menu,
+.nav-folder-title.is-active,
+body:not(.is-grabbing) .nav-file-title.is-active:hover {
+  background-color: var(--ap-amber);
+  color: var(--ap-amber-ink);
+  font-weight: 600;
+}
+
+.nav-file-title.is-active .nav-file-tag,
+.nav-file-title.is-active .nav-file-title-content {
+  color: var(--ap-amber-ink);
+}
+
+.nav-file-title.is-selected:not(.is-active),
+.nav-folder-title.is-selected:not(.is-active) {
+  background-color: var(--ap-amber-tint);
+  color: var(--text-normal);
+}
+
+.nav-buttons-container {
+  gap: 2px;
+  padding: 6px 8px 4px;
+}
+
+/* Status Bar */
+.status-bar {
+  font-size: 11.5px;
+  border-top: 1px solid var(--status-bar-border-color, var(--background-modifier-border));
+}
+
+/* --------------------------------------------------------------------------
+   6. Markdown Typography, Headings, Code, Quotes & Callouts
+   -------------------------------------------------------------------------- */
+.markdown-source-view.mod-cm6 .cm-scroller,
+.markdown-preview-view {
+  font-family: var(--font-text-theme);
+  line-height: var(--line-height-normal);
+}
+
+.inline-title {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-normal);
+  margin-bottom: 0.55em;
+}
+
+.markdown-rendered h1,
+.HyperMD-header-1,
+.cm-header-1 {
+  font-weight: var(--h1-weight);
+  letter-spacing: -0.022em;
+  line-height: var(--line-height-tight);
+  color: var(--text-normal);
+}
+
+.markdown-rendered h2,
+.HyperMD-header-2,
+.cm-header-2 {
+  font-weight: var(--h2-weight);
+  letter-spacing: -0.015em;
+  line-height: var(--line-height-tight);
+  color: var(--text-normal);
+}
+
+.markdown-rendered h3,
+.markdown-rendered h4,
+.HyperMD-header-3,
+.HyperMD-header-4,
+.cm-header-3,
+.cm-header-4 {
+  font-weight: var(--h3-weight);
+  letter-spacing: -0.008em;
+  color: var(--text-normal);
+}
+
+.markdown-rendered h5,
+.markdown-rendered h6,
+.HyperMD-header-5,
+.HyperMD-header-6,
+.cm-header-5,
+.cm-header-6 {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.cm-formatting-header {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+/* Links */
+.markdown-rendered a,
+.cm-s-obsidian span.cm-hmd-internal-link,
+.cm-s-obsidian span.cm-link,
+.cm-s-obsidian span.cm-url {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+/* Highlights (==text==) — Warm Amber Paper Highlight */
+.markdown-rendered mark,
+.cm-s-obsidian span.cm-highlight {
+  background-color: var(--text-highlight-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* Inline Code & Code Blocks */
+.markdown-rendered code,
+.cm-s-obsidian span.cm-inline-code {
+  font-family: var(--font-monospace-theme);
+  font-size: 0.88em;
+  background-color: var(--code-background);
+  color: var(--code-normal);
+  border-radius: 4px;
+  padding: 0.12em 0.38em;
+}
+
+.markdown-rendered pre,
+.markdown-source-view.mod-cm6 .HyperMD-codeblock {
+  font-family: var(--font-monospace-theme);
+  background-color: var(--code-background);
+}
+
+.markdown-rendered pre {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: 14px 16px;
+}
+
+.markdown-rendered pre code {
+  background-color: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: 0.88em;
+}
+
+/* Blockquotes */
+.markdown-rendered blockquote {
+  border-left: 3px solid var(--blockquote-border-color);
+  background-color: var(--blockquote-background-color);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  padding: 8px 14px;
+  margin: 12px 0;
+  color: var(--text-muted);
+}
+
+.markdown-source-view.mod-cm6 .HyperMD-quote {
+  border-left: 3px solid var(--blockquote-border-color);
+  background-color: var(--blockquote-background-color);
+}
+
+/* Callouts */
+.callout {
+  --callout-color: var(--color-blue-rgb);
+  border-radius: var(--radius-m);
+  border: 1px solid rgba(var(--callout-color), 0.25);
+  border-left: 3px solid rgb(var(--callout-color));
+  background-color: rgba(var(--callout-color), 0.08);
+  padding: 10px 14px;
+}
+
+.callout[data-callout="tip"],
+.callout[data-callout="hint"],
+.callout[data-callout="success"],
+.callout[data-callout="check"],
+.callout[data-callout="done"] {
+  --callout-color: var(--color-green-rgb);
+}
+
+.callout[data-callout="warning"],
+.callout[data-callout="caution"],
+.callout[data-callout="attention"],
+.callout[data-callout="question"],
+.callout[data-callout="example"] {
+  --callout-color: var(--color-yellow-rgb);
+}
+
+.callout[data-callout="danger"],
+.callout[data-callout="error"],
+.callout[data-callout="fail"],
+.callout[data-callout="bug"] {
+  --callout-color: var(--color-red-rgb);
+}
+
+.callout-title {
+  font-weight: 600;
+  gap: 6px;
+}
+
+/* Tables */
+.markdown-rendered table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 14px 0;
+  border: 1px solid var(--table-border-color);
+  border-radius: var(--radius-s);
+}
+
+.markdown-rendered th,
+.markdown-rendered td {
+  border: 1px solid var(--table-border-color);
+  padding: 7px 11px;
+}
+
+.markdown-rendered th {
+  background-color: var(--table-header-background);
+  font-weight: 600;
+  text-align: left;
+}
+
+.markdown-rendered tr:nth-child(even) td {
+  background-color: var(--table-row-alt-background);
+}
+
+/* Tags */
+a.tag,
+.cm-s-obsidian span.cm-hashtag {
+  background-color: var(--tag-background);
+  color: var(--tag-color);
+  border: 1px solid var(--tag-border-color);
+  font-size: 0.85em;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+a.tag {
+  border-radius: 999px;
+  padding: 2px 8px;
+  display: inline-block;
+  transition: background-color 120ms ease;
+}
+
+a.tag:hover {
+  background-color: var(--tag-background-hover);
+}
+
+/* Checkboxes */
+input[type="checkbox"],
+.task-list-item-checkbox {
+  border-radius: var(--checkbox-radius);
+  border: 1.5px solid var(--checkbox-border-color);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+input[type="checkbox"]:checked,
+.task-list-item-checkbox:checked {
+  background-color: var(--checkbox-color);
+  border-color: var(--checkbox-color);
+}
+
+input[type="checkbox"]:checked::after,
+.task-list-item-checkbox:checked::after {
+  background-color: var(--checkbox-marker-color);
+}
+
+/* --------------------------------------------------------------------------
+   7. Buttons, Inputs, Toggles, Modals, Menus & Scrollbars
+   -------------------------------------------------------------------------- */
+button {
+  border-radius: var(--radius-s);
+  font-weight: 500;
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease, box-shadow 120ms ease;
+}
+
+:where(button:not(.clickable-icon):not(.mod-cta):not(.mod-warning)) {
+  border: 1px solid var(--background-modifier-border);
+}
+
+button.mod-cta {
+  background-color: var(--ap-amber);
+  color: var(--ap-amber-ink);
+  font-weight: 600;
+}
+
+button.mod-cta:hover {
+  background-color: var(--ap-amber-deep);
+}
+
+button.mod-warning {
+  background-color: var(--background-modifier-error);
+  color: #ffffff;
+}
+
+button.mod-warning:hover {
+  background-color: var(--background-modifier-error-hover);
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+.clickable-icon:focus-visible {
+  outline: 2px solid var(--background-modifier-border-focus);
+  outline-offset: 1px;
+}
+
+input[type="text"],
+input[type="search"],
+input[type="email"],
+input[type="password"],
+input[type="number"],
+textarea,
+select,
+.dropdown {
+  border-radius: var(--radius-s);
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-modifier-form-field);
+  color: var(--text-normal);
+}
+
+input[type="text"]:focus,
+input[type="search"]:focus,
+textarea:focus,
+select:focus,
+.dropdown:focus {
+  border-color: var(--background-modifier-border-focus);
+  box-shadow: 0 0 0 2px rgba(229, 155, 56, 0.22);
+}
+
+.checkbox-container.is-enabled {
+  background-color: var(--ap-amber);
+}
+
+.checkbox-container.is-enabled::after {
+  background-color: #ffffff;
+}
+
+/* Modals, Command Palette & Context Menus */
+.modal,
+.prompt,
+.menu {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+
+.suggestion-item.is-selected,
+.menu-item.selected {
+  background-color: var(--ap-amber-tint);
+  color: var(--text-normal);
+}
+
+.menu-item.selected .menu-item-icon {
+  color: var(--ap-amber-deep);
+}
+
+.theme-dark .menu-item.selected .menu-item-icon {
+  color: var(--ap-amber);
+}
+
+.vertical-tab-nav-item.is-active {
+  background-color: var(--ap-amber);
+  color: var(--ap-amber-ink);
+  font-weight: 600;
+}
+
+/* Clean Thin Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb-bg);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-active-thumb-bg);
+}
+
+/* --------------------------------------------------------------------------
+   8. Optional Style Settings Configuration
+   -------------------------------------------------------------------------- */
+/* @settings
+
+name: Amber Paper
+id: amber-paper
+settings:
+  - id: ap-pure-light
+    title: Pure Light Mode (Disable Dark Sidebars)
+    description: When enabled, Light mode uses a crisp light paper palette across sidebars, tabs, and chrome instead of the default Split-Contrast dark sidebars.
+    type: class-toggle
+    default: false
+
+*/
