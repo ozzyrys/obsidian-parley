@@ -68,3 +68,9 @@ export class Modal {
 
   close(): void {}
 }
+
+export class TFile {
+  constructor(readonly path: string) {}
+}
+
+export class MarkdownView {}

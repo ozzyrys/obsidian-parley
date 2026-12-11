@@ -20,6 +20,7 @@ public interface ICommentStore
     Task<IReadOnlyList<(string OldFilePath, string NewFilePath)>> RenamePathAsync(VaultRegistrationEntry vault, string normalizedOldPath, string normalizedNewPath, CancellationToken cancellationToken = default);
     Task WriteBatchManifestAsync(string vaultId, ReviewBatchManifest manifest, CancellationToken cancellationToken = default);
     Task<ReviewBatchManifest?> ReadBatchManifestAsync(string vaultId, string batchId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ReviewBatchManifest>> ReadAllBatchManifestsAsync(string vaultId, CancellationToken cancellationToken = default);
     Task<SemaphoreSlim> AcquireFileGateAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default);
     void CleanStaleTempFiles(TimeSpan? maxAge = null, string? extraRoot = null);
 }
@@ -277,6 +278,48 @@ public sealed class FileSystemCommentStore : ICommentStore
         var bytes = await File.ReadAllBytesAsync(batchPath, cancellationToken).ConfigureAwait(false);
 
         return JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.ReviewBatchManifest);
+    }
+
+    public async Task<IReadOnlyList<ReviewBatchManifest>> ReadAllBatchManifestsAsync(string vaultId, CancellationToken cancellationToken = default)
+    {
+        ParleyPaths.ValidateIdentifier(vaultId, nameof(vaultId));
+
+        var batchesDir = ParleyPaths.GetBatchesDirectory(vaultId, appDataRoot);
+
+        if (!Directory.Exists(batchesDir))
+        {
+            return [];
+        }
+
+        var manifests = new List<ReviewBatchManifest>();
+
+        foreach (var batchPath in Directory.EnumerateFiles(batchesDir, "*.json", SearchOption.TopDirectoryOnly))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(batchPath, cancellationToken).ConfigureAwait(false);
+                var manifest = JsonSerializer.Deserialize(bytes, ParleyJsonContext.Default.ReviewBatchManifest);
+
+                if (manifest is not null)
+                {
+                    manifests.Add(manifest);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Corrupt or unreadable manifest: skip it so one bad file cannot wedge
+                // session-exit cleanup. Parley.Core has no logger; the daemon's exit hook
+                // logs the failures it observes on stderr.
+            }
+        }
+
+        return manifests;
     }
 
     public void CleanStaleTempFiles(TimeSpan? maxAge = null, string? extraRoot = null)

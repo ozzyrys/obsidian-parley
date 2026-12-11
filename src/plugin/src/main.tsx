@@ -782,8 +782,14 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
 
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (view && thread.anchor.kind === "markdown_text") {
-      const line = Math.max(0, thread.anchor.start_line - 1);
-      view.editor.setCursor({ line, ch: 0 });
+      // Anchor lines are 1-based; the editor uses 0-based lines. Anchor UTF-16
+      // offsets are document-absolute, so the cursor lands on the anchor's
+      // first line; scrollIntoView then guarantees the whole anchored range is
+      // visible (setCursor alone does not scroll distant positions into view).
+      const from = { line: Math.max(0, thread.anchor.start_line - 1), ch: 0 };
+      const to = { line: Math.max(from.line, thread.anchor.end_line - 1), ch: 0 };
+      view.editor.setCursor(from);
+      view.editor.scrollIntoView({ from, to }, true);
       view.editor.focus();
     }
   }
@@ -855,6 +861,91 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       await this.dispatchBatch([threadId], target, this.currentSettings.autoSubmitBatch);
     } catch (err) {
       new Notice(`Send failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * Pulls a pending_agent thread back to draft. The daemon publishes
+   * `thread.updated`, whose WS event refreshes the local store — no manual
+   * upsert here.
+   */
+  async unsendThread(threadId: string): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.unsendThread(this.requireVaultId(), threadId);
+    } catch (err) {
+      new Notice(`Unsend failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * Unsends a pending thread and re-dispatches it to the PTY session its
+   * original batch targeted, when that session is still alive. Otherwise a
+   * fresh agent terminal is spawned from the default preset and the batch is
+   * resent there, so a dead target never dead-ends the resend.
+   */
+  async resendThread(threadId: string): Promise<void> {
+    const summary = this.store
+      .getState()
+      .vaultThreadSummaries.find((s) => s.thread.id === threadId);
+    if (!summary || summary.thread.pending_state !== "pending_agent") {
+      new Notice("Only pending threads can be resent.");
+      return;
+    }
+    // Capture before unsend: the daemon clears active_batch_id on the way back.
+    const batchId = summary.thread.active_batch_id;
+
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+
+    try {
+      await client.unsendThread(this.requireVaultId(), threadId);
+    } catch (err) {
+      new Notice(`Unsend failed: ${this.errorMessage(err)}`);
+      return;
+    }
+
+    let targetSessionId: string | null = null;
+    let batchRecordUnreachable = false;
+    if (batchId) {
+      try {
+        const manifest = await client.getBatch(this.requireVaultId(), batchId);
+        targetSessionId = manifest.target_pty_session_id;
+      } catch {
+        // Manifest pruned or unreadable: fall back to a freshly spawned terminal.
+        batchRecordUnreachable = true;
+      }
+    }
+
+    const session = targetSessionId
+      ? this.store.getState().ptySessions.find(
+          (s) => s.session_id === targetSessionId && s.is_running,
+        )
+      : undefined;
+
+    try {
+      if (session) {
+        // Resend means "get the agent moving": auto-submit the handoff prompt.
+        await this.dispatchBatch([threadId], { kind: "existing", sessionId: session.session_id }, true);
+        return;
+      }
+
+      // The original terminal is gone (or its batch record is unreachable):
+      // spawn a fresh agent terminal from the default preset and resend there.
+      await this.dispatchBatch([threadId], { kind: "spawn", presetId: this.getDefaultPreset().id }, true);
+      new Notice(
+        batchRecordUnreachable
+          ? "Original terminal is gone and the batch record was unreachable — opened a new agent terminal and resent."
+          : "Original terminal is gone — opened a new agent terminal and resent.",
+      );
+    } catch (err) {
+      new Notice(`Resend failed: ${this.errorMessage(err)}`);
     }
   }
 

@@ -203,6 +203,36 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
             {needsReanchor && <AlertTriangleIcon size={12} />}
             <span>{formatAnchorRange(thread.anchor)}</span>
           </button>
+          {thread.pending_state === "pending_agent" && (
+            <>
+              <button
+                type="button"
+                className="parley-btn parley-pending-action-btn"
+                title="Move this thread back to draft (pull it out of the pending batch)"
+                aria-label="Unsend thread"
+                disabled={busyAction !== null || isDispatching}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void runAction("unsend", () => controller.unsendThread(thread.id));
+                }}
+              >
+                Unsend
+              </button>
+              <button
+                type="button"
+                className="parley-btn parley-pending-action-btn"
+                title="Unsend and re-dispatch to the batch's original terminal"
+                aria-label="Resend thread"
+                disabled={busyAction !== null || isDispatching}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void runAction("resend", () => controller.resendThread(thread.id));
+                }}
+              >
+                Resend
+              </button>
+            </>
+          )}
           {hasDrafts && (
             <button
               type="button"

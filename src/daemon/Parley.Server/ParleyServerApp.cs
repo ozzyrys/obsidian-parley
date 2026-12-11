@@ -65,6 +65,12 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             pty.SessionStateChanged += session =>
             {
                 hub.Publish(session.VaultId, "pty.session_changed", payload: BuildPtySessionChangedPayload(session));
+
+                if (!session.IsRunning)
+                {
+                    // The target PTY died: unstick threads still pending_agent on batches aimed at it.
+                    _ = RevertPendingThreadsOnSessionExitAsync(workspace, session);
+                }
             };
 
             var builder = WebApplication.CreateSlimBuilder();
@@ -327,6 +333,29 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             var entry = await workspaceService.RegisterVaultAsync(request, ctx.RequestAborted).ConfigureAwait(false);
             watcherManager.EnsureWatching(entry.VaultId, entry.CanonicalPath);
 
+            // Daemon-restart sweep: PTY sessions are children of this daemon, so any
+            // batch targeting a session that is not running here belongs to a previous
+            // daemon lifetime whose exit hook can never fire. Unstick those threads.
+            // Best-effort: a failed sweep must never fail the registration.
+            try
+            {
+                HashSet<string> liveSessionIds = new(StringComparer.Ordinal);
+
+                foreach (var session in ptyManager.ListSessions())
+                {
+                    if (session.IsRunning)
+                    {
+                        liveSessionIds.Add(session.SessionId);
+                    }
+                }
+
+                await workspaceService.RevertOrphanedPendingThreadsAsync(entry.VaultId, liveSessionIds, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await Console.Error.WriteLineAsync($"pty: orphaned pending-thread sweep for vault '{entry.VaultId}' failed ({ex.Message})").ConfigureAwait(false);
+            }
+
             return Results.Json(entry, ParleyJsonContext.Default.VaultRegistrationEntry);
         });
 
@@ -535,6 +564,16 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             var request = await ReadJsonBodyAsync(ctx, ParleyJsonContext.Default.SetThreadUnreadRequest).ConfigureAwait(false);
 
             var updated = await workspaceService.SetThreadUnreadAsync(vaultId, threadId, request.Unread, ctx.RequestAborted).ConfigureAwait(false);
+
+            return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+        });
+
+        v1.MapPost("/vaults/{vaultId}/threads/{threadId}/unsend", async (
+            string vaultId,
+            string threadId,
+            HttpContext ctx) =>
+        {
+            var updated = await workspaceService.UnsendThreadAsync(vaultId, threadId, ctx.RequestAborted).ConfigureAwait(false);
 
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
@@ -846,6 +885,20 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
         return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(value, "1", StringComparison.Ordinal);
+    }
+
+    private static async Task RevertPendingThreadsOnSessionExitAsync(IParleyWorkspaceService workspaceService, IPtySession session)
+    {
+        try
+        {
+            await workspaceService.RevertPendingThreadsForSessionAsync(session.VaultId, session.SessionId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Cleanup is best-effort: a failure must never take down the daemon, and the
+            // unsend endpoint remains available for manual recovery.
+            await Console.Error.WriteLineAsync($"pty: pending-thread revert for exited session '{session.SessionId}' failed ({ex.Message})").ConfigureAwait(false);
+        }
     }
 
     private static byte[] BuildPtySessionChangedPayload(IPtySession session)

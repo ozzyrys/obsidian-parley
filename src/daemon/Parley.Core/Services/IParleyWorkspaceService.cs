@@ -28,6 +28,9 @@ public interface IParleyWorkspaceService : IAsyncDisposable
 
     Task<ReviewBatchManifest> CreateBatchAsync(string vaultId, CreateBatchRequest request, CancellationToken cancellationToken = default);
     Task<ReviewBatchManifest?> GetBatchAsync(string vaultId, string batchId, int contextLines = 8, CancellationToken cancellationToken = default);
+    Task<ThreadSummaryDto> UnsendThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ThreadSummaryDto>> RevertPendingThreadsForSessionAsync(string vaultId, string sessionId, CancellationToken cancellationToken = default);
+    Task<int> RevertOrphanedPendingThreadsAsync(string vaultId, IReadOnlySet<string> liveSessionIds, CancellationToken cancellationToken = default);
 }
 
 public interface IDomainEventSink

@@ -794,6 +794,195 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         Assert.Equal(DeliveryState.Draft, withDraft.Thread.Messages[0].DeliveryState);
     }
 
+    [Fact]
+    public async Task UnsendThread_Route_RevertsPendingThread_AndRejectsNonPendingAndUnknown()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "unsend.md");
+        await File.WriteAllTextAsync(mdPath, "# Unsend\n\nThe lease expires after 30 seconds.\n");
+
+        var created = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new()
+            {
+                FilePath = "unsend.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        // Batch it (no target session needed) -> pending_agent with a sent message.
+        _ = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/batches",
+            new() { ThreadIds = [created.Thread.Id] },
+            ParleyJsonContext.Compact.CreateBatchRequest,
+            ParleyJsonContext.Default.ReviewBatchManifest);
+
+        // POST unsend (no body) -> 200 with the thread back in draft.
+        using HttpRequestMessage unsendReq = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}/unsend");
+        unsendReq.Headers.Authorization = new("Bearer", server.BearerToken);
+        unsendReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+        using var unsendResp = await httpClient.SendAsync(unsendReq);
+        Assert.Equal(HttpStatusCode.OK, unsendResp.StatusCode);
+
+        var unsendBody = await unsendResp.Content.ReadAsStringAsync();
+        var unsent = JsonSerializer.Deserialize(unsendBody, ParleyJsonContext.Default.ThreadSummaryDto);
+        Assert.NotNull(unsent);
+        Assert.Equal(PendingState.Draft, unsent!.Thread.PendingState);
+        Assert.Null(unsent.Thread.ActiveBatchId);
+        Assert.All(unsent.Thread.Messages, m => Assert.Equal(DeliveryState.Draft, m.DeliveryState));
+
+        // Second unsend -> 409 not_pending (the thread is a draft now).
+        using HttpRequestMessage againReq = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}/unsend");
+        againReq.Headers.Authorization = new("Bearer", server.BearerToken);
+        againReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+        using var againResp = await httpClient.SendAsync(againReq);
+        Assert.Equal(HttpStatusCode.Conflict, againResp.StatusCode);
+
+        var againBody = await againResp.Content.ReadAsStringAsync();
+        using var againDoc = JsonDocument.Parse(againBody);
+        Assert.Equal("not_pending", againDoc.RootElement.GetProperty("code").GetString());
+
+        // Unknown thread -> 404 thread_not_found.
+        using HttpRequestMessage missingReq = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/threads/thr_missing01/unsend");
+        missingReq.Headers.Authorization = new("Bearer", server.BearerToken);
+        missingReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+        using var missingResp = await httpClient.SendAsync(missingReq);
+        Assert.Equal(HttpStatusCode.NotFound, missingResp.StatusCode);
+
+        var missingBody = await missingResp.Content.ReadAsStringAsync();
+        using var missingDoc = JsonDocument.Parse(missingBody);
+        Assert.Equal("thread_not_found", missingDoc.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task PtySessionExit_AutoRevertsPendingThreadsOfBatchesTargetingThatSession()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "exit.md");
+        await File.WriteAllTextAsync(mdPath, "# Exit\n\nThe lease expires after 30 seconds.\n");
+
+        var created = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new()
+            {
+                FilePath = "exit.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording."
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        var fakeSession = ptyManager.AddRunningSession("pty_exiting", vault.VaultId, vaultRoot);
+
+        _ = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/batches",
+            new()
+            {
+                ThreadIds = [created.Thread.Id],
+                TargetPtySessionId = fakeSession.SessionId
+            },
+            ParleyJsonContext.Compact.CreateBatchRequest,
+            ParleyJsonContext.Default.ReviewBatchManifest);
+
+        // The session dies -> the daemon's exit hook reverts the pending thread.
+        ptyManager.SimulateSessionExit("pty_exiting");
+
+        // The hook runs fire-and-forget: poll until the revert lands.
+        ThreadSummaryDto? reverted = null;
+        using CancellationTokenSource pollCts = new(TimeSpan.FromSeconds(10));
+
+        while (!pollCts.IsCancellationRequested)
+        {
+            using HttpRequestMessage getReq = new(HttpMethod.Get, $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}");
+            getReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            getReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var getResp = await httpClient.SendAsync(getReq, pollCts.Token);
+            Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+
+            var body = await getResp.Content.ReadAsStringAsync();
+            var summary = JsonSerializer.Deserialize(body, ParleyJsonContext.Default.ThreadSummaryDto);
+            Assert.NotNull(summary);
+
+            if (summary!.Thread.PendingState == PendingState.Draft)
+            {
+                reverted = summary;
+                break;
+            }
+
+            await Task.Delay(50, pollCts.Token);
+        }
+
+        Assert.NotNull(reverted);
+        Assert.Null(reverted!.Thread.ActiveBatchId);
+        Assert.All(reverted.Thread.Messages, m => Assert.Equal(DeliveryState.Draft, m.DeliveryState));
+    }
+
+    [Fact]
+    public async Task VaultRegister_SweepsPendingThreadsWhoseTargetSessionIsNotRunning()
+    {
+        // Pre-seed a pending thread whose batch targeted a session from a previous
+        // daemon lifetime; the fresh daemon's fake manager knows no such session.
+        var seeded = await server.WorkspaceService.RegisterVaultAsync(new() { VaultPath = vaultRoot, ObsidianAppId = "app_1" });
+        var mdPath = Path.Combine(vaultRoot, "orphan.md");
+        await File.WriteAllTextAsync(mdPath, "# Orphan\n\nThe lease expires after 30 seconds.\n");
+
+        var created = await server.WorkspaceService.CreateThreadAsync(seeded.VaultId, new()
+        {
+            FilePath = "orphan.md",
+            Quote = "The lease expires after 30 seconds.",
+            Body = "Tighten wording."
+        });
+
+        _ = await server.WorkspaceService.CreateBatchAsync(seeded.VaultId, new()
+        {
+            ThreadIds = [created.Thread.Id],
+            TargetPtySessionId = "pty_ghost"
+        });
+
+        // The plugin re-registers the vault over REST; the register handler awaits
+        // the orphan sweep, so the revert is visible as soon as it returns.
+        var entry = await RegisterVaultViaRestAsync();
+        Assert.Equal(seeded.VaultId, entry.VaultId);
+
+        var summary = await server.WorkspaceService.GetThreadByIdAsync(seeded.VaultId, created.Thread.Id);
+        Assert.NotNull(summary);
+        Assert.Equal(PendingState.Draft, summary!.Thread.PendingState);
+        Assert.Null(summary.Thread.ActiveBatchId);
+        Assert.All(summary.Thread.Messages, m => Assert.Equal(DeliveryState.Draft, m.DeliveryState));
+    }
+
+    [Fact]
+    public async Task VaultRegister_KeepsPendingThreadsWhoseTargetSessionIsStillRunning()
+    {
+        var seeded = await server.WorkspaceService.RegisterVaultAsync(new() { VaultPath = vaultRoot, ObsidianAppId = "app_1" });
+        var mdPath = Path.Combine(vaultRoot, "live.md");
+        await File.WriteAllTextAsync(mdPath, "# Live\n\nThe lease expires after 30 seconds.\n");
+
+        var created = await server.WorkspaceService.CreateThreadAsync(seeded.VaultId, new()
+        {
+            FilePath = "live.md",
+            Quote = "The lease expires after 30 seconds.",
+            Body = "Tighten wording."
+        });
+
+        _ = await server.WorkspaceService.CreateBatchAsync(seeded.VaultId, new()
+        {
+            ThreadIds = [created.Thread.Id],
+            TargetPtySessionId = "pty_live01"
+        });
+
+        // A running session owns the batch target: the sweep must leave it alone.
+        ptyManager.AddRunningSession("pty_live01", seeded.VaultId, vaultRoot);
+        _ = await RegisterVaultViaRestAsync();
+
+        var summary = await server.WorkspaceService.GetThreadByIdAsync(seeded.VaultId, created.Thread.Id);
+        Assert.NotNull(summary);
+        Assert.Equal(PendingState.PendingAgent, summary!.Thread.PendingState);
+        Assert.NotNull(summary.Thread.ActiveBatchId);
+    }
+
     private Task<VaultRegistrationEntry> RegisterVaultViaRestAsync() =>
         PostAuthedAsync(
             "/v1/vaults/register",
@@ -948,6 +1137,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             if (sessions.TryGetValue(sessionId, out var session))
             {
                 session.MarkExited(0);
+                SessionStateChanged?.Invoke(session);
 
                 return Task.FromResult(true);
             }
@@ -955,7 +1145,19 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             return Task.FromResult(false);
         }
 
-        public event Action<IPtySession>? SessionStateChanged { add { } remove { } }
+        /// <summary>Marks a session exited and raises SessionStateChanged, like a real PTY child death.</summary>
+        public void SimulateSessionExit(string sessionId)
+        {
+            if (!sessions.TryGetValue(sessionId, out var session))
+            {
+                throw new InvalidOperationException($"Fake PTY session '{sessionId}' was not registered.");
+            }
+
+            session.MarkExited(0);
+            SessionStateChanged?.Invoke(session);
+        }
+
+        public event Action<IPtySession>? SessionStateChanged;
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

@@ -667,6 +667,14 @@ button.parley-pill.is-active {
   padding-right: 2px;
 }
 
+/* Keep list items at natural height: with the default flex-shrink they
+   compress to fit instead of letting the list scroll, and the card's
+   overflow:hidden then clips the compressed content (reply row cut off,
+   no scrollbar). */
+.parley-thread-list > * {
+  flex-shrink: 0;
+}
+
 .parley-threads-empty {
   padding: 16px;
   text-align: center;
@@ -808,6 +816,12 @@ button.parley-icon-btn.parley-send-btn:hover:not(:disabled) {
   background-color: var(--interactive-accent-hover, var(--interactive-accent));
   border-color: var(--interactive-accent-hover, var(--interactive-accent));
   color: var(--text-on-accent, #161412);
+}
+
+/* Unsend/Resend text buttons next to the anchor pill on pending sidebar cards. */
+button.parley-btn.parley-pending-action-btn {
+  flex-shrink: 0;
+  padding: 2px 7px;
 }
 
 .parley-thread-collapsed-preview {
@@ -1109,6 +1123,12 @@ button.parley-batch-bar-header {
   gap: 6px;
   font-size: 0.85em;
   cursor: pointer;
+}
+
+/* Same compression guard as the thread list: items keep natural height so
+   the capped list scrolls instead of clipping. */
+.parley-batch-draft-list > * {
+  flex-shrink: 0;
 }
 
 .parley-batch-draft-file {

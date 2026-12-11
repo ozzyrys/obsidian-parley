@@ -38,6 +38,10 @@ export interface ParleyThreadsController {
   updateComment(filePath: string, threadId: string, commentId: string, body: string): Promise<void>;
   deleteComment(filePath: string, threadId: string, commentId: string): Promise<void>;
   sendThreadBatch(threadId: string): Promise<void>;
+  /** Reverts a pending_agent thread back to draft via the daemon unsend endpoint. */
+  unsendThread(threadId: string): Promise<void>;
+  /** Unsends a pending thread and re-dispatches it to the batch's original terminal. */
+  resendThread(threadId: string): Promise<void>;
   acceptSuggestion(filePath: string, thread: CommentThread): Promise<void>;
   rejectSuggestion(filePath: string, thread: CommentThread): Promise<void>;
   setResolved(filePath: string, threadId: string, resolved: boolean): Promise<void>;

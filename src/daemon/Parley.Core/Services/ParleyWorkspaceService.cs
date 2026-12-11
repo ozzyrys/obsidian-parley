@@ -1779,6 +1779,219 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
     }
 
+    public async Task<ThreadSummaryDto> UnsendThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
+
+        var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+
+        // throwOnMismatch guarantees a non-null result: an unknown thread raises
+        // thread_not_found (404) and a non-pending thread raises not_pending (409).
+        var summary = await RevertPendingThreadAsync(vault, threadId, expectedBatchId: null, throwOnMismatch: true, cancellationToken).ConfigureAwait(false);
+        return summary!;
+    }
+
+    public async Task<IReadOnlyList<ThreadSummaryDto>> RevertPendingThreadsForSessionAsync(string vaultId, string sessionId, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return [];
+        }
+
+        // An unregistered vault has no threads to revert; the PTY-exit hook must not throw.
+        var vault = await GetVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+
+        if (vault is null)
+        {
+            return [];
+        }
+
+        var manifests = await store.ReadAllBatchManifestsAsync(vault.VaultId, cancellationToken).ConfigureAwait(false);
+        var reverted = new List<ThreadSummaryDto>();
+
+        foreach (var manifest in manifests)
+        {
+            if (!string.Equals(manifest.TargetPtySessionId, sessionId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (var item in manifest.Items)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                try
+                {
+                    // Only threads still pending on THIS batch revert: replied threads
+                    // (Idle) and other-batch threads keep their state. Threads that
+                    // vanished or failed to read are skipped, never fatal.
+                    var summary = await RevertPendingThreadAsync(vault, item.ThreadId, manifest.BatchId, throwOnMismatch: false, cancellationToken).ConfigureAwait(false);
+
+                    if (summary is not null)
+                    {
+                        reverted.Add(summary);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // Thread file vanished or became unreadable between enumeration and
+                    // revert: skip it and keep cleaning up the rest of the batch.
+                }
+            }
+        }
+
+        return reverted;
+    }
+
+    public async Task<int> RevertOrphanedPendingThreadsAsync(string vaultId, IReadOnlySet<string> liveSessionIds, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentNullException.ThrowIfNull(liveSessionIds);
+
+        // An unregistered vault has no manifests to sweep; the registration route
+        // calls this right after registering, so a miss here is not fatal.
+        var vault = await GetVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+
+        if (vault is null)
+        {
+            return 0;
+        }
+
+        var manifests = await store.ReadAllBatchManifestsAsync(vault.VaultId, cancellationToken).ConfigureAwait(false);
+        var revertedCount = 0;
+
+        foreach (var manifest in manifests)
+        {
+            // Headless manifests (no PTY target) are never touched, and neither are
+            // batches aimed at a session this daemon still has running. Anything
+            // else targets a session from a previous daemon lifetime: dead.
+            if (string.IsNullOrEmpty(manifest.TargetPtySessionId)
+                || liveSessionIds.Contains(manifest.TargetPtySessionId))
+            {
+                continue;
+            }
+
+            foreach (var item in manifest.Items)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                try
+                {
+                    // Only threads still pending on THIS batch revert: replied threads
+                    // (Idle) keep their state. Threads that vanished or failed to read
+                    // are skipped, never fatal.
+                    var summary = await RevertPendingThreadAsync(vault, item.ThreadId, manifest.BatchId, throwOnMismatch: false, cancellationToken).ConfigureAwait(false);
+
+                    if (summary is not null)
+                    {
+                        revertedCount++;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // Thread file vanished or became unreadable between enumeration and
+                    // revert: skip it and keep cleaning up the rest of the manifest.
+                }
+            }
+        }
+
+        return revertedCount;
+    }
+
+    private async Task<ThreadSummaryDto?> RevertPendingThreadAsync(
+        VaultRegistrationEntry vault,
+        string threadId,
+        string? expectedBatchId,
+        bool throwOnMismatch,
+        CancellationToken cancellationToken)
+    {
+        var normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+        var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        CommentThread updatedThread;
+
+        try
+        {
+            var doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+            var idx = FindThreadIndexOrThrow(doc, threadId);
+            var current = doc.Threads[idx];
+
+            if (current.PendingState != PendingState.PendingAgent
+                || (expectedBatchId is not null && !string.Equals(current.ActiveBatchId, expectedBatchId, StringComparison.Ordinal)))
+            {
+                if (throwOnMismatch)
+                {
+                    throw new ParleyConflictException(
+                        $"Thread '{threadId}' is not pending an agent handoff.",
+                        "not_pending");
+                }
+
+                return null;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var messages = new List<ThreadMessage>(current.Messages.Count);
+            var hasDraftMessage = false;
+
+            foreach (var msg in current.Messages)
+            {
+                if (msg.Role == AuthorRole.User
+                    && msg.DeliveryState == DeliveryState.Sent
+                    && string.Equals(msg.BatchId, current.ActiveBatchId, StringComparison.Ordinal))
+                {
+                    // Flip this batch's sent user messages back to draft; everything else
+                    // (agent replies, unrelated drafts) is left untouched.
+                    messages.Add(msg with { DeliveryState = DeliveryState.Draft });
+                    hasDraftMessage = true;
+                }
+                else
+                {
+                    if (msg.Role == AuthorRole.User && msg.DeliveryState == DeliveryState.Draft)
+                    {
+                        hasDraftMessage = true;
+                    }
+
+                    messages.Add(msg);
+                }
+            }
+
+            // Invariant: PendingState.Draft implies at least one draft message
+            // (same guard as DeleteCommentAsync).
+            updatedThread = current with
+            {
+                PendingState = hasDraftMessage ? PendingState.Draft : PendingState.Idle,
+                ActiveBatchId = null,
+                UpdatedAt = now,
+                Messages = messages
+            };
+
+            var nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+
+        return new()
+        {
+            FilePath = normalizedRel,
+            Thread = updatedThread
+        };
+    }
+
     public ValueTask DisposeAsync()
     {
         disposed = true;

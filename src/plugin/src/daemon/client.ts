@@ -351,6 +351,14 @@ export class ParleyDaemonClient {
     );
   }
 
+  /** Reverts a pending_agent thread back to draft (daemon unsend). */
+  async unsendThread(vaultId: string, threadId: string): Promise<ThreadSummaryDto> {
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/unsend`,
+    );
+  }
+
   async getSkillStatus(): Promise<SkillInstallStatusDto> {
     return this.requestJson<SkillInstallStatusDto>("GET", "/v1/skills/status");
   }
@@ -377,6 +385,13 @@ export class ParleyDaemonClient {
         target_pty_session_id: targetPtySessionId ?? null,
         auto_submit: autoSubmit,
       },
+    );
+  }
+
+  async getBatch(vaultId: string, batchId: string): Promise<ReviewBatchManifestDto> {
+    return this.requestJson<ReviewBatchManifestDto>(
+      "GET",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/batches/${encodeURIComponent(batchId)}`,
     );
   }
 
@@ -441,6 +456,12 @@ export class ParleyDaemonClient {
 
     if (resp.status < 200 || resp.status >= 300) {
       throw new Error(`Parley daemon ${method} ${route} failed (${resp.status}): ${resp.text}`);
+    }
+
+    // 204 No Content (e.g. DELETE draft comment) carries an empty body;
+    // JSON.parsing it would throw "Unexpected end of JSON input".
+    if (resp.status === 204 || resp.text.length === 0) {
+      return undefined as T;
     }
 
     return resp.json as T;

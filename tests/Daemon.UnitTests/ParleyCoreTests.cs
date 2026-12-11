@@ -453,6 +453,218 @@ public sealed class ParleyCoreTests : IDisposable
         Assert.Equal(DeliveryState.Draft, seeded.Thread.Messages[0].DeliveryState);
     }
 
+    [Fact]
+    public async Task UnsendThread_PendingAgent_RevertsBatchMessagesToDraft_AndPublishesThreadUpdated()
+    {
+        var notePath = Path.Combine(vaultDir, "unsend.md");
+        await File.WriteAllTextAsync(notePath, "# Unsend\n\nFirst anchored line.\n");
+
+        var sink = new RecordingEventSink();
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir }, sink);
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "unsend.md",
+            Quote = "First anchored line.",
+            Body = "Pending question."
+        });
+
+        var batch = await svc.CreateBatchAsync(vault.VaultId, new()
+        {
+            ThreadIds = [t.Thread.Id],
+            TargetPtySessionId = "pty_dead01"
+        });
+
+        var staged = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Equal(PendingState.PendingAgent, staged.Thread.PendingState);
+        Assert.Equal(batch.BatchId, staged.Thread.ActiveBatchId);
+        Assert.All(staged.Thread.Messages, m => Assert.Equal(DeliveryState.Sent, m.DeliveryState));
+
+        sink.Events.Clear();
+        var unsent = await svc.UnsendThreadAsync(vault.VaultId, t.Thread.Id);
+
+        Assert.Equal(PendingState.Draft, unsent.Thread.PendingState);
+        Assert.Null(unsent.Thread.ActiveBatchId);
+        Assert.Single(unsent.Thread.Messages);
+        Assert.Equal(DeliveryState.Draft, unsent.Thread.Messages[0].DeliveryState);
+        Assert.Equal("Pending question.", unsent.Thread.Messages[0].Body);
+
+        var persisted = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Equal(PendingState.Draft, persisted.Thread.PendingState);
+        Assert.Null(persisted.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Draft, persisted.Thread.Messages[0].DeliveryState);
+
+        var updatedEvt = Assert.Single(sink.Events, e => e.EventName == "thread.updated");
+        Assert.Equal("unsend.md", updatedEvt.FilePath);
+        Assert.Equal(t.Thread.Id, updatedEvt.ThreadId);
+    }
+
+    [Fact]
+    public async Task UnsendThread_NotPendingAgent_ConflictsWithNotPendingCode()
+    {
+        var notePath = Path.Combine(vaultDir, "unsend-conflict.md");
+        await File.WriteAllTextAsync(notePath, "# Conflict\n\nFirst anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        // Draft thread (never batched) -> 409 not_pending.
+        var draft = await svc.CreateThreadAsync(vault.VaultId, new()
+        {
+            FilePath = "unsend-conflict.md",
+            Quote = "First anchored line.",
+            Body = "Draft body."
+        });
+
+        var conflict = await Assert.ThrowsAsync<ParleyConflictException>(() =>
+            svc.UnsendThreadAsync(vault.VaultId, draft.Thread.Id));
+        Assert.Equal("not_pending", conflict.Code);
+
+        // Idle thread (agent already replied) -> 409 not_pending as well.
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [draft.Thread.Id] });
+        await svc.AddCommentAsync(vault.VaultId, draft.Thread.Id, new()
+        {
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = "omp",
+            Body = "Ack"
+        });
+
+        var idleConflict = await Assert.ThrowsAsync<ParleyConflictException>(() =>
+            svc.UnsendThreadAsync(vault.VaultId, draft.Thread.Id));
+        Assert.Equal("not_pending", idleConflict.Code);
+    }
+
+    [Fact]
+    public async Task UnsendThread_UnknownThread_ThrowsThreadNotFound()
+    {
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var notFound = await Assert.ThrowsAsync<ParleyNotFoundException>(() =>
+            svc.UnsendThreadAsync(vault.VaultId, "thr_missing01"));
+        Assert.Equal("thread_not_found", notFound.Code);
+    }
+
+    [Fact]
+    public async Task RevertPendingThreadsForSession_OnlyRevertsPendingThreadsOfThatSessionsBatches()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "revert-a.md"), "# A\n\nFirst anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "revert-b.md"), "# B\n\nSecond anchored line.\n");
+
+        var sink = new RecordingEventSink();
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir }, sink);
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var a = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "revert-a.md", Quote = "First anchored line.", Body = "A pending." });
+        var b = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "revert-b.md", Quote = "Second anchored line.", Body = "B pending." });
+        var c = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "revert-a.md", Quote = "First anchored line.", Body = "C other batch." });
+
+        // Batch 1 targets the session that is about to die: A + B pending on it.
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [a.Thread.Id, b.Thread.Id], TargetPtySessionId = "pty_dying" });
+
+        // Batch 2 targets a different (still alive) session: C stays pending.
+        var batch2 = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [c.Thread.Id], TargetPtySessionId = "pty_alive" });
+
+        // B gets an agent reply before the session dies -> Idle, must NOT revert.
+        await svc.AddCommentAsync(vault.VaultId, b.Thread.Id, new() { AuthorRole = AuthorRole.Agent, AuthorName = "omp", Body = "Answered." });
+
+        // A corrupt manifest in the batches dir must not wedge the revert.
+        var batchesDir = ParleyPaths.GetBatchesDirectory(vault.VaultId, appDataDir);
+        Directory.CreateDirectory(batchesDir);
+        await File.WriteAllTextAsync(Path.Combine(batchesDir, "bat_corrupt.json"), "{ not json");
+
+        sink.Events.Clear();
+        var reverted = await svc.RevertPendingThreadsForSessionAsync(vault.VaultId, "pty_dying");
+
+        // Only A reverted: B was replied (Idle), C belongs to another session's batch.
+        var summary = Assert.Single(reverted);
+        Assert.Equal(a.Thread.Id, summary.Thread.Id);
+        Assert.Equal(PendingState.Draft, summary.Thread.PendingState);
+        Assert.Null(summary.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Draft, summary.Thread.Messages[0].DeliveryState);
+
+        var aAfter = (await svc.GetThreadByIdAsync(vault.VaultId, a.Thread.Id))!;
+        Assert.Equal(PendingState.Draft, aAfter.Thread.PendingState);
+        Assert.Null(aAfter.Thread.ActiveBatchId);
+
+        var bAfter = (await svc.GetThreadByIdAsync(vault.VaultId, b.Thread.Id))!;
+        Assert.Equal(PendingState.Idle, bAfter.Thread.PendingState);
+        Assert.Null(bAfter.Thread.ActiveBatchId);
+
+        var cAfter = (await svc.GetThreadByIdAsync(vault.VaultId, c.Thread.Id))!;
+        Assert.Equal(PendingState.PendingAgent, cAfter.Thread.PendingState);
+        Assert.Equal(batch2.BatchId, cAfter.Thread.ActiveBatchId);
+
+        var updatedEvents = sink.Events.Where(e => e.EventName == "thread.updated").ToList();
+        Assert.Contains(updatedEvents, e => e.ThreadId == a.Thread.Id);
+        Assert.DoesNotContain(updatedEvents, e => e.ThreadId == b.Thread.Id);
+        Assert.DoesNotContain(updatedEvents, e => e.ThreadId == c.Thread.Id);
+    }
+
+    [Fact]
+    public async Task RevertOrphanedPendingThreads_OnlyRevertsManifestsWithDeadTargets_AndReturnsCount()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "orphan-a.md"), "# A\n\nFirst anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "orphan-b.md"), "# B\n\nSecond anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "orphan-c.md"), "# C\n\nThird anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "orphan-d.md"), "# D\n\nFourth anchored line.\n");
+
+        var sink = new RecordingEventSink();
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir }, sink);
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var a = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "orphan-a.md", Quote = "First anchored line.", Body = "A pending on a dead target." });
+        var b = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "orphan-b.md", Quote = "Second anchored line.", Body = "B pending on a live target." });
+        var c = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "orphan-c.md", Quote = "Third anchored line.", Body = "C headless." });
+        var d = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "orphan-d.md", Quote = "Fourth anchored line.", Body = "D replied before the target died." });
+
+        // A: dead target (not in the live set) -> must revert.
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [a.Thread.Id], TargetPtySessionId = "pty_dead01" });
+        // B: live target -> must stay pending.
+        var liveBatch = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [b.Thread.Id], TargetPtySessionId = "pty_live01" });
+        // C: headless (no PTY target) -> must stay pending, never touched.
+        var headlessBatch = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [c.Thread.Id] });
+        // D: dead target but the agent already replied -> Idle, not reverted, not counted.
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [d.Thread.Id], TargetPtySessionId = "pty_dead02" });
+        await svc.AddCommentAsync(vault.VaultId, d.Thread.Id, new() { AuthorRole = AuthorRole.Agent, AuthorName = "omp", Body = "Answered." });
+
+        // A corrupt manifest in the batches dir must not wedge the sweep.
+        var batchesDir = ParleyPaths.GetBatchesDirectory(vault.VaultId, appDataDir);
+        Directory.CreateDirectory(batchesDir);
+        await File.WriteAllTextAsync(Path.Combine(batchesDir, "bat_corrupt.json"), "{ not json");
+
+        sink.Events.Clear();
+        var liveSessionIds = new HashSet<string>(StringComparer.Ordinal) { "pty_live01" };
+        var revertedCount = await svc.RevertOrphanedPendingThreadsAsync(vault.VaultId, liveSessionIds);
+
+        // Only A reverted.
+        Assert.Equal(1, revertedCount);
+
+        var aAfter = (await svc.GetThreadByIdAsync(vault.VaultId, a.Thread.Id))!;
+        Assert.Equal(PendingState.Draft, aAfter.Thread.PendingState);
+        Assert.Null(aAfter.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Draft, aAfter.Thread.Messages[0].DeliveryState);
+
+        var bAfter = (await svc.GetThreadByIdAsync(vault.VaultId, b.Thread.Id))!;
+        Assert.Equal(PendingState.PendingAgent, bAfter.Thread.PendingState);
+        Assert.Equal(liveBatch.BatchId, bAfter.Thread.ActiveBatchId);
+
+        var cAfter = (await svc.GetThreadByIdAsync(vault.VaultId, c.Thread.Id))!;
+        Assert.Equal(PendingState.PendingAgent, cAfter.Thread.PendingState);
+        Assert.Equal(headlessBatch.BatchId, cAfter.Thread.ActiveBatchId);
+
+        var dAfter = (await svc.GetThreadByIdAsync(vault.VaultId, d.Thread.Id))!;
+        Assert.Equal(PendingState.Idle, dAfter.Thread.PendingState);
+        Assert.Null(dAfter.Thread.ActiveBatchId);
+
+        var updatedEvents = sink.Events.Where(e => e.EventName == "thread.updated").ToList();
+        Assert.Contains(updatedEvents, e => e.ThreadId == a.Thread.Id);
+        Assert.DoesNotContain(updatedEvents, e => e.ThreadId == b.Thread.Id);
+        Assert.DoesNotContain(updatedEvents, e => e.ThreadId == c.Thread.Id);
+        Assert.DoesNotContain(updatedEvents, e => e.ThreadId == d.Thread.Id);
+    }
+
     private static CommentThread MakeThread(string id, DateTimeOffset ts, ThreadAnchor anchor) => new()
     {
         Id = id,
@@ -463,4 +675,12 @@ public sealed class ParleyCoreTests : IDisposable
         Anchor = anchor,
         Messages = [new() { Id = "msg_" + id, Role = AuthorRole.User, AuthorName = "u", Body = "b", DeliveryState = DeliveryState.Draft, CreatedAt = ts }]
     };
+
+    private sealed class RecordingEventSink : IDomainEventSink
+    {
+        public List<(string EventName, string? FilePath, string? ThreadId)> Events { get; } = [];
+
+        public void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null, byte[]? payload = null)
+            => Events.Add((eventName, filePath, threadId));
+    }
 }

@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Notice, type App, type PluginManifest } from "obsidian";
+// The real obsidian.d.ts declares no TFile constructor; use the mock's typed
+// class directly. The vitest alias resolves "obsidian" to this same module,
+// so instance identity matches what main.tsx's `instanceof TFile` sees.
+import { TFile } from "./obsidianMock";
 import { ParleyDaemonClient } from "../src/daemon/client";
 import type { ParleyEventSocketOptions } from "../src/daemon/events";
 import ParleyPlugin from "../src/main";
-import type { CommentThread, FileThreadsDocumentDto, PtySessionInfoDto } from "../src/protocol";
+import type { CommentThread, FileThreadsDocumentDto, PtySessionInfoDto, ReviewBatchManifestDto } from "../src/protocol";
 
 const { eventSockets } = vi.hoisted(() => ({
   eventSockets: [] as Array<{ options: ParleyEventSocketOptions; stopped: boolean }>,
@@ -58,6 +62,8 @@ function makeClient() {
     getFileThreadsDocument: vi.fn(),
     createThreadSummary: vi.fn(),
     createBatch: vi.fn(),
+    unsendThread: vi.fn(),
+    getBatch: vi.fn(),
     wsProtocols: [],
     buildEventsWsUrl: vi.fn().mockReturnValue("ws://events"),
   };
@@ -227,6 +233,42 @@ describe("draft comment editing and thread batch send", () => {
       file_sha256: null,
       updated_at: "2026-01-01T00:00:00Z",
       threads,
+    };
+  }
+
+  function sentMessage(body: string) {
+    return {
+      id: "cmt_1",
+      role: "user" as const,
+      author_name: "me",
+      body,
+      delivery_state: "sent" as const,
+      batch_id: "batch_1",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+  }
+
+  function pendingThread(overrides: Partial<CommentThread> = {}): CommentThread {
+    return draftThread({
+      pending_state: "pending_agent",
+      active_batch_id: "batch_1",
+      messages: [sentMessage("original")],
+      ...overrides,
+    });
+  }
+
+  function batchManifest(
+    overrides: Partial<ReviewBatchManifestDto> = {},
+  ): ReviewBatchManifestDto {
+    return {
+      batch_id: "batch_1",
+      vault_id: "v_test",
+      vault_root: "C:/vault",
+      target_pty_session_id: null,
+      handoff_prompt: "handoff",
+      created_at_utc: "2026-01-01T00:00:00Z",
+      items: [],
+      ...overrides,
     };
   }
 
@@ -477,6 +519,262 @@ describe("draft comment editing and thread batch send", () => {
       expect(
         messages.some((m) => m.includes("Send failed") && m.includes("pty_session_not_running")),
       ).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("unsendThread POSTs the unsend route and stays silent on success", async () => {
+    const client = makeClient();
+    client.unsendThread.mockResolvedValue(summaryOf(draftThread()));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      await plugin.unsendThread("thr_a");
+      expect(client.unsendThread).toHaveBeenCalledWith("v_test", "thr_a");
+      expect(mockNotices.instances).toHaveLength(0);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("unsendThread surfaces a Notice when the daemon rejects", async () => {
+    const client = makeClient();
+    client.unsendThread.mockRejectedValue(
+      new Error("Parley daemon POST /v1/vaults/v_test/threads/thr_a/unsend failed (409): not_pending"),
+    );
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      await plugin.unsendThread("thr_a");
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("Unsend failed") && m.includes("not_pending"))).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("resendThread unsends then re-dispatches to the batch's live session", async () => {
+    const client = makeClient();
+    client.createPtySession.mockResolvedValue(session("one"));
+    client.unsendThread.mockResolvedValue(summaryOf(draftThread()));
+    client.getBatch.mockResolvedValue(batchManifest({ target_pty_session_id: "one" }));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      await plugin.spawnSession();
+      plugin.store.getState().upsertThread(filePath, pendingThread());
+
+      await plugin.resendThread("thr_a");
+
+      expect(client.unsendThread).toHaveBeenCalledWith("v_test", "thr_a");
+      expect(client.getBatch).toHaveBeenCalledWith("v_test", "batch_1");
+      // Resend re-dispatches to the original target with auto-submit on.
+      expect(client.createBatch).toHaveBeenCalledWith("v_test", ["thr_a"], "one", true);
+      expect(mockNotices.instances.some((n) => String(n.message).includes("No live terminal"))).toBe(false);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("resendThread spawns a fresh terminal when the batch's terminal is gone", async () => {
+    const client = makeClient();
+    client.unsendThread.mockResolvedValue(summaryOf(draftThread()));
+    client.getBatch.mockResolvedValue(batchManifest({ target_pty_session_id: "dead" }));
+    client.createPtySession.mockResolvedValue(session("fresh"));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().upsertThread(filePath, pendingThread());
+
+      await plugin.resendThread("thr_a");
+
+      expect(client.unsendThread).toHaveBeenCalledWith("v_test", "thr_a");
+      expect(client.getBatch).toHaveBeenCalledWith("v_test", "batch_1");
+      // Dead target: spawn a fresh terminal from the default preset and resend there.
+      expect(client.createPtySession).toHaveBeenCalledTimes(1);
+      expect(client.createBatch).toHaveBeenCalledWith("v_test", ["thr_a"], "fresh", true);
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("Original terminal is gone"))).toBe(true);
+      expect(messages.some((m) => m.includes("No live terminal"))).toBe(false);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("resendThread falls back to a fresh terminal when the batch record is unreachable", async () => {
+    const client = makeClient();
+    client.unsendThread.mockResolvedValue(summaryOf(draftThread()));
+    client.getBatch.mockRejectedValue(
+      new Error("Parley daemon GET /v1/vaults/v_test/batches/batch_1 failed (404): batch_not_found"),
+    );
+    client.createPtySession.mockResolvedValue(session("fresh"));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().upsertThread(filePath, pendingThread());
+
+      await plugin.resendThread("thr_a");
+
+      expect(client.unsendThread).toHaveBeenCalledWith("v_test", "thr_a");
+      expect(client.getBatch).toHaveBeenCalledWith("v_test", "batch_1");
+      expect(client.createPtySession).toHaveBeenCalledTimes(1);
+      expect(client.createBatch).toHaveBeenCalledWith("v_test", ["thr_a"], "fresh", true);
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("batch record was unreachable"))).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("resendThread bails when the unsend fails", async () => {
+    const client = makeClient();
+    client.unsendThread.mockRejectedValue(
+      new Error("Parley daemon POST /v1/vaults/v_test/threads/thr_a/unsend failed (409): not_pending"),
+    );
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().upsertThread(filePath, pendingThread());
+
+      await plugin.resendThread("thr_a");
+
+      expect(client.getBatch).not.toHaveBeenCalled();
+      expect(client.createPtySession).not.toHaveBeenCalled();
+      expect(client.createBatch).not.toHaveBeenCalled();
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("Unsend failed"))).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("resendThread guards non-pending threads without calling the daemon", async () => {
+    const client = makeClient();
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().upsertThread(filePath, draftThread());
+
+      await plugin.resendThread("thr_a");
+
+      expect(client.unsendThread).not.toHaveBeenCalled();
+      expect(client.getBatch).not.toHaveBeenCalled();
+      expect(client.createBatch).not.toHaveBeenCalled();
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("Only pending threads"))).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+});
+
+describe("jumpToThread anchor navigation", () => {
+  const filePath = "notes/a.md";
+
+  function threadWithAnchor(anchor: CommentThread["anchor"]): CommentThread {
+    return {
+      id: "thr_a",
+      status: "open",
+      pending_state: "idle",
+      active_batch_id: null,
+      unread: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      resolved_at: null,
+      anchor,
+      messages: [],
+      suggestion: null,
+    };
+  }
+
+  function textAnchor(startLine: number, endLine: number): CommentThread["anchor"] {
+    return {
+      kind: "markdown_text",
+      status: "attached",
+      exact: "x",
+      current_text: "x",
+      prefix: "",
+      suffix: "",
+      start_line: startLine,
+      end_line: endLine,
+      start_offset: 0,
+      end_offset: 1,
+    };
+  }
+
+  interface EditorMock {
+    setCursor: (...args: unknown[]) => void;
+    scrollIntoView: (...args: unknown[]) => void;
+    focus: (...args: unknown[]) => void;
+  }
+
+  function makePlugin(
+    editor: EditorMock,
+    file: TFile | null,
+    openFile: (...args: unknown[]) => Promise<unknown>,
+  ) {
+    const app = {
+      vault: { getAbstractFileByPath: (p: string) => (p === filePath ? file : null) },
+      workspace: {
+        getLeaf: () => ({ openFile }),
+        getActiveViewOfType: () => ({ editor }),
+      },
+    } as unknown as App;
+    return new ParleyPlugin(app, {} as PluginManifest);
+  }
+
+  function makeEditor() {
+    return { setCursor: vi.fn(), scrollIntoView: vi.fn(), focus: vi.fn() };
+  }
+
+  beforeEach(() => {
+    mockNotices.instances.length = 0;
+  });
+
+  it("opens the file, selects the thread, and scrolls the anchored range into view", async () => {
+    const editor = makeEditor();
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const plugin = makePlugin(editor, new TFile(filePath), openFile);
+    try {
+      await plugin.jumpToThread(filePath, threadWithAnchor(textAnchor(5, 7)));
+      expect(openFile).toHaveBeenCalledTimes(1);
+      expect(plugin.store.getState().selectedThreadId).toBe("thr_a");
+      expect(editor.setCursor).toHaveBeenCalledWith({ line: 4, ch: 0 });
+      expect(editor.scrollIntoView).toHaveBeenCalledWith(
+        { from: { line: 4, ch: 0 }, to: { line: 6, ch: 0 } },
+        true,
+      );
+      expect(editor.focus).toHaveBeenCalledTimes(1);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("opens the file without scrolling for anchors without line coordinates", async () => {
+    const editor = makeEditor();
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const plugin = makePlugin(editor, new TFile(filePath), openFile);
+    try {
+      await plugin.jumpToThread(filePath, threadWithAnchor({ kind: "file", status: "attached" }));
+      expect(openFile).toHaveBeenCalledTimes(1);
+      expect(plugin.store.getState().selectedThreadId).toBe("thr_a");
+      expect(editor.setCursor).not.toHaveBeenCalled();
+      expect(editor.scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("notices and does not open when the anchored file is missing", async () => {
+    const editor = makeEditor();
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const plugin = makePlugin(editor, null, openFile);
+    try {
+      await plugin.jumpToThread(filePath, threadWithAnchor(textAnchor(1, 1)));
+      expect(openFile).not.toHaveBeenCalled();
+      const messages = mockNotices.instances.map((n) => String(n.message));
+      expect(messages.some((m) => m.includes("File not found"))).toBe(true);
     } finally {
       plugin.onunload();
     }
