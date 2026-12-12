@@ -35,11 +35,16 @@ public sealed class ParleyMcpEventMonitor : IAsyncDisposable
     private readonly ConcurrentDictionary<string, McpServer> resourceSubscriptions = new(StringComparer.Ordinal);
     private readonly Lock latestLock = new();
     private BatchDispatchedPayload? latestBatch;
-    // Both generation counters are guarded by latestLock. connectionGeneration increments on every
-    // "hello" (i.e. every WS connection / daemon incarnation); a batch recorded before the current
-    // connection's hello is considered stale for GetRecentLatestBatch().
-    private int connectionGeneration;
-    private int latestBatchGeneration;
+    // Guarded by latestLock. recentBatches is a small oldest-first ring of batches recorded on the
+    // CURRENT daemon incarnation, consumed by wait_for_batch so a repeated call blocks for the next
+    // dispatch instead of re-serving the same batch (BUG-11). latestBatch stays intact for the
+    // parley://vault/batches/latest resource. currentInstanceId tracks the incarnation: a hello from
+    // a different instance_id means the daemon restarted (new seq ring/batch history), so the ring is
+    // cleared — while a same-daemon reconnect keeps unconsumed batches, because StreamEventsAsync
+    // replays with since_seq=lastSeq and would otherwise skip them (MIN-CLI-2).
+    private readonly List<BatchDispatchedPayload> recentBatches = [];
+    private const int MaxRecentBatches = 16;
+    private string? currentInstanceId;
     private Task? loopTask;
     private int disposed;
 
@@ -64,16 +69,55 @@ public sealed class ParleyMcpEventMonitor : IAsyncDisposable
     }
 
     /// <summary>
-    /// Returns the most recently dispatched batch if it was recorded on the current event-stream
-    /// connection (i.e. since the last "hello"). WaitForBatchAsync uses this to close the window
-    /// between EnsureConnectedAsync and SubscribeEvents, where a dispatch is processed by the pump
-    /// before the waiter channel is registered and would otherwise be lost.
+    /// Returns the oldest unconsumed batch matching the headless filter and removes it from the
+    /// recent-batch ring. WaitForBatchAsync uses this to close the window between
+    /// EnsureConnectedAsync and SubscribeEvents (a dispatch processed by the pump before the waiter
+    /// channel is registered would otherwise be lost) AND so a repeated wait_for_batch call blocks
+    /// for the next dispatch instead of re-serving the same batch (BUG-11). Only batches recorded on
+    /// the current daemon incarnation are present — the ring is cleared on an instance_id change.
     /// </summary>
-    public BatchDispatchedPayload? GetRecentLatestBatch()
+    public BatchDispatchedPayload? TryConsumeRecentBatch(bool headlessOnly)
     {
         lock (latestLock)
         {
-            return latestBatchGeneration == connectionGeneration ? latestBatch : null;
+            for (var i = 0; i < recentBatches.Count; i++)
+            {
+                var candidate = recentBatches[i];
+
+                if (headlessOnly && !string.IsNullOrWhiteSpace(candidate.TargetPtySessionId))
+                {
+                    continue;
+                }
+
+                recentBatches.RemoveAt(i);
+                return candidate;
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Marks a batch delivered through the live subscription as consumed so a later wait_for_batch
+    /// catch-up does not re-serve it (BUG-11). No-op when the batch is not in the ring (already
+    /// consumed or evicted).
+    /// </summary>
+    public void MarkBatchConsumed(string batchId)
+    {
+        if (string.IsNullOrWhiteSpace(batchId))
+        {
+            return;
+        }
+
+        lock (latestLock)
+        {
+            for (var i = recentBatches.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(recentBatches[i].BatchId, batchId, StringComparison.Ordinal))
+                {
+                    recentBatches.RemoveAt(i);
+                }
+            }
         }
     }
 
@@ -204,9 +248,28 @@ public sealed class ParleyMcpEventMonitor : IAsyncDisposable
 
                         if (string.Equals(envelope.Event, "hello", StringComparison.Ordinal))
                         {
+                            string? instanceId = null;
+
+                            if (envelope.Payload is { ValueKind: JsonValueKind.Object } helloPayload)
+                            {
+                                instanceId = helloPayload.TryGetProperty("instance_id", out var iid) && iid.ValueKind == JsonValueKind.String
+                                    ? iid.GetString()
+                                    : null;
+                            }
+
                             lock (latestLock)
                             {
-                                connectionGeneration++;
+                                // Incarnation tracking (MIN-CLI-2): a hello from a DIFFERENT instance_id
+                                // means the daemon restarted — its seq ring and batch history are gone, so
+                                // unconsumed recent batches from the previous incarnation are stale and must
+                                // not be re-served. A reconnect to the SAME instance keeps them: the stream
+                                // resumes with since_seq=lastSeq, which skips already-covered events, so the
+                                // ring is the only place they survive.
+                                if (!string.IsNullOrEmpty(instanceId) && !string.Equals(instanceId, currentInstanceId, StringComparison.Ordinal))
+                                {
+                                    currentInstanceId = instanceId;
+                                    recentBatches.Clear();
+                                }
                             }
 
                             firstHelloTcs.TrySetResult(true);
@@ -222,7 +285,12 @@ public sealed class ParleyMcpEventMonitor : IAsyncDisposable
                                 lock (latestLock)
                                 {
                                     latestBatch = batchPayload;
-                                    latestBatchGeneration = connectionGeneration;
+                                    recentBatches.Add(batchPayload);
+
+                                    while (recentBatches.Count > MaxRecentBatches)
+                                    {
+                                        recentBatches.RemoveAt(0);
+                                    }
                                 }
 
                                 await NotifyLatestBatchSubscribersAsync(ct).ConfigureAwait(false);

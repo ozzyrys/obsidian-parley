@@ -507,7 +507,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
     }
 
     [McpServerTool(Name = "wait_for_batch", ReadOnly = true)]
-    [Description("Block on the live vault event stream until the next review batch is dispatched by the user in Obsidian, then return the full batch manifest. Returns immediately if a batch was already dispatched since this server connected.")]
+    [Description("Block on the live vault event stream until the next review batch is dispatched by the user in Obsidian, then return the full batch manifest. Each dispatched batch is returned to at most one waiter; subsequent calls block until the next dispatch.")]
     public async Task<string> WaitForBatchAsync(
         [AIParameterName("headless_only"), Description("When true, ignore batches targeted at a specific terminal PTY session and only return headless batches.")] bool headlessOnly = true,
         [AIParameterName("context_lines"), Description("Surrounding lines of markdown context before and after each anchor (0..200).")] int contextLines = 8,
@@ -520,9 +520,13 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             using var sub = Monitor.SubscribeEvents();
 
             // Close the window between EnsureConnectedAsync and SubscribeEvents: a dispatch processed
-            // by the pump in that gap never reaches our channel, but it is recorded as LatestBatch
-            // on this connection.
-            if (Monitor.GetRecentLatestBatch() is { } recent && (!headlessOnly || string.IsNullOrWhiteSpace(recent.TargetPtySessionId)))
+            // by the pump in that gap never reaches our channel, but it is recorded in the monitor's
+            // recent-batch ring. Consuming it here also ensures a REPEATED wait_for_batch call blocks
+            // for the next dispatch instead of re-serving the same batch (BUG-11). Unlike the live path
+            // (which marks a batch consumed only after a successful fetch), this remove-on-read drops
+            // the ring entry even if the fetch fails; the threads stay PendingAgent and a later
+            // wait_for_batch or dispatch recovers them.
+            if (Monitor.TryConsumeRecentBatch(headlessOnly) is { } recent)
             {
                 var earlyManifest = await Client.GetBatchAsync(VaultId, recent.BatchId, clamped, ct).ConfigureAwait(false);
                 return JsonSerializer.Serialize(earlyManifest, ParleyJsonContext.Default.ReviewBatchManifest);
@@ -550,6 +554,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
                     }
 
                     var manifest = await Client.GetBatchAsync(VaultId, payload.BatchId, clamped, ct).ConfigureAwait(false);
+                    Monitor.MarkBatchConsumed(payload.BatchId);
                     return JsonSerializer.Serialize(manifest, ParleyJsonContext.Default.ReviewBatchManifest);
                 }
 
@@ -561,6 +566,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
                     {
                         continue;
                     }
+                    Monitor.MarkBatchConsumed(envelope.BatchId);
 
                     return JsonSerializer.Serialize(manifest, ParleyJsonContext.Default.ReviewBatchManifest);
                 }
@@ -580,7 +586,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         {
             current = await Client.GetThreadAsync(VaultId, targetThreadId, contextLines: 8, ct).ConfigureAwait(false);
         }
-        catch (ParleyException pex) when (string.Equals(pex.Code, "not_found", StringComparison.Ordinal) || string.Equals(pex.Code, "thread_not_found", StringComparison.Ordinal))
+        catch (ParleyException pex) when (IsThreadNotFound(pex))
         {
             return new()
             {
@@ -650,7 +656,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         {
             current = await Client.GetThreadAsync(VaultId, entry.ThreadId, contextLines: 0, ct).ConfigureAwait(false);
         }
-        catch (ParleyException pex) when (string.Equals(pex.Code, "not_found", StringComparison.Ordinal) || string.Equals(pex.Code, "thread_not_found", StringComparison.Ordinal))
+        catch (ParleyException pex) when (IsThreadNotFound(pex))
         {
             entry.Outcome = new()
             {
@@ -727,6 +733,11 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
 
     private static ThreadAnchor? ParseExplicitAnchor(string? elementsRaw, string? regionRaw)
     {
+        if (!string.IsNullOrWhiteSpace(elementsRaw) && !string.IsNullOrWhiteSpace(regionRaw))
+        {
+            throw new ParleyValidationException("Parameters 'elements' and 'region' are mutually exclusive; specify at most one anchor source.");
+        }
+
         if (!string.IsNullOrWhiteSpace(elementsRaw))
         {
             var ids = elementsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -769,6 +780,16 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
 
         return null;
     }
+
+    /// <summary>
+    /// Thread-scoped 404 standardization (§9.3-4d): the daemon returns 'thread_not_found' for
+    /// thread-scoped lookups; 'not_found' is still accepted because older daemons (and some
+    /// vault/file-scoped paths) may surface it for the same condition. Keeping both accepted here
+    /// is deliberate — do not regress it to a single code.
+    /// </summary>
+    private static bool IsThreadNotFound(ParleyException pex)
+        => string.Equals(pex.Code, "thread_not_found", StringComparison.Ordinal) ||
+           string.Equals(pex.Code, "not_found", StringComparison.Ordinal);
 
     private static async Task<string> InvokeDaemonAsync(Func<Task<string>> action)
     {

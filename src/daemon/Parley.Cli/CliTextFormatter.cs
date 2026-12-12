@@ -85,21 +85,13 @@ internal static class CliTextFormatter
                     var endLine = contextEndLine ?? (startLine + rawLines.Length - 1);
                     writer.WriteLine($"Surrounding Context (lines {startLine}-{endLine}):");
 
-                    var alreadyFormatted = rawLines.Length > 0 &&
-                                           (rawLines[0].Contains(" | ", StringComparison.Ordinal) || rawLines[0].StartsWith(">>", StringComparison.Ordinal));
-
+                    // The daemon always formats SurroundingContext as "marker + line number + ' | ' + text"
+                    // (ParleyWorkspaceService.ExtractNumberedContextSnippet), so lines are written verbatim.
+                    // The former "already formatted" heuristic was unreachable for real data and could
+                    // misfire on unformatted content whose first line contains " | " (NIT-CLI-4).
                     for (var idx = 0; idx < rawLines.Length; idx++)
                     {
-                        if (alreadyFormatted)
-                        {
-                            writer.WriteLine(rawLines[idx]);
-                        }
-                        else
-                        {
-                            var lineNo = startLine + idx;
-                            var marker = (lineNo >= md.StartLine && lineNo <= md.EndLine) ? ">>" : "  ";
-                            writer.WriteLine($"{marker} {lineNo,3} | {rawLines[idx]}");
-                        }
+                        writer.WriteLine(rawLines[idx]);
                     }
                 }
 

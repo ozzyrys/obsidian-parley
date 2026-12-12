@@ -20,6 +20,10 @@ public static class WatchRunner
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
 
+        // PumpEventsAsync writes diagnostics concurrently with the consumer loop (and exec-child
+        // stderr forwarding), so serialize the writer before threading it down (MIN-CLI-3).
+        stderr = TextWriter.Synchronized(stderr);
+
         string? vaultArg = null;
         var autoClaim = false;
         var explicitJson = false;
@@ -101,6 +105,7 @@ public static class WatchRunner
             autoClaim,
             once,
             onConnectedCallback,
+            stderr,
             queue.Writer,
             linkedCts.Token);
 
@@ -167,7 +172,7 @@ public static class WatchRunner
         return exitCode;
     }
 
-    private static async Task PumpEventsAsync(DaemonClient client, string vaultId, long? initialSinceSeq, bool autoClaim, bool once, Action<long>? onConnectedCallback, ChannelWriter<BatchDispatchedPayload> writer, CancellationToken ct)
+    private static async Task PumpEventsAsync(DaemonClient client, string vaultId, long? initialSinceSeq, bool autoClaim, bool once, Action<long>? onConnectedCallback, TextWriter stderr, ChannelWriter<BatchDispatchedPayload> writer, CancellationToken ct)
     {
         HashSet<string> seenSet = new(StringComparer.Ordinal);
         Queue<string> seenOrder = [];
@@ -193,7 +198,7 @@ public static class WatchRunner
                     continue;
                 }
 
-                var payload = await ResolveBatchPayloadAsync(client, vaultId, envelope, ct).ConfigureAwait(false);
+                var payload = await ResolveBatchPayloadAsync(client, vaultId, envelope, stderr, ct).ConfigureAwait(false);
 
                 if (payload is null)
                 {
@@ -235,7 +240,7 @@ public static class WatchRunner
         }
     }
 
-    private static async Task<BatchDispatchedPayload?> ResolveBatchPayloadAsync(DaemonClient client, string vaultId, DomainEventEnvelope envelope, CancellationToken ct)
+    private static async Task<BatchDispatchedPayload?> ResolveBatchPayloadAsync(DaemonClient client, string vaultId, DomainEventEnvelope envelope, TextWriter stderr, CancellationToken ct)
     {
         if (envelope.Payload is { ValueKind: JsonValueKind.Object } payloadElement)
         {
@@ -265,7 +270,8 @@ public static class WatchRunner
         {
             // The batch may have been pruned between dispatch and replay — skip it instead of
             // faulting the whole event pump.
-            await Console.Error.WriteLineAsync($"watch: skipping batch {envelope.BatchId}: manifest unavailable ({ex.Message})");
+            await stderr.WriteLineAsync($"watch: skipping batch {envelope.BatchId}: manifest unavailable ({ex.Message})").ConfigureAwait(false);
+            await stderr.FlushAsync().ConfigureAwait(false);
             return null;
         }
 
@@ -289,8 +295,9 @@ public static class WatchRunner
         var psi = CreateShellProcessStartInfo(command, workingDirectory);
         psi.Environment["PARLEY_BATCH_ID"] = batch.BatchId;
         psi.Environment["PARLEY_VAULT_ID"] = vaultId;
-        psi.Environment["PARLEY_DAEMON_URL"] = client.BaseUri.ToString().TrimEnd('/');
-        psi.Environment["PARLEY_DAEMON_TOKEN"] = client.BearerToken;
+        var endpoint = client.Snapshot;
+        psi.Environment["PARLEY_DAEMON_URL"] = endpoint.BaseUri.ToString().TrimEnd('/');
+        psi.Environment["PARLEY_DAEMON_TOKEN"] = endpoint.BearerToken;
 
         var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         var currentPath = Environment.GetEnvironmentVariable("PATH");

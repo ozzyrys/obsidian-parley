@@ -8,6 +8,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using Parley.Cli;
 using Parley.Cli.Mcp;
+using Parley.Core;
 using Parley.Core.Models;
 using Parley.Core.Serialization;
 using Parley.Pty;
@@ -580,6 +581,583 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
         {
             await StopMcpPairAsync(cts, serverTask);
         }
+    }
+
+    [Fact]
+    public async Task WaitForBatch_SecondCall_BlocksUntilNextDispatch()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        const string sentence = "The lease expires after 30 seconds.";
+        await File.WriteAllTextAsync(Path.Combine(vaultRoot, "notes.md"), "# Notes\n\n" + sentence + "\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultRoot, "notes2.md"), "# Notes 2\n\nRetries use fixed 100ms intervals.\n");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        Task? serverTask = null;
+
+        try
+        {
+            (serverTask, var mcpClient) = await StartMcpPairAsync(cts.Token, CreateCliOptions());
+
+            await using (mcpClient)
+            {
+                // Dispatch the first batch BEFORE the first wait call so the tool's catch-up
+                // path (not the live channel) is what delivers it.
+                var thread1 = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/threads",
+                    new()
+                    {
+                        FilePath = "notes.md",
+                        Quote = sentence,
+                        Body = "Draft 1.",
+                        AuthorRole = AuthorRole.User,
+                        AuthorName = "alice",
+                        PendingState = PendingState.Draft
+                    },
+                    ParleyJsonContext.Compact.CreateThreadRequest,
+                    ParleyJsonContext.Default.ThreadSummaryDto);
+
+                var manifest1 = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/batches",
+                    new() { ThreadIds = [thread1.Thread.Id], AutoSubmit = false },
+                    ParleyJsonContext.Compact.CreateBatchRequest,
+                    ParleyJsonContext.Default.ReviewBatchManifest);
+
+                // Determinism (review P3): wait until the monitor's pump has processed the dispatch
+                // (the LatestBatch resource reflects batch1), so the first wait_for_batch call hits
+                // the catch-up path with batch1 already in the ring. A null since_seq subscription
+                // gets no backlog replay, so without this the monitor must happen to connect before
+                // the dispatch lands.
+                await WaitUntilLatestBatchResourceAsync(mcpClient, manifest1.BatchId, cts.Token);
+
+                Dictionary<string, object?> args = new();
+                var wait1 = mcpClient.CallToolAsync("wait_for_batch", args, cancellationToken: cts.Token).AsTask();
+                var arrived1 = await Task.WhenAny(wait1, Task.Delay(TimeSpan.FromSeconds(15), cts.Token));
+                Assert.True(ReferenceEquals(arrived1, wait1), "wait_for_batch #1 did not observe the first batch.");
+
+                var result1 = await wait1;
+                Assert.False(result1.IsError == true);
+                var block1 = Assert.IsType<TextContentBlock>(Assert.Single(result1.Content));
+                var parsed1 = JsonSerializer.Deserialize(block1.Text, ParleyJsonContext.Default.ReviewBatchManifest);
+                Assert.NotNull(parsed1);
+                Assert.Equal(manifest1.BatchId, parsed1!.BatchId);
+
+                // BUG-11: the second call must not re-serve the consumed batch — it must block.
+                var wait2 = mcpClient.CallToolAsync("wait_for_batch", args, cancellationToken: cts.Token).AsTask();
+                var premature = Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None);
+                var outcome2 = await Task.WhenAny(wait2, premature);
+                Assert.True(
+                    ReferenceEquals(outcome2, premature),
+                    "wait_for_batch #2 re-served the consumed batch instead of blocking.");
+                Assert.False(wait2.IsCompleted, "wait_for_batch #2 completed without a new dispatch.");
+
+                // A second dispatch must wake the blocked call and return the NEW batch.
+                var thread2 = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/threads",
+                    new()
+                    {
+                        FilePath = "notes2.md",
+                        Quote = "Retries use fixed 100ms intervals.",
+                        Body = "Draft 2.",
+                        AuthorRole = AuthorRole.User,
+                        AuthorName = "alice",
+                        PendingState = PendingState.Draft
+                    },
+                    ParleyJsonContext.Compact.CreateThreadRequest,
+                    ParleyJsonContext.Default.ThreadSummaryDto);
+
+                var manifest2 = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/batches",
+                    new() { ThreadIds = [thread2.Thread.Id], AutoSubmit = false },
+                    ParleyJsonContext.Compact.CreateBatchRequest,
+                    ParleyJsonContext.Default.ReviewBatchManifest);
+
+                var arrived2 = await Task.WhenAny(wait2, Task.Delay(TimeSpan.FromSeconds(15), cts.Token));
+                Assert.True(ReferenceEquals(arrived2, wait2), "wait_for_batch #2 did not observe the second batch.");
+
+                var result2 = await wait2;
+                Assert.False(result2.IsError == true);
+                var block2 = Assert.IsType<TextContentBlock>(Assert.Single(result2.Content));
+                var parsed2 = JsonSerializer.Deserialize(block2.Text, ParleyJsonContext.Default.ReviewBatchManifest);
+                Assert.NotNull(parsed2);
+                Assert.Equal(manifest2.BatchId, parsed2!.BatchId);
+            }
+        }
+        finally
+        {
+            await StopMcpPairAsync(cts, serverTask);
+        }
+    }
+
+    [Fact]
+    public async Task WaitForBatch_HeadlessBatchSurvivesPtyTargetedDispatch()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        const string sentence = "The lease expires after 30 seconds.";
+        await File.WriteAllTextAsync(Path.Combine(vaultRoot, "notes.md"), "# Notes\n\n" + sentence + "\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultRoot, "notes2.md"), "# Notes 2\n\nRetries use fixed 100ms intervals.\n");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        Task? serverTask = null;
+
+        try
+        {
+            (serverTask, var mcpClient) = await StartMcpPairAsync(cts.Token, CreateCliOptions());
+
+            await using (mcpClient)
+            {
+                // Headless batch first; the monitor records it in its recent-batch ring.
+                var threadHeadless = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/threads",
+                    new()
+                    {
+                        FilePath = "notes.md",
+                        Quote = sentence,
+                        Body = "Draft 1.",
+                        AuthorRole = AuthorRole.User,
+                        AuthorName = "alice",
+                        PendingState = PendingState.Draft
+                    },
+                    ParleyJsonContext.Compact.CreateThreadRequest,
+                    ParleyJsonContext.Default.ThreadSummaryDto);
+
+                var manifestHeadless = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/batches",
+                    new() { ThreadIds = [threadHeadless.Thread.Id], AutoSubmit = false },
+                    ParleyJsonContext.Compact.CreateBatchRequest,
+                    ParleyJsonContext.Default.ReviewBatchManifest);
+
+                await WaitUntilLatestBatchResourceAsync(mcpClient, manifestHeadless.BatchId, cts.Token);
+
+                // PTY-targeted batch next. This overwrites LatestBatch (the single-slot MCP
+                // resource) but must NOT evict the unconsumed headless batch from the monitor's
+                // recent-batch ring (BUG-11 sub-case).
+                var threadPty = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/threads",
+                    new()
+                    {
+                        FilePath = "notes2.md",
+                        Quote = "Retries use fixed 100ms intervals.",
+                        Body = "Draft 2.",
+                        AuthorRole = AuthorRole.User,
+                        AuthorName = "alice",
+                        PendingState = PendingState.Draft
+                    },
+                    ParleyJsonContext.Compact.CreateThreadRequest,
+                    ParleyJsonContext.Default.ThreadSummaryDto);
+
+                // The server validates the target session is running, so register one first.
+                ptyManager.AddRunningSession("pty_headless_test", vault.VaultId, vaultRoot);
+
+                var manifestPty = await PostAuthedAsync(
+                    $"/v1/vaults/{vault.VaultId}/batches",
+                    new() { ThreadIds = [threadPty.Thread.Id], AutoSubmit = false, TargetPtySessionId = "pty_headless_test" },
+                    ParleyJsonContext.Compact.CreateBatchRequest,
+                    ParleyJsonContext.Default.ReviewBatchManifest);
+
+                await WaitUntilLatestBatchResourceAsync(mcpClient, manifestPty.BatchId, cts.Token);
+
+                // headless_only=true must return the SURVIVING headless batch — not block (the
+                // PTY batch is filtered out) and not re-serve anything else.
+                Dictionary<string, object?> args = new() { ["headless_only"] = true };
+                var waitTask = mcpClient.CallToolAsync("wait_for_batch", args, cancellationToken: cts.Token).AsTask();
+                var arrived = await Task.WhenAny(waitTask, Task.Delay(TimeSpan.FromSeconds(10), cts.Token));
+                Assert.True(ReferenceEquals(arrived, waitTask), "wait_for_batch did not return the surviving headless batch.");
+
+                var result = await waitTask;
+                Assert.False(result.IsError == true);
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var parsed = JsonSerializer.Deserialize(block.Text, ParleyJsonContext.Default.ReviewBatchManifest);
+                Assert.NotNull(parsed);
+                Assert.Equal(manifestHeadless.BatchId, parsed!.BatchId);
+            }
+        }
+        finally
+        {
+            await StopMcpPairAsync(cts, serverTask);
+        }
+    }
+
+    [Fact]
+    public async Task Monitor_DaemonRestart_InvalidatesStaleUnconsumedBatches()
+    {
+        // Isolated appDataRoot so this test's daemon restart does not interact with the
+        // class-level server (which holds runtime.lock in the shared appDataRoot).
+        var restartAppData = Path.Combine(tempRoot, "restart-appdata");
+        var restartVault = Path.Combine(tempRoot, "restart-vault");
+        Directory.CreateDirectory(restartAppData);
+        Directory.CreateDirectory(restartVault);
+        Directory.CreateDirectory(Path.Combine(restartVault, ".obsidian"));
+        await File.WriteAllTextAsync(
+            Path.Combine(restartVault, "notes.md"),
+            "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        ParleyServerOptions MakeOptions() => new(AppDataRoot: restartAppData, Port: 0, FixedToken: null, IdleTimeout: TimeSpan.FromMinutes(10));
+
+        ParleyServerApp server1 = ParleyServerApp.Create(MakeOptions(), ptyManager: new FakePtyManager());
+        await server1.StartAsync();
+        var server1Disposed = false;
+        ParleyServerApp? server2 = null;
+
+        // No DaemonUrl/DaemonToken: the client must resolve via the lockfile so that
+        // RefreshEndpointAsync can re-resolve after the restart.
+        CliEnvironmentOptions cliOptions = new()
+        {
+            AppDataRoot = restartAppData,
+            WorkingDirectory = restartVault,
+            AllowAutoSpawnDaemon = false
+        };
+
+        try
+        {
+            var vault = await PostJsonToAsync(
+                server1.BaseUri, server1.BearerToken, "/v1/vaults/register",
+                new() { VaultPath = restartVault },
+                ParleyJsonContext.Compact.RegisterVaultRequest,
+                ParleyJsonContext.Default.VaultRegistrationEntry,
+                cts.Token);
+
+            using var daemonClient = await DaemonClient.ConnectAsync(cliOptions, cts.Token);
+            await using var monitor = new ParleyMcpEventMonitor(daemonClient, vault.VaultId);
+            monitor.Start();
+            await monitor.EnsureConnectedAsync(cts.Token);
+
+            // Incarnation 1: dispatch a headless batch; the monitor records it (unconsumed).
+            var thread1 = await PostJsonToAsync(
+                server1.BaseUri, server1.BearerToken, $"/v1/vaults/{vault.VaultId}/threads",
+                new()
+                {
+                    FilePath = "notes.md",
+                    Quote = "The lease expires after 30 seconds.",
+                    Body = "Draft 1.",
+                    AuthorRole = AuthorRole.User,
+                    AuthorName = "alice",
+                    PendingState = PendingState.Draft
+                },
+                ParleyJsonContext.Compact.CreateThreadRequest,
+                ParleyJsonContext.Default.ThreadSummaryDto,
+                cts.Token);
+
+            var batch1 = await PostJsonToAsync(
+                server1.BaseUri, server1.BearerToken, $"/v1/vaults/{vault.VaultId}/batches",
+                new() { ThreadIds = [thread1.Thread.Id], AutoSubmit = false },
+                ParleyJsonContext.Compact.CreateBatchRequest,
+                ParleyJsonContext.Default.ReviewBatchManifest,
+                cts.Token);
+
+            await WaitUntilAsync(
+                _ => Task.FromResult(monitor.LatestBatch is { } latest && string.Equals(latest.BatchId, batch1.BatchId, StringComparison.Ordinal)),
+                cts.Token);
+
+            // Daemon restart: stop incarnation 1, start incarnation 2 on the same appDataRoot
+            // (new port, new token, new instance_id).
+            await server1.DisposeAsync();
+            server1Disposed = true;
+
+            server2 = ParleyServerApp.Create(MakeOptions(), ptyManager: new FakePtyManager());
+            await server2.StartAsync();
+
+            // Incarnation 2: dispatch another headless batch against the new daemon.
+            var thread2 = await PostJsonToAsync(
+                server2.BaseUri, server2.BearerToken, $"/v1/vaults/{vault.VaultId}/threads",
+                new()
+                {
+                    FilePath = "notes.md",
+                    Quote = "The lease expires after 30 seconds.",
+                    Body = "Draft 2.",
+                    AuthorRole = AuthorRole.User,
+                    AuthorName = "alice",
+                    PendingState = PendingState.Draft
+                },
+                ParleyJsonContext.Compact.CreateThreadRequest,
+                ParleyJsonContext.Default.ThreadSummaryDto,
+                cts.Token);
+
+            var batch2 = await PostJsonToAsync(
+                server2.BaseUri, server2.BearerToken, $"/v1/vaults/{vault.VaultId}/batches",
+                new() { ThreadIds = [thread2.Thread.Id], AutoSubmit = false },
+                ParleyJsonContext.Compact.CreateBatchRequest,
+                ParleyJsonContext.Default.ReviewBatchManifest,
+                cts.Token);
+
+            // The monitor must recover (RefreshEndpointAsync → new hello with a different
+            // instance_id → ring cleared) and record batch2. Waiting for this proves the
+            // reconnect completed and the ring was invalidated.
+            await WaitUntilAsync(
+                _ => Task.FromResult(monitor.LatestBatch is { } latest && string.Equals(latest.BatchId, batch2.BatchId, StringComparison.Ordinal)),
+                cts.Token,
+                timeoutSeconds: 45);
+
+            // The ring must serve batch2 — NOT the stale unconsumed batch1 from the dead
+            // incarnation. (If the ring were not cleared on instance_id change, the older
+            // batch1 would be returned first.)
+            var consumed = monitor.TryConsumeRecentBatch(headlessOnly: true);
+            Assert.NotNull(consumed);
+            Assert.Equal(batch2.BatchId, consumed!.BatchId);
+
+            // And the ring is now empty.
+            Assert.Null(monitor.TryConsumeRecentBatch(headlessOnly: true));
+        }
+        finally
+        {
+            if (!server1Disposed)
+            {
+                await server1.DisposeAsync();
+            }
+
+            if (server2 is not null)
+            {
+                await server2.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DaemonClient_DaemonRestart_SwapsEndpointAtomically_NoTornPairs_NoObjectDisposed()
+    {
+        // Isolated appDataRoot; the class-level server is untouched.
+        var swapAppData = Path.Combine(tempRoot, "swap-appdata");
+        var swapVault = Path.Combine(tempRoot, "swap-vault");
+        Directory.CreateDirectory(swapAppData);
+        Directory.CreateDirectory(swapVault);
+        Directory.CreateDirectory(Path.Combine(swapVault, ".obsidian"));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        ParleyServerOptions MakeOptions() => new(AppDataRoot: swapAppData, Port: 0, FixedToken: null, IdleTimeout: TimeSpan.FromMinutes(10));
+
+        ParleyServerApp serverA = ParleyServerApp.Create(MakeOptions(), ptyManager: new FakePtyManager());
+        await serverA.StartAsync();
+        var serverADisposed = false;
+        ParleyServerApp? serverB = null;
+
+        CliEnvironmentOptions cliOptions = new()
+        {
+            AppDataRoot = swapAppData,
+            WorkingDirectory = swapVault,
+            AllowAutoSpawnDaemon = false
+        };
+
+        using var daemonClient = await DaemonClient.ConnectAsync(cliOptions, cts.Token);
+        var vault = await PostJsonToAsync(
+            serverA.BaseUri, serverA.BearerToken, "/v1/vaults/register",
+            new() { VaultPath = swapVault },
+            ParleyJsonContext.Compact.RegisterVaultRequest,
+            ParleyJsonContext.Default.VaultRegistrationEntry,
+            cts.Token);
+        var vaultId = vault.VaultId;
+
+        var initial = daemonClient.Snapshot;
+        Assert.Equal(serverA.BaseUri.ToString().TrimEnd('/'), initial.BaseUri.ToString().TrimEnd('/'));
+        Assert.Equal(serverA.BearerToken, initial.BearerToken);
+        (string Uri, string Token) expectedA = (initial.BaseUri.ToString().TrimEnd('/'), initial.BearerToken);
+
+        // Drain the event stream: this is the path that calls RefreshEndpointAsync after
+        // repeated connection failures (the daemon-restart recovery path).
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+        var drainTask = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var _ in daemonClient.StreamEventsAsync(vaultId, initialSinceSeq: null, reconnectOnDisconnect: true, cancellationToken: drainCts.Token))
+                {
+                    // Discard envelopes; the point is the reconnect/refresh path.
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on test teardown.
+            }
+        });
+
+        // Concurrent snapshot reader + tool caller (the "in-flight tool call" of §7).
+        var observedPairs = new List<(string Uri, string Token)>();
+        var objectDisposedFaults = new List<Exception>();
+        using var workCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+
+        var readerTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!workCts.IsCancellationRequested)
+                {
+                    var snap = daemonClient.Snapshot;
+                    lock (observedPairs)
+                    {
+                        observedPairs.Add((snap.BaseUri.ToString().TrimEnd('/'), snap.BearerToken));
+                    }
+
+                    await Task.Delay(5, workCts.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on teardown.
+            }
+        });
+
+        var requesterTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!workCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await daemonClient.ListThreadsAsync(vaultId, null, "all", false, workCts.Token);
+                    }
+                    catch (ObjectDisposedException ex)
+                    {
+                        // The BUG-12 defect: in-flight calls aborted by disposing the shared
+                        // HttpClient inside RefreshEndpointAsync. Record as a hard failure.
+                        lock (objectDisposedFaults)
+                        {
+                            objectDisposedFaults.Add(ex);
+                        }
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or ParleyException or IOException)
+                    {
+                        // Transient network faults while the daemon is down/restarting — tolerated.
+                    }
+
+                    await Task.Delay(20, workCts.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on teardown.
+            }
+        });
+
+        try
+        {
+            // Daemon restart: kill A, start B on the same appDataRoot (new port/token/instance).
+            await serverA.DisposeAsync();
+            serverADisposed = true;
+
+            serverB = ParleyServerApp.Create(MakeOptions(), ptyManager: new FakePtyManager());
+            await serverB.StartAsync();
+            (string Uri, string Token) expectedB = (serverB.BaseUri.ToString().TrimEnd('/'), serverB.BearerToken);
+
+            // Wait for the pump to refresh the endpoint to serverB.
+            await WaitUntilAsync(
+                _ => Task.FromResult(string.Equals(daemonClient.Snapshot.BaseUri.ToString().TrimEnd('/'), expectedB.Uri, StringComparison.Ordinal)),
+                cts.Token,
+                timeoutSeconds: 40);
+
+            // Let the requester run against the new endpoint, then stop the workers.
+            await Task.Delay(500, cts.Token);
+            await workCts.CancelAsync();
+            await AwaitTaskQuietly(readerTask);
+            await AwaitTaskQuietly(requesterTask);
+
+            // No ObjectDisposedException may surface from concurrent snapshot reads / calls.
+            Assert.Empty(objectDisposedFaults);
+            Assert.NotEmpty(observedPairs);
+
+            // Every observed (url, token) pair must be a coherent snapshot — never torn.
+            lock (observedPairs)
+            {
+                foreach (var (uri, token) in observedPairs)
+                {
+                    Assert.True(
+                        (string.Equals(uri, expectedA.Uri, StringComparison.Ordinal) && string.Equals(token, expectedA.Token, StringComparison.Ordinal)) ||
+                        (string.Equals(uri, expectedB.Uri, StringComparison.Ordinal) && string.Equals(token, expectedB.Token, StringComparison.Ordinal)),
+                        $"Torn (url, token) pair observed: {uri}");
+                }
+            }
+
+            // Final sanity: the client works against the restarted daemon.
+            var threads = await daemonClient.ListThreadsAsync(vaultId, null, "all", false, cts.Token);
+            Assert.NotNull(threads);
+        }
+        finally
+        {
+            await drainCts.CancelAsync();
+            if (!serverADisposed)
+            {
+                await serverA.DisposeAsync();
+            }
+
+            if (serverB is not null)
+            {
+                await serverB.DisposeAsync();
+            }
+            await AwaitTaskQuietly(drainTask);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<CancellationToken, Task<bool>> condition, CancellationToken ct, int timeoutSeconds = 15)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
+        {
+            if (await condition(ct))
+            {
+                return;
+            }
+
+            await Task.Delay(100, ct);
+        }
+
+        throw new InvalidOperationException($"Condition not met within {timeoutSeconds}s.");
+    }
+
+    private static async Task WaitUntilLatestBatchResourceAsync(McpClient client, string batchId, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            var read = await client.ReadResourceAsync(ParleyMcpEventMonitor.LatestBatchResourceUri, cancellationToken: ct);
+            var content = Assert.IsType<TextResourceContents>(Assert.Single(read.Contents));
+            var payload = JsonSerializer.Deserialize(content.Text, ParleyJsonContext.Default.BatchDispatchedPayload);
+            if (payload is not null && string.Equals(payload.BatchId, batchId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            await Task.Delay(100, ct);
+        }
+
+        throw new InvalidOperationException($"LatestBatch resource never reported batch '{batchId}' within 15s.");
+    }
+
+    private static async Task AwaitTaskQuietly(Task task)
+    {
+        try
+        {
+            await task;
+        }
+        catch (Exception)
+        {
+            // Worker faults are asserted via the recorded lists; teardown must not rethrow.
+        }
+    }
+
+    private static async Task<TResponse> PostJsonToAsync<TRequest, TResponse>(
+        Uri baseUri,
+        string token,
+        string path,
+        TRequest payload,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<TRequest> requestTypeInfo,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResponse> responseTypeInfo,
+        CancellationToken ct)
+    {
+        var utf8Bytes = JsonSerializer.SerializeToUtf8Bytes(payload, requestTypeInfo);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path)
+        {
+            Content = new ByteArrayContent(utf8Bytes)
+        };
+        request.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+        request.Headers.Authorization = new("Bearer", token);
+
+        using var http = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(15) };
+        using var response = await http.SendAsync(request, ct);
+        var rawBody = await response.Content.ReadAsStringAsync(ct);
+        Assert.True(response.IsSuccessStatusCode, $"Expected 2xx for POST {path}, got {(int)response.StatusCode}: {rawBody}");
+
+        var parsed = JsonSerializer.Deserialize(rawBody, responseTypeInfo);
+        Assert.NotNull(parsed);
+        return parsed;
     }
 
     private CliEnvironmentOptions CreateCliOptions() => new()

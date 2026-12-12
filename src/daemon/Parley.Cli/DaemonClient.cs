@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Buffers;
 using System.Net.WebSockets;
@@ -26,18 +27,26 @@ public sealed record CliEnvironmentOptions
 
 public sealed class DaemonClient : IDisposable
 {
-    // httpClient/baseUri/bearerToken are mutable on purpose: RefreshEndpointAsync re-resolves them
-    // from the runtime lockfile after repeated connect failures (daemon restart → new port/token).
-    // Only StreamEventsAsync's reconnect path mutates them, so no locking is required.
-    private HttpClient httpClient;
+    /// <summary>
+    /// Immutable daemon endpoint (HTTP client + URL + bearer token). Swapped as a single reference
+    /// so concurrent readers always observe a consistent (client, url, token) triple — BUG-12.
+    /// </summary>
+    public sealed record EndpointSnapshot(HttpClient Client, Uri BaseUri, string BearerToken);
+
+    // endpoint is replaced by RefreshEndpointAsync (daemon restart → new port/token, invoked from
+    // StreamEventsAsync's reconnect path). It is swapped atomically (Interlocked/Volatile) and
+    // consumers read exactly ONE snapshot per operation, so a refresh can never tear a (url, token)
+    // pair or dispose an HttpClient still in use by an in-flight request; displaced clients are
+    // retired and disposed in Dispose().
+    private EndpointSnapshot endpoint;
+    private readonly ConcurrentBag<HttpClient> retiredClients = new();
     private readonly string? envVaultId;
     private readonly string? envVaultRoot;
     private readonly string? envDaemonUrl;
     private readonly string? envDaemonToken;
 
-    public Uri BaseUri { get; private set; }
-
-    public string BearerToken { get; private set; }
+    /// <summary>The current daemon endpoint. Read ONE snapshot per operation (BUG-12).</summary>
+    public EndpointSnapshot Snapshot => Volatile.Read(ref endpoint);
 
     public string AppDataRoot { get; }
 
@@ -54,9 +63,7 @@ public sealed class DaemonClient : IDisposable
         string? envDaemonUrl,
         string? envDaemonToken)
     {
-        this.httpClient = httpClient;
-        this.BaseUri = baseUri;
-        this.BearerToken = bearerToken;
+        this.endpoint = new EndpointSnapshot(httpClient, baseUri, bearerToken);
         this.AppDataRoot = appDataRoot;
         this.WorkingDirectory = workingDirectory;
         this.envVaultId = envVaultId;
@@ -136,10 +143,8 @@ public sealed class DaemonClient : IDisposable
             throw new ParleyException($"Parley daemon is not reachable (checked '{runtimeLockPath}').", "daemon_unreachable");
         }
 
-        httpClient.Dispose();
-        httpClient = conn.Client;
-        BaseUri = conn.BaseUri;
-        BearerToken = conn.Token;
+        var displaced = Interlocked.Exchange(ref endpoint, new EndpointSnapshot(conn.Client, conn.BaseUri, conn.Token));
+        retiredClients.Add(displaced.Client);
     }
 
     public async Task<string> ResolveVaultIdAsync(string? explicitVaultArg, CancellationToken cancellationToken)
@@ -211,22 +216,11 @@ public sealed class DaemonClient : IDisposable
         return GetAsync(path, ParleyJsonContext.Default.ReviewBatchManifest, cancellationToken);
     }
 
-    public Task<ReviewBatchManifest> CreateBatchAsync(string vaultId, CreateBatchRequest request, CancellationToken cancellationToken)
-    {
-        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/batches";
-
-        return PostAsync(
-            path,
-            request,
-            ParleyJsonContext.Compact.CreateBatchRequest,
-            ParleyJsonContext.Default.ReviewBatchManifest,
-            cancellationToken);
-    }
-
     public async Task DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken)
     {
         var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}";
-        using var response = await httpClient.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+        var snapshot = Volatile.Read(ref endpoint);
+        using var response = await snapshot.Client.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -316,9 +310,10 @@ public sealed class DaemonClient : IDisposable
 
     private async Task<ClientWebSocket> ConnectEventWebSocketAsync(string vaultId, long? sinceSeq, CancellationToken cancellationToken)
     {
-        var wsScheme = string.Equals(BaseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+        var snapshot = Volatile.Read(ref endpoint);
+        var wsScheme = string.Equals(snapshot.BaseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
         StringBuilder sb = new();
-        sb.Append(wsScheme).Append("://").Append(BaseUri.Authority)
+        sb.Append(wsScheme).Append("://").Append(snapshot.BaseUri.Authority)
           .Append("/v1/events?vault_id=").Append(Uri.EscapeDataString(vaultId));
 
         if (sinceSeq is { } seq && seq >= 0)
@@ -331,7 +326,7 @@ public sealed class DaemonClient : IDisposable
         ws.Options.Proxy = null;
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
         ws.Options.AddSubProtocol("parley.v1");
-        ws.Options.AddSubProtocol($"bearer.{BearerToken}");
+        ws.Options.AddSubProtocol($"bearer.{snapshot.BearerToken}");
 
         try
         {
@@ -471,8 +466,9 @@ public sealed class DaemonClient : IDisposable
                     // restarts at 1. On either signal, reset the cursor so the next reconnect replays
                     // from the new ring start instead of skipping ahead with a stale since_seq.
                     var incarnationChanged = false;
+                    var isHello = string.Equals(envelope.Event, "hello", StringComparison.Ordinal);
 
-                    if (string.Equals(envelope.Event, "hello", StringComparison.Ordinal) &&
+                    if (isHello &&
                         envelope.Payload is { ValueKind: JsonValueKind.Object } helloPayload)
                     {
                         var instanceId = helloPayload.TryGetProperty("instance_id", out var iid) && iid.ValueKind == JsonValueKind.String
@@ -503,7 +499,11 @@ public sealed class DaemonClient : IDisposable
                         break; // Reconnect with since_seq=0 to replay the new ring from the start.
                     }
 
-                    if (envelope.Seq > (lastSeq ?? -1))
+                    // hello is a control frame whose Seq is the ring's CURRENT seq, not a processed
+                    // ring event. Advancing lastSeq from it would make the immediately-following
+                    // replay frames (seqs <= current) look like seq regressions and falsely trigger
+                    // an incarnation change, so only ring events advance the resume cursor.
+                    if (!isHello && envelope.Seq > (lastSeq ?? -1))
                     {
                         lastSeq = envelope.Seq;
                     }
@@ -539,11 +539,20 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    public void Dispose() => httpClient.Dispose();
+    public void Dispose()
+    {
+        Volatile.Read(ref endpoint).Client.Dispose();
+
+        foreach (var retired in retiredClients)
+        {
+            retired.Dispose();
+        }
+    }
 
     private async Task<TResponse> GetAsync<TResponse>(string relativeUri, JsonTypeInfo<TResponse> responseTypeInfo, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.GetAsync(relativeUri, cancellationToken).ConfigureAwait(false);
+        var snapshot = Volatile.Read(ref endpoint);
+        using var response = await snapshot.Client.GetAsync(relativeUri, cancellationToken).ConfigureAwait(false);
 
         return await ReadResponseOrThrowAsync(response, responseTypeInfo, cancellationToken).ConfigureAwait(false);
     }
@@ -554,7 +563,8 @@ public sealed class DaemonClient : IDisposable
         using ByteArrayContent content = new(utf8Json);
         content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
 
-        using var response = await httpClient.PostAsync(relativeUri, content, cancellationToken).ConfigureAwait(false);
+        var snapshot = Volatile.Read(ref endpoint);
+        using var response = await snapshot.Client.PostAsync(relativeUri, content, cancellationToken).ConfigureAwait(false);
 
         return await ReadResponseOrThrowAsync(response, responseTypeInfo, cancellationToken).ConfigureAwait(false);
     }

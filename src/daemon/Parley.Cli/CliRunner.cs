@@ -50,6 +50,13 @@ public static class CliRunner
         {
             return 130;
         }
+        catch (ParleyValidationException pex)
+        {
+            // Usage/input errors share exit code 2 with FailUsage (NIT-CLI-2), so scripts
+            // keying on exit status get one unambiguous semantics.
+            await stderr.WriteLineAsync($"error [{pex.Code}]: {pex.Message}").ConfigureAwait(false);
+            return 2;
+        }
         catch (ParleyException pex)
         {
             await stderr.WriteLineAsync($"error [{pex.Code}]: {pex.Message}").ConfigureAwait(false);
@@ -352,7 +359,7 @@ public static class CliRunner
                 case "--context-lines":
                     var rawCtx = RequireOptionValue(args, ref i, "--context-lines");
 
-                    if (!int.TryParse(rawCtx, out contextLines) || contextLines < 0 || contextLines > 200)
+                    if (!int.TryParse(rawCtx, NumberStyles.Integer, CultureInfo.InvariantCulture, out contextLines) || contextLines < 0 || contextLines > 200)
                     {
                         throw new ParleyValidationException($"Invalid --context-lines value '{rawCtx}'.");
                     }
@@ -800,6 +807,11 @@ public static class CliRunner
             throw new ParleyValidationException("Option '--file <relpath>' is required for 'parley thread add'.");
         }
 
+        if (!string.IsNullOrWhiteSpace(elementsRaw) && !string.IsNullOrWhiteSpace(regionRaw))
+        {
+            throw new ParleyValidationException("Options '--elements' and '--region' are mutually exclusive; specify at most one anchor source.");
+        }
+
         var resolvedBody = await ResolveInputTextAsync(body, bodyFile, readStdin, options?.Stdin, "comment body (--body, --body-file, or --stdin)", ct).ConfigureAwait(false);
 
         ThreadAnchor? explicitAnchor = null;
@@ -906,6 +918,13 @@ public static class CliRunner
             }
 
             raw = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+
+            // Editor-written files almost always end in a newline; strip exactly one so
+            // --replace-file/--body-file behave like --stdin (MIN-CLI-4).
+            if (preserveWhitespace)
+            {
+                raw = StripOneTrailingNewline(raw);
+            }
         }
         else
         {
@@ -922,13 +941,9 @@ public static class CliRunner
                 raw = Encoding.UTF8.GetString(stdinBuffer.ToArray());
             }
 
-            if (preserveWhitespace && raw.EndsWith("\r\n", StringComparison.Ordinal))
+            if (preserveWhitespace)
             {
-                raw = raw[..^2];
-            }
-            else if (preserveWhitespace && raw.EndsWith('\n'))
-            {
-                raw = raw[..^1];
+                raw = StripOneTrailingNewline(raw);
             }
         }
 
@@ -943,6 +958,21 @@ public static class CliRunner
         }
 
         return raw;
+    }
+
+    private static string StripOneTrailingNewline(string text)
+    {
+        if (text.EndsWith("\r\n", StringComparison.Ordinal))
+        {
+            return text[..^2];
+        }
+
+        if (text.EndsWith('\n'))
+        {
+            return text[..^1];
+        }
+
+        return text;
     }
 
     private static string RequireOptionValue(string[] args, ref int index, string optionName)
@@ -981,7 +1011,7 @@ public static class CliRunner
         writer.WriteLine("  parley thread suggest <thread-id> [--replace <text> | --replace-file <path> | --stdin] [--body <rationale>] [--author <name>] [--json]");
         writer.WriteLine("  parley thread resolve <thread-id> [--body <closing-note>] [--json]");
         writer.WriteLine("  parley thread reopen <thread-id> [--json]");
-        writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--body <text> | --stdin] [--suggest <replacement>] [--author <name>] [--json]");
+        writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--elements <id1,id2>] [--region <x,y,w,h>] [--body <text> | --body-file <path> | --stdin] [--suggest <replacement>] [--author <name>] [--json]");
         writer.WriteLine("  parley watch [--vault <id-or-path>] [--auto-claim] [--json] [--exec <command-template>] [--once] [--since-seq <seq>]");
         writer.WriteLine("  parley mcp [--vault <id-or-path>]");
     }
