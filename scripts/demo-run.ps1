@@ -1,5 +1,5 @@
 # Launch (or clean up) the isolated Parley demo: Obsidian with a throwaway profile + vault,
-# daemon data and skills home under the smoke root. NEVER touches the user's real Obsidian profile.
+# and daemon data under the smoke root. NEVER touches the user's real Obsidian profile.
 # Usage:
 #   pwsh -NoLogo -NoProfile -File scripts/demo-run.ps1              # clean up previous, then launch (stays open)
 #   pwsh -NoLogo -NoProfile -File scripts/demo-run.ps1 -NoLaunch    # clean up only
@@ -54,9 +54,8 @@ if ($NoLaunch) {
 }
 
 $env:PARLEY_APPDATA_DIR = "$root/daemon-data"
-$env:PARLEY_SKILLS_HOME = "$root/skills-home"
 
 Start-Process $ObsidianExe `
   -ArgumentList "--user-data-dir=`"$root/profile`"", "--remote-debugging-port=0"
 Write-Output "Demo Obsidian launched (profile: $root/profile). It stays open for manual testing."
-Write-Output "Isolated daemon data: $root/daemon-data ; skills home: $root/skills-home"
+Write-Output "Isolated daemon data: $root/daemon-data"

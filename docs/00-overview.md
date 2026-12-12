@@ -1,6 +1,6 @@
 # 00 — Architecture Overview
 
-> **Canonical Identifiers**: Plugin Name: **Parley** (Obsidian plugin ID: `parley`) · Single-file .NET CLI & Daemon: **`parley`** · OS AppData namespace: **`Parley`** (`parley` on Linux XDG) · Environment prefix: **`PARLEY_*`** · Global Agent Skill: **`parley`**.
+> **Canonical Identifiers**: Plugin Name: **Parley** (Obsidian plugin ID: `parley`) · Single-file .NET CLI & Daemon: **`parley`** · OS AppData namespace: **`Parley`** (`parley` on Linux XDG) · Environment prefix: **`PARLEY_*`** · Vault Agent Skill: **`parley`**.
 
 ## 1. Problem Statement
 
@@ -162,7 +162,7 @@ parley/
 | :--- | :--- |
 | **[`01-storage-and-anchoring.md`](./01-storage-and-anchoring.md)** | `ICommentStore` storage roots (external app-data vs hidden `.obsidian` vs future in-vault), `.threads.json` `schema_version: 1` contract, atomic write semantics, polymorphic anchor union (`markdown_text`, `excalidraw_elements`, `image_region`, `file`), drift detection, and explicit diff application. |
 | **[`02-daemon-and-pty-host.md`](./02-daemon-and-pty-host.md)** | `parley` single-binary execution modes (`serve`, CLI verbs, `mcp`), `runtime.json` discovery and bearer authentication, lazy startup & orphan lifecycle, Windows ConPTY / POSIX PTY implementation, scrollback ring buffer, and REST + WebSocket wire protocols. |
-| **[`03-handoff-and-agent-protocol.md`](./03-handoff-and-agent-protocol.md)** | Orca-style batch review lifecycle (`draft` -> `pending_agent` -> replied/suggested/resolved), PTY bracketed-paste handoff formatting, `parley` command surface, auto-installed Agent Skill (`~/.agents/skills/parley/`), and optional MCP parity. |
+| **[`03-handoff-and-agent-protocol.md`](./03-handoff-and-agent-protocol.md)** | Orca-style batch review lifecycle (`draft` -> `pending_agent` -> replied/suggested/resolved), PTY bracketed-paste handoff formatting, `parley` command surface, auto-installed vault Agent Skill (`<vault>/.agents/skills/parley/`), and optional MCP parity. |
 
 ---
 
@@ -175,4 +175,4 @@ parley/
 | **Single-File Binary** | `parley` (`parley.exe` on Windows) |
 | **OS AppData Namespace** | `%LOCALAPPDATA%\Parley` (Win) · `~/Library/Application Support/Parley` (macOS) · `${XDG_DATA_HOME:-~/.local/share}/parley` (Linux) |
 | **Environment Variable Prefix** | `PARLEY_*` (`PARLEY_DAEMON_URL`, `PARLEY_DAEMON_TOKEN`, `PARLEY_VAULT_ID`, `PARLEY_VAULT_ROOT`, `PARLEY_PTY_SESSION_ID`) |
-| **Global Agent Skill Name** | `parley` (`~/.agents/skills/parley/SKILL.md`) |
+| **Vault Agent Skill Name** | `parley` (`<vault>/.agents/skills/parley/SKILL.md`) |

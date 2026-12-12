@@ -11,7 +11,6 @@ $repoRoot = Split-Path $PSScriptRoot -Parent
 if ([string]::IsNullOrWhiteSpace($Root)) { $Root = Join-Path $repoRoot ".tmp/obsidian-smoke" }
 
 $env:PARLEY_APPDATA_DIR = "$root/daemon-data"
-$env:PARLEY_SKILLS_HOME = "$root/skills-home"
 
 $proc = Start-Process $ObsidianExe `
   -ArgumentList "--user-data-dir=`"$root/profile`"", "--remote-debugging-port=0" -PassThru

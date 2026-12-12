@@ -6,11 +6,14 @@ import {
   Setting,
   type TextComponent,
 } from "obsidian";
+import type { AgentDetectionResult } from "./agentDetection";
 import type { SkillInstallStatusDto } from "./protocol";
 import {
   BUILTIN_AGENT_PRESETS,
   DEFAULT_PARLEY_SETTINGS,
+  getEnabledPresets,
   mergeParleySettings,
+  pickDefaultPresetId,
   resolveDaemonBinaryPath,
   type AgentPreset,
   type ParleyPluginSettings,
@@ -19,7 +22,9 @@ import {
 export {
   BUILTIN_AGENT_PRESETS,
   DEFAULT_PARLEY_SETTINGS,
+  getEnabledPresets,
   mergeParleySettings,
+  pickDefaultPresetId,
   resolveDaemonBinaryPath,
   type AgentPreset,
   type ParleyPluginSettings,
@@ -28,6 +33,8 @@ export {
 export interface ParleySettingsHost {
   getSettings(): ParleyPluginSettings;
   updateSettings(next: ParleyPluginSettings): Promise<void>;
+  getAgentDetection(): Readonly<Record<string, AgentDetectionResult>>;
+  redetectAgents(): Readonly<Record<string, AgentDetectionResult>>;
   reconnectDaemon(): Promise<void>;
   detectDaemonBinaryPath(): string;
   getSkillStatus(): Promise<SkillInstallStatusDto | null>;
@@ -136,30 +143,75 @@ export class ParleySettingTab extends PluginSettingTab {
         }),
       );
 
+    const settings = this.host.getSettings();
+    const detection = this.host.getAgentDetection();
+    const enabledPresets = getEnabledPresets(settings.agentPresets);
+
     new Setting(containerEl)
       .setName("Default terminal profile")
       .setDesc("Profile spawned when opening a quick terminal tab.")
       .addDropdown((dropdown) => {
-        for (const preset of this.host.getSettings().agentPresets) {
-          dropdown.addOption(preset.id, preset.label);
+        if (enabledPresets.length > 0) {
+          for (const preset of enabledPresets) {
+            dropdown.addOption(preset.id, preset.label);
+          }
+          dropdown.setValue(
+            enabledPresets.some((p) => p.id === settings.defaultPresetId)
+              ? settings.defaultPresetId
+              : enabledPresets[0]!.id,
+          );
+        } else {
+          dropdown.addOption("shell", "PowerShell / Shell (fallback)");
+          dropdown.setValue("shell");
+          dropdown.setDisabled(true);
         }
-        dropdown.setValue(this.host.getSettings().defaultPresetId);
         dropdown.onChange(async (value) => {
+          const latest = this.host.getSettings();
           await this.host.updateSettings({
-            ...this.host.getSettings(),
+            ...latest,
             defaultPresetId: value,
           });
         });
       });
 
-    new Setting(containerEl).setName("Agent CLI presets").setHeading();
-
-    for (const preset of this.host.getSettings().agentPresets) {
-      const setting = new Setting(containerEl).setName(preset.label).setDesc(
-        preset.builtIn
-          ? `Built-in preset (${preset.command ?? "default OS shell"})`
-          : "Custom CLI preset",
+    new Setting(containerEl)
+      .setName("Agent CLI presets")
+      .setDesc("Disabled presets are hidden from the terminal and batch target menus.")
+      .setHeading()
+      .addButton((btn) =>
+        btn.setButtonText("Re-detect").onClick(() => {
+          const fresh = this.host.redetectAgents();
+          const detectedCount = this.host
+            .getSettings()
+            .agentPresets.filter((p) => p.command !== null && fresh[p.id]?.detected).length;
+          new Notice(`Detected ${detectedCount} CLI agent(s) on PATH.`);
+          this.display();
+        }),
       );
+
+    for (const preset of settings.agentPresets) {
+      const det = detection[preset.id];
+      const isShell = preset.command === null;
+      const isDetected = isShell || Boolean(det?.detected);
+
+      const setting = new Setting(containerEl).setName(preset.label);
+      if (isShell) {
+        setting.setDesc("Default OS shell (always available)");
+      } else if (isDetected) {
+        setting.setDesc(
+          det?.resolvedPath ? `Detected (${det.resolvedPath})` : "Detected on PATH",
+        );
+      } else if (!preset.enabled) {
+        setting.setDesc("Not detected on PATH (disabled)");
+      } else {
+        const descFrag = document.createDocumentFragment();
+        const warnSpan = document.createElement("span");
+        warnSpan.className = "parley-preset-warning";
+        warnSpan.textContent =
+          "Warning: not detected on PATH. Launching may fail unless installed or a full path is configured.";
+        descFrag.appendChild(warnSpan);
+        setting.setDesc(descFrag);
+      }
 
       if (!preset.builtIn) {
         setting.addText((text) => {
@@ -180,6 +232,7 @@ export class ParleySettingTab extends PluginSettingTab {
                 p.id === preset.id ? { ...p, label } : p,
               ),
             });
+            this.display();
           });
         });
       }
@@ -201,8 +254,41 @@ export class ParleySettingTab extends PluginSettingTab {
               p.id === preset.id ? { ...p, command: next } : p,
             ),
           });
+          this.display();
         });
       });
+
+      setting.addToggle((toggle) =>
+        toggle
+          .setValue(preset.enabled)
+          .setTooltip(preset.enabled ? "Disable integration" : "Enable integration")
+          .onChange(async (value) => {
+            const latest = this.host.getSettings();
+            const updatedPresets = latest.agentPresets.map((p) =>
+              p.id === preset.id ? { ...p, enabled: value } : p,
+            );
+            const currentDefault = latest.defaultPresetId;
+            const defaultStillEnabled = updatedPresets.some(
+              (p) => p.id === currentDefault && p.enabled,
+            );
+            const nextDefault = defaultStillEnabled
+              ? currentDefault
+              : pickDefaultPresetId(updatedPresets, this.host.getAgentDetection());
+
+            if (value && !isDetected) {
+              new Notice(
+                `${preset.label} was not detected on PATH. Enabled anyway — check the command if launching fails.`,
+              );
+            }
+
+            await this.host.updateSettings({
+              ...latest,
+              defaultPresetId: nextDefault,
+              agentPresets: updatedPresets,
+            });
+            this.display();
+          }),
+      );
 
       if (preset.builtIn) {
         const defaultBuiltIn = BUILTIN_AGENT_PRESETS.find((b) => b.id === preset.id);
@@ -216,7 +302,7 @@ export class ParleySettingTab extends PluginSettingTab {
                 await this.host.updateSettings({
                   ...latest,
                   agentPresets: latest.agentPresets.map((p) =>
-                    p.id === preset.id ? defaultBuiltIn : p,
+                    p.id === preset.id ? { ...defaultBuiltIn, enabled: p.enabled } : p,
                   ),
                 });
                 this.display();
@@ -233,7 +319,7 @@ export class ParleySettingTab extends PluginSettingTab {
               const remaining = latest.agentPresets.filter((p) => p.id !== preset.id);
               const nextDefault =
                 latest.defaultPresetId === preset.id
-                  ? "shell"
+                  ? pickDefaultPresetId(remaining, this.host.getAgentDetection())
                   : latest.defaultPresetId;
               await this.host.updateSettings({
                 ...latest,
@@ -276,36 +362,43 @@ export class ParleySettingTab extends PluginSettingTab {
               label: draftLabel,
               command: draftCommand.length > 0 ? draftCommand : null,
               builtIn: false,
+              enabled: true,
             };
             const latest = this.host.getSettings();
             await this.host.updateSettings({
               ...latest,
               agentPresets: [...latest.agentPresets, custom],
             });
+            const freshDet = this.host.getAgentDetection()[id];
+            if (custom.command !== null && !freshDet?.detected) {
+              new Notice(
+                `${custom.label} was not detected on PATH. Added anyway — check the command if launching fails.`,
+              );
+            }
             this.display();
           }),
       );
 
     new Setting(containerEl)
-      .setName("Global Agent Skills")
+      .setName("Vault Agent Skill")
       .setHeading();
 
     const skillStatus = new Setting(containerEl)
-      .setName("Installed targets")
+      .setName("Installed target")
       .setDesc(
-        "Installs the Parley SKILL.md into agent skill directories so external CLIs can drive this daemon.",
+        "Installs Parley's SKILL.md into this vault's .agents/skills/parley/ folder. To use it globally across projects, copy or symlink that folder into your user skills directory manually.",
       );
     skillStatus.controlEl.createDiv({ text: "Loading...", cls: "parley-skill-status" });
 
     new Setting(containerEl)
       .addButton((btn) =>
         btn
-          .setButtonText("Install / Update Global Skills")
+          .setButtonText("Install / Update Vault Skill")
           .setCta()
           .onClick(async () => {
             try {
               await this.host.installSkills();
-              new Notice("Parley global skills installed.");
+              new Notice("Parley vault skill installed.");
               void this.refreshSkillStatus(skillStatus);
             } catch (err) {
               new Notice(`Skill install failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -313,10 +406,10 @@ export class ParleySettingTab extends PluginSettingTab {
           }),
       )
       .addButton((btn) =>
-        btn.setButtonText("Remove Global Skills").onClick(async () => {
+        btn.setButtonText("Remove Vault Skill").onClick(async () => {
           try {
             await this.host.removeSkills();
-            new Notice("Parley global skills removed.");
+            new Notice("Parley vault skill removed.");
             void this.refreshSkillStatus(skillStatus);
           } catch (err) {
             new Notice(`Skill removal failed: ${err instanceof Error ? err.message : String(err)}`);

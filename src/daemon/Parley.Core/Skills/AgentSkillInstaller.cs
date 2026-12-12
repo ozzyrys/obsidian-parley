@@ -6,8 +6,7 @@ public sealed class AgentSkillInstaller
 {
     private static readonly (string Agent, string RelativePath)[] Targets =
     [
-        ("agents", Path.Combine(".agents", "skills", "parley", "SKILL.md")),
-        ("omp", Path.Combine(".omp", "agent", "skills", "parley", "SKILL.md"))
+        ("agents", Path.Combine(".agents", "skills", "parley", "SKILL.md"))
     ];
 
     private const string VersionCommentPrefix = "<!-- skill-version: ";
@@ -41,27 +40,22 @@ When asked to review a vault file and leave inline comments:
 """;
 
     private readonly string binaryVersion;
-    private readonly string homeDirectory;
+    private readonly string vaultRoot;
 
-    public AgentSkillInstaller(string binaryVersion, string? homeDirectoryOverride = null)
+    public AgentSkillInstaller(string binaryVersion, string vaultRoot)
     {
         if (string.IsNullOrWhiteSpace(binaryVersion))
         {
             throw new ArgumentException("Binary version must not be empty.", nameof(binaryVersion));
         }
 
-        this.binaryVersion = binaryVersion;
+        if (string.IsNullOrWhiteSpace(vaultRoot))
+        {
+            throw new ArgumentException("Vault root must not be empty.", nameof(vaultRoot));
+        }
 
-        if (!string.IsNullOrWhiteSpace(homeDirectoryOverride))
-        {
-            homeDirectory = Path.GetFullPath(homeDirectoryOverride);
-        }
-        else
-        {
-            homeDirectory = Environment.GetEnvironmentVariable("PARLEY_SKILLS_HOME") is {Length:>0} envHome
-                ? Path.GetFullPath(envHome)
-                : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        }
+        this.binaryVersion = binaryVersion;
+        this.vaultRoot = Path.GetFullPath(vaultRoot);
     }
 
     public SkillInstallStatusDto GetStatus()
@@ -70,7 +64,7 @@ When asked to review a vault file and leave inline comments:
 
         foreach (var (agent, relativePath) in Targets)
         {
-            var fullPath = Path.Combine(homeDirectory, relativePath);
+            var fullPath = Path.Combine(vaultRoot, relativePath);
             var installed = File.Exists(fullPath);
             string? installedVersion = null;
 
@@ -110,7 +104,7 @@ When asked to review a vault file and leave inline comments:
         foreach (var (_, relativePath) in Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fullPath = Path.Combine(homeDirectory, relativePath);
+            var fullPath = Path.Combine(vaultRoot, relativePath);
 
             if (File.Exists(fullPath))
             {
@@ -141,7 +135,7 @@ When asked to review a vault file and leave inline comments:
         foreach (var (_, relativePath) in Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fullPath = Path.Combine(homeDirectory, relativePath);
+            var fullPath = Path.Combine(vaultRoot, relativePath);
 
             if (File.Exists(fullPath))
             {

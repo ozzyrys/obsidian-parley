@@ -1,6 +1,17 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { resolveDaemonBinaryPath } from "../src/settingsModel";
+import {
+  detectAgentPresets,
+  detectCommand,
+  extractCommandExecutable,
+} from "../src/agentDetection";
+import {
+  BUILTIN_AGENT_PRESETS,
+  getEnabledPresets,
+  mergeParleySettings,
+  pickDefaultPresetId,
+  resolveDaemonBinaryPath,
+} from "../src/settingsModel";
 
 const exeName = process.platform === "win32" ? "parley.exe" : "parley";
 const defaultRelative = path.join(".obsidian", "plugins", "parley", exeName);
@@ -60,5 +71,164 @@ describe("resolveDaemonBinaryPath (SEC-1)", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("agentDetection", () => {
+  it("extracts executables from bare, argued, and quoted commands", () => {
+    expect(extractCommandExecutable(null)).toBeNull();
+    expect(extractCommandExecutable("   ")).toBeNull();
+    expect(extractCommandExecutable("agy")).toBe("agy");
+    expect(extractCommandExecutable("omp --profile fast")).toBe("omp");
+    expect(extractCommandExecutable('"C:\\Program Files\\Agy\\agy.exe" --flag')).toBe(
+      "C:\\Program Files\\Agy\\agy.exe",
+    );
+    expect(extractCommandExecutable("'/opt/my tools/claude' --verbose")).toBe(
+      "/opt/my tools/claude",
+    );
+  });
+
+  it("detects Windows executables via case-insensitive Path and PATHEXT", () => {
+    const existing = new Set(["C:\\Tools\\agy.CMD", "C:\\Bin\\codex.EXE"]);
+    const det = detectAgentPresets(
+      [
+        { id: "shell", command: null },
+        { id: "agy", command: "agy" },
+        { id: "codex", command: "codex --model o3" },
+        { id: "claude", command: "claude" },
+      ],
+      {
+        platform: "win32",
+        env: {
+          Path: '"C:\\Tools";C:\\Bin',
+          PATHEXT: ".EXE;.CMD",
+        },
+        isExecutableFile: (filePath) => existing.has(filePath),
+      },
+    );
+
+    expect(det.shell).toEqual({ detected: true, resolvedPath: null });
+    expect(det.agy).toEqual({ detected: true, resolvedPath: "C:\\Tools\\agy.CMD" });
+    expect(det.codex).toEqual({ detected: true, resolvedPath: "C:\\Bin\\codex.EXE" });
+    expect(det.claude).toEqual({ detected: false, resolvedPath: null });
+  });
+
+  it("detects POSIX executables on PATH and explicit paths", () => {
+    const existing = new Set(["/usr/local/bin/pi", "/opt/custom/agy"]);
+    expect(
+      detectCommand("pi", {
+        platform: "linux",
+        env: { PATH: "/usr/bin:/usr/local/bin" },
+        isExecutableFile: (filePath) => existing.has(filePath),
+      }),
+    ).toEqual({ detected: true, resolvedPath: "/usr/local/bin/pi" });
+
+    expect(
+      detectCommand("/opt/custom/agy --flag", {
+        platform: "linux",
+        env: { PATH: "" },
+        isExecutableFile: (filePath) => existing.has(filePath),
+      }),
+    ).toEqual({ detected: true, resolvedPath: "/opt/custom/agy" });
+  });
+});
+
+describe("mergeParleySettings & agent presets", () => {
+  it("includes Antigravity CLI (agy) in built-in presets", () => {
+    const agy = BUILTIN_AGENT_PRESETS.find((p) => p.id === "agy");
+    expect(agy).toBeDefined();
+    expect(agy?.label).toBe("Antigravity CLI (agy)");
+    expect(agy?.command).toBe("agy");
+  });
+
+  it("enables only detected built-ins + shell on fresh install and picks first detected alphabetically", () => {
+    const detection = {
+      shell: { detected: true, resolvedPath: null },
+      agy: { detected: false, resolvedPath: null },
+      claude: { detected: false, resolvedPath: null },
+      codex: { detected: true, resolvedPath: "/usr/bin/codex" },
+      copilot: { detected: false, resolvedPath: null },
+      omp: { detected: true, resolvedPath: "/usr/bin/omp" },
+      pi: { detected: false, resolvedPath: null },
+    };
+
+    const merged = mergeParleySettings(null, detection);
+    expect(merged.defaultPresetId).toBe("codex");
+    expect(getEnabledPresets(merged.agentPresets).map((p) => p.id)).toEqual([
+      "shell",
+      "codex",
+      "omp",
+    ]);
+  });
+
+  it("picks Antigravity CLI before Claude/Codex alphabetically when detected", () => {
+    const detection = {
+      shell: { detected: true, resolvedPath: null },
+      agy: { detected: true, resolvedPath: "C:\\bin\\agy.exe" },
+      claude: { detected: true, resolvedPath: "C:\\bin\\claude.exe" },
+    };
+
+    const merged = mergeParleySettings(undefined, detection);
+    expect(merged.defaultPresetId).toBe("agy");
+  });
+
+  it("falls back to shell when no CLI agents are detected", () => {
+    const detection = {
+      shell: { detected: true, resolvedPath: null },
+      agy: { detected: false, resolvedPath: null },
+      claude: { detected: false, resolvedPath: null },
+      codex: { detected: false, resolvedPath: null },
+      copilot: { detected: false, resolvedPath: null },
+      omp: { detected: false, resolvedPath: null },
+      pi: { detected: false, resolvedPath: null },
+    };
+
+    const merged = mergeParleySettings(null, detection);
+    expect(merged.defaultPresetId).toBe("shell");
+    expect(getEnabledPresets(merged.agentPresets).map((p) => p.id)).toEqual(["shell"]);
+  });
+
+  it("preserves user force-enable on undetected agents and user disable on detected agents", () => {
+    const detection = {
+      shell: { detected: true, resolvedPath: null },
+      agy: { detected: false, resolvedPath: null },
+      claude: { detected: true, resolvedPath: "/usr/bin/claude" },
+      codex: { detected: true, resolvedPath: "/usr/bin/codex" },
+    };
+
+    const merged = mergeParleySettings(
+      {
+        defaultPresetId: "claude",
+        agentPresets: [
+          { id: "agy", label: "Antigravity CLI (agy)", command: "agy", enabled: true },
+          { id: "claude", label: "Claude Code (claude)", command: "claude", enabled: false },
+          { id: "codex", label: "Codex (codex)", command: "codex", enabled: true },
+        ],
+      },
+      detection,
+    );
+
+    expect(merged.agentPresets.find((p) => p.id === "agy")?.enabled).toBe(true);
+    expect(merged.agentPresets.find((p) => p.id === "claude")?.enabled).toBe(false);
+    // Saved default "claude" was disabled, so it falls back to detected enabled "codex" (not undetected "agy").
+    expect(merged.defaultPresetId).toBe("codex");
+    expect(getEnabledPresets(merged.agentPresets).map((p) => p.id)).toEqual([
+      "shell",
+      "agy",
+      "codex",
+    ]);
+  });
+
+  it("falls back to shell in pickDefaultPresetId when only undetected custom presets are enabled", () => {
+    const presets = [
+      { id: "shell", label: "PowerShell / Shell", command: null, builtIn: true, enabled: true },
+      { id: "agy", label: "Antigravity CLI (agy)", command: "agy", builtIn: true, enabled: true },
+    ];
+    const detection = {
+      shell: { detected: true, resolvedPath: null },
+      agy: { detected: false, resolvedPath: null },
+    };
+
+    expect(pickDefaultPresetId(presets, detection)).toBe("shell");
   });
 });

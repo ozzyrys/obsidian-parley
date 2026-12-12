@@ -281,21 +281,6 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
         lockManager.WriteRuntimeInfo(info);
 
-        if (app.Services.GetRequiredService<ParleyServerOptions>().AutoInstallSkills)
-        {
-            try
-            {
-                AgentSkillInstaller skillInstaller = new(GetBinaryVersion());
-                await skillInstaller.InstallOrUpdateAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Skill installation failure must not block daemon startup.
-                // Broad on purpose: a malformed PARLEY_SKILLS_HOME throws ArgumentException
-                // from Path.GetFullPath inside the installer constructor.
-            }
-        }
-
         started = true;
     }
 
@@ -356,16 +341,29 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             return Results.Json(response, ParleyJsonContext.Default.HealthResponse);
         });
 
-        AgentSkillInstaller skillInstaller = new(GetBinaryVersion());
+        v1.MapGet("/vaults/{vaultId}/skills/status", async Task<IResult> (string vaultId, HttpContext ctx) =>
+        {
+            var vault = await workspaceService.GetVaultAsync(vaultId, ctx.RequestAborted).ConfigureAwait(false)
+                ?? throw new ParleyNotFoundException($"Vault '{vaultId}' is not registered.", "vault_not_found");
+            AgentSkillInstaller skillInstaller = new(GetBinaryVersion(), vault.CanonicalPath);
+            return Results.Json(skillInstaller.GetStatus(), ParleyJsonContext.Default.SkillInstallStatusDto);
+        });
 
-        v1.MapGet("/skills/status", () =>
-            Results.Json(skillInstaller.GetStatus(), ParleyJsonContext.Default.SkillInstallStatusDto));
+        v1.MapPost("/vaults/{vaultId}/skills/install", async Task<IResult> (string vaultId, HttpContext ctx) =>
+        {
+            var vault = await workspaceService.GetVaultAsync(vaultId, ctx.RequestAborted).ConfigureAwait(false)
+                ?? throw new ParleyNotFoundException($"Vault '{vaultId}' is not registered.", "vault_not_found");
+            AgentSkillInstaller skillInstaller = new(GetBinaryVersion(), vault.CanonicalPath);
+            return Results.Json(await skillInstaller.InstallOrUpdateAsync(ctx.RequestAborted).ConfigureAwait(false), ParleyJsonContext.Default.SkillInstallStatusDto);
+        });
 
-        v1.MapPost("/skills/install", async (HttpContext ctx) =>
-            Results.Json(await skillInstaller.InstallOrUpdateAsync(ctx.RequestAborted).ConfigureAwait(false), ParleyJsonContext.Default.SkillInstallStatusDto));
-
-        v1.MapDelete("/skills", async (HttpContext ctx) =>
-            Results.Json(await skillInstaller.RemoveAllAsync(ctx.RequestAborted).ConfigureAwait(false), ParleyJsonContext.Default.SkillInstallStatusDto));
+        v1.MapDelete("/vaults/{vaultId}/skills", async Task<IResult> (string vaultId, HttpContext ctx) =>
+        {
+            var vault = await workspaceService.GetVaultAsync(vaultId, ctx.RequestAborted).ConfigureAwait(false)
+                ?? throw new ParleyNotFoundException($"Vault '{vaultId}' is not registered.", "vault_not_found");
+            AgentSkillInstaller skillInstaller = new(GetBinaryVersion(), vault.CanonicalPath);
+            return Results.Json(await skillInstaller.RemoveAllAsync(ctx.RequestAborted).ConfigureAwait(false), ParleyJsonContext.Default.SkillInstallStatusDto);
+        });
 
         v1.MapPost("/vaults/register", async Task<IResult> (HttpContext ctx) =>
         {
@@ -375,6 +373,19 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
             var entry = await workspaceService.RegisterVaultAsync(request, ctx.RequestAborted).ConfigureAwait(false);
             watcherManager.EnsureWatching(entry.VaultId, entry.CanonicalPath);
+
+            if (app.Services.GetRequiredService<ParleyServerOptions>().AutoInstallSkills)
+            {
+                try
+                {
+                    AgentSkillInstaller skillInstaller = new(GetBinaryVersion(), entry.CanonicalPath);
+                    await skillInstaller.InstallOrUpdateAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    await Console.Error.WriteLineAsync($"skills: auto-install for vault '{entry.VaultId}' failed ({ex.Message})").ConfigureAwait(false);
+                }
+            }
 
             // Daemon-restart sweep: PTY sessions are children of this daemon, so any
             // batch targeting a session that is not running here belongs to a previous

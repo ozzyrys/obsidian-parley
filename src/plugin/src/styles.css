@@ -1236,6 +1236,10 @@ select.parley-select option {
   word-break: break-all;
 }
 
+.parley-preset-warning {
+  color: var(--text-warning);
+}
+
 /* ------------------------------------------------------------------ */
 /* Inline thread card (CM6 block widget in the document flow)          */
 /* ------------------------------------------------------------------ */

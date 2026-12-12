@@ -21,10 +21,12 @@ import type {
   ThreadAnchor,
   ThreadSummaryDto,
 } from "./protocol";
+import { detectAgentPresets, type AgentDetectionResult } from "./agentDetection";
 import {
   BUILTIN_AGENT_PRESETS,
   DEFAULT_PARLEY_SETTINGS,
   ParleySettingTab,
+  getEnabledPresets,
   mergeParleySettings,
   resolveDaemonBinaryPath,
   type AgentPreset,
@@ -97,6 +99,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   readonly store: ParleyStore = createParleyStore();
 
   private currentSettings: ParleyPluginSettings = DEFAULT_PARLEY_SETTINGS;
+  private agentDetection: Record<string, AgentDetectionResult> = {};
   private daemonClient: ParleyDaemonClient | null = null;
   private eventSocket: ParleyEventSocket | null = null;
   private readonly controllerListeners = new Set<() => void>();
@@ -123,14 +126,20 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   }
 
   getPresets(): readonly AgentPreset[] {
-    return this.currentSettings.agentPresets;
+    return getEnabledPresets(this.currentSettings.agentPresets);
   }
 
   getDefaultPreset(): AgentPreset {
-    const match = this.currentSettings.agentPresets.find(
+    const enabled = getEnabledPresets(this.currentSettings.agentPresets);
+    const match = enabled.find(
       (p) => p.id === this.currentSettings.defaultPresetId,
     );
-    return match ?? this.currentSettings.agentPresets[0] ?? BUILTIN_AGENT_PRESETS[0]!;
+    return (
+      match ??
+      enabled[0] ??
+      this.currentSettings.agentPresets.find((p) => p.id === "shell") ??
+      BUILTIN_AGENT_PRESETS[0]!
+    );
   }
 
   subscribeControllerChanges(listener: () => void): () => void {
@@ -158,35 +167,41 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
         getSettings: () => this.currentSettings,
         updateSettings: async (next) => {
           this.currentSettings = next;
+          this.refreshAgentDetection(next.agentPresets);
           await this.saveData(next);
           this.notifyControllerListeners();
         },
+        getAgentDetection: () => this.agentDetection,
+        redetectAgents: () => this.refreshAgentDetection(),
         reconnectDaemon: async () => {
           await this.reconnectDaemonAndSync();
         },
         detectDaemonBinaryPath: () => this.detectDaemonBinaryPath(),
         getSkillStatus: async () => {
           const client = this.daemonClient;
-          if (!client) {
+          const vaultId = this.store.getState().vaultId;
+          if (!client || !vaultId) {
             return null;
           }
-          return client.getSkillStatus();
+          return client.getSkillStatus(vaultId);
         },
         installSkills: async () => {
           await this.ensureConnectedAndSynced();
           const client = this.daemonClient;
-          if (!client) {
+          const vaultId = this.store.getState().vaultId;
+          if (!client || !vaultId) {
             throw new Error("Parley daemon is not connected.");
           }
-          return client.installSkills();
+          return client.installSkills(vaultId);
         },
         removeSkills: async () => {
           await this.ensureConnectedAndSynced();
           const client = this.daemonClient;
-          if (!client) {
+          const vaultId = this.store.getState().vaultId;
+          if (!client || !vaultId) {
             throw new Error("Parley daemon is not connected.");
           }
-          return client.removeSkills();
+          return client.removeSkills(vaultId);
         },
       }),
     );
@@ -1870,9 +1885,18 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     return err instanceof Error ? err.message : String(err);
   }
 
+  private refreshAgentDetection(
+    presets: readonly AgentPreset[] = this.currentSettings.agentPresets,
+  ): Record<string, AgentDetectionResult> {
+    this.agentDetection = detectAgentPresets(presets);
+    return this.agentDetection;
+  }
+
   private async loadPluginSettings(): Promise<void> {
     const raw: unknown = await this.loadData();
-    this.currentSettings = mergeParleySettings(raw);
+    const preliminary = mergeParleySettings(raw);
+    const detection = this.refreshAgentDetection(preliminary.agentPresets);
+    this.currentSettings = mergeParleySettings(raw, detection);
   }
 
   private getVaultBasePath(): string | null {

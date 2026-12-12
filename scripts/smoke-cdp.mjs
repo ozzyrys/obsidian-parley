@@ -245,11 +245,11 @@ const cards = await waitFor(
 });
 console.log("OK sidebar cards:", cards);
 
-// 8. Skills status (auto-install at serve start)
-const skillsRes = await fetch(`${restBase}/v1/skills/status`, { headers });
+// 8. Skills status (vault-scoped auto-install on vault register)
+const skillsRes = await fetch(`${restBase}/v1/vaults/${conn.vaultId}/skills/status`, { headers });
 const skills = await skillsRes.json();
 console.log("skills status:", JSON.stringify(skills).slice(0, 300));
-if (!Array.isArray(skills.targets) || skills.targets.length !== 2) {
+if (!Array.isArray(skills.targets) || skills.targets.length !== 1 || !skills.targets[0].installed || !skills.targets[0].up_to_date) {
   throw new Error("unexpected skill targets");
 }
 

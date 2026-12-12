@@ -176,19 +176,14 @@ Messages:
 
 ---
 
-## 4. Global Agent Skill Distribution (Zero Vault Footprint)
+## 4. Vault-Scoped Agent Skill Distribution
 
-To keep v1 strictly zero-footprint inside the user's Obsidian vault, agent instructions MUST NOT be written into `<vault>/.claude/`, `<vault>/.github/`, or `<vault>/.agents/` by default.
+To match the plugin's per-vault scope and use the harness-neutral Agent Skills convention without writing harness-specific directories (such as `.claude/` or `.omp/`) or polluting global user configuration, the daemon installs the `parley` skill inside each registered vault:
 
-Instead, on startup (or via **"Install / Update Global Agent Skill"** in plugin settings), the daemon writes a version-stamped `SKILL.md` to user-global skill discovery directories on the host machine:
-
-| Discovery Path | Consuming CLI Agents |
-| :--- | :--- |
-| `~/.agents/skills/parley/SKILL.md` | Cross-agent standard (`codex`, `copilot`, `pi`, `omp`, Cursor/Windsurf) |
-| `~/.omp/agent/skills/parley/SKILL.md` | `omp` user-level native skill registry |
-
-- **Idempotent Updates**: The file header embeds `<!-- skill-version: 1.0.0 -->`; the daemon overwrites the file only when the embedded version differs from the running binary version.
-- **Clean Uninstall**: Plugin settings include a single-click **"Remove Global Agent Skills"** action that deletes those two directories cleanly.
+- On vault registration (or via **"Install / Update Vault Skill"** in plugin settings), the daemon writes a version-stamped `SKILL.md` to `<vault>/.agents/skills/parley/SKILL.md`.
+- Users who want the skill available globally or in a harness that reads a different folder (such as `.claude/skills/`) can copy or symlink `<vault>/.agents/skills/parley/` manually.
+- **Idempotent Updates**: The file header embeds `<!-- skill-version: <version> -->`; the daemon overwrites the file only when the embedded version differs from the running binary version.
+- **Clean Uninstall**: Plugin settings include a single-click **"Remove Vault Skill"** action that deletes `<vault>/.agents/skills/parley/SKILL.md` and removes the empty `parley/` directory without touching sibling skills.
 
 ### Canonical `SKILL.md` Template
 

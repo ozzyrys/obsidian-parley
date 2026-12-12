@@ -1196,6 +1196,113 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task VaultScopedSkills_AutoInstallStatusRemoveAndReinstall()
+    {
+        var skillAppData = Path.Combine(tempRoot, "appdata_skills");
+        var skillVaultRoot = Path.Combine(tempRoot, "vault_skills");
+        Directory.CreateDirectory(skillAppData);
+        Directory.CreateDirectory(Path.Combine(skillVaultRoot, ".obsidian"));
+
+        ParleyServerOptions skillOptions = new(
+            AppDataRoot: skillAppData,
+            Port: 0,
+            FixedToken: null,
+            IdleTimeout: TimeSpan.FromMinutes(10),
+            AutoInstallSkills: true);
+        await using var skillServer = ParleyServerApp.Create(skillOptions, ptyManager: new FakePtyManager());
+        await skillServer.StartAsync();
+
+        using var skillClient = new HttpClient
+        {
+            BaseAddress = skillServer.BaseUri,
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+
+        // 1. Registering the vault auto-installs <vault>/.agents/skills/parley/SKILL.md.
+        string registeredVaultId;
+        var registerBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new RegisterVaultRequest { VaultPath = skillVaultRoot },
+            ParleyJsonContext.Compact.RegisterVaultRequest);
+        using (HttpRequestMessage registerReq = new(HttpMethod.Post, "/v1/vaults/register")
+        {
+            Content = new ByteArrayContent(registerBytes)
+        })
+        {
+            registerReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            registerReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
+            registerReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var registerResp = await skillClient.SendAsync(registerReq);
+            Assert.Equal(HttpStatusCode.OK, registerResp.StatusCode);
+            var registerBody = await registerResp.Content.ReadAsStringAsync();
+            using var registerDoc = JsonDocument.Parse(registerBody);
+            registeredVaultId = registerDoc.RootElement.GetProperty("vault_id").GetString()!;
+        }
+
+        var expectedSkillPath = Path.Combine(skillVaultRoot, ".agents", "skills", "parley", "SKILL.md");
+        Assert.True(File.Exists(expectedSkillPath));
+
+        // 2. GET status reports 1 target installed & up-to-date.
+        using (HttpRequestMessage statusReq = new(HttpMethod.Get, $"/v1/vaults/{registeredVaultId}/skills/status"))
+        {
+            statusReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
+            statusReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var statusResp = await skillClient.SendAsync(statusReq);
+            Assert.Equal(HttpStatusCode.OK, statusResp.StatusCode);
+            var status = JsonSerializer.Deserialize(
+                await statusResp.Content.ReadAsStringAsync(),
+                ParleyJsonContext.Default.SkillInstallStatusDto);
+            Assert.NotNull(status);
+            var target = Assert.Single(status!.Targets);
+            Assert.Equal("agents", target.Agent);
+            Assert.Equal(Path.GetFullPath(expectedSkillPath), target.Path);
+            Assert.True(target.Installed);
+            Assert.True(target.UpToDate);
+        }
+
+        // 3. DELETE removes it and reports installed: false.
+        using (HttpRequestMessage deleteReq = new(HttpMethod.Delete, $"/v1/vaults/{registeredVaultId}/skills"))
+        {
+            deleteReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
+            deleteReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var deleteResp = await skillClient.SendAsync(deleteReq);
+            Assert.Equal(HttpStatusCode.OK, deleteResp.StatusCode);
+            var status = JsonSerializer.Deserialize(
+                await deleteResp.Content.ReadAsStringAsync(),
+                ParleyJsonContext.Default.SkillInstallStatusDto);
+            Assert.NotNull(status);
+            var target = Assert.Single(status!.Targets);
+            Assert.False(target.Installed);
+            Assert.False(File.Exists(expectedSkillPath));
+        }
+
+        // 4. POST install reinstalls it.
+        using (HttpRequestMessage installReq = new(HttpMethod.Post, $"/v1/vaults/{registeredVaultId}/skills/install"))
+        {
+            installReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
+            installReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var installResp = await skillClient.SendAsync(installReq);
+            Assert.Equal(HttpStatusCode.OK, installResp.StatusCode);
+            var status = JsonSerializer.Deserialize(
+                await installResp.Content.ReadAsStringAsync(),
+                ParleyJsonContext.Default.SkillInstallStatusDto);
+            Assert.NotNull(status);
+            var target = Assert.Single(status!.Targets);
+            Assert.True(target.Installed);
+            Assert.True(target.UpToDate);
+            Assert.True(File.Exists(expectedSkillPath));
+        }
+
+        // 5. Unknown vault returns 404.
+        using (HttpRequestMessage missingReq = new(HttpMethod.Get, "/v1/vaults/v_nonexistent/skills/status"))
+        {
+            missingReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
+            missingReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var missingResp = await skillClient.SendAsync(missingReq);
+            Assert.Equal(HttpStatusCode.NotFound, missingResp.StatusCode);
+        }
+    }
+
     private sealed class FakePtyManager : IPtyManager
     {
         private readonly Dictionary<string, FakePtySession> sessions = new(StringComparer.Ordinal);

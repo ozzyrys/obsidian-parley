@@ -151,6 +151,7 @@ public static class CliRunner
 
         var subVerb = args[0];
         var asJson = false;
+        string? vaultArg = null;
 
         for (var i = 1; i < args.Length; i++)
         {
@@ -160,13 +161,29 @@ public static class CliRunner
             {
                 asJson = true;
             }
+            else if (arg == "--vault")
+            {
+                vaultArg = RequireOptionValue(args, ref i, "--vault");
+            }
             else
             {
                 throw new ParleyValidationException($"Unknown option '{arg}' for 'parley skill {subVerb}'.");
             }
         }
 
-        AgentSkillInstaller installer = new(ParleyServerApp.GetBinaryVersion());
+        var workingDir = !string.IsNullOrWhiteSpace(options?.WorkingDirectory)
+            ? options.WorkingDirectory
+            : Directory.GetCurrentDirectory();
+        var envVaultRoot = Environment.GetEnvironmentVariable("PARLEY_VAULT_ROOT");
+        var resolvedVaultRoot = !string.IsNullOrWhiteSpace(vaultArg)
+            ? Path.GetFullPath(vaultArg, workingDir)
+            : !string.IsNullOrWhiteSpace(options?.VaultRoot)
+                ? Path.GetFullPath(options.VaultRoot, workingDir)
+                : !string.IsNullOrWhiteSpace(envVaultRoot)
+                    ? Path.GetFullPath(envVaultRoot, workingDir)
+                    : Path.GetFullPath(workingDir);
+
+        AgentSkillInstaller installer = new(ParleyServerApp.GetBinaryVersion(), resolvedVaultRoot);
         var status = subVerb switch
         {
             "status" => installer.GetStatus(),
@@ -1014,5 +1031,6 @@ public static class CliRunner
         writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--elements <id1,id2>] [--region <x,y,w,h>] [--body <text> | --body-file <path> | --stdin] [--suggest <replacement>] [--author <name>] [--json]");
         writer.WriteLine("  parley watch [--vault <id-or-path>] [--auto-claim] [--json] [--exec <command-template>] [--once] [--since-seq <seq>]");
         writer.WriteLine("  parley mcp [--vault <id-or-path>]");
+        writer.WriteLine("  parley skill status|install|remove [--vault <path>] [--json]");
     }
 }

@@ -1,4 +1,7 @@
 import path from "node:path";
+import type { AgentDetectionResult } from "./agentDetection";
+
+export type { AgentDetectionResult };
 
 export interface AgentPreset {
   readonly id: string;
@@ -8,6 +11,7 @@ export interface AgentPreset {
    */
   readonly command: string | null;
   readonly builtIn: boolean;
+  readonly enabled: boolean;
 }
 
 export interface ParleyPluginSettings {
@@ -23,36 +27,49 @@ export const BUILTIN_AGENT_PRESETS: readonly AgentPreset[] = [
     label: "PowerShell / Shell",
     command: null,
     builtIn: true,
+    enabled: true,
   },
   {
-    id: "omp",
-    label: "OMP (omp)",
-    command: "omp",
+    id: "agy",
+    label: "Antigravity CLI (agy)",
+    command: "agy",
     builtIn: true,
-  },
-  {
-    id: "pi",
-    label: "Pi (pi)",
-    command: "pi",
-    builtIn: true,
-  },
-  {
-    id: "copilot",
-    label: "GitHub Copilot (copilot)",
-    command: "copilot",
-    builtIn: true,
+    enabled: true,
   },
   {
     id: "claude",
     label: "Claude Code (claude)",
     command: "claude",
     builtIn: true,
+    enabled: true,
   },
   {
     id: "codex",
     label: "Codex (codex)",
     command: "codex",
     builtIn: true,
+    enabled: true,
+  },
+  {
+    id: "copilot",
+    label: "GitHub Copilot (copilot)",
+    command: "copilot",
+    builtIn: true,
+    enabled: true,
+  },
+  {
+    id: "omp",
+    label: "OMP (omp)",
+    command: "omp",
+    builtIn: true,
+    enabled: true,
+  },
+  {
+    id: "pi",
+    label: "Pi (pi)",
+    command: "pi",
+    builtIn: true,
+    enabled: true,
   },
 ];
 
@@ -63,9 +80,52 @@ export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   agentPresets: BUILTIN_AGENT_PRESETS,
 };
 
-export function mergeParleySettings(raw: unknown): ParleyPluginSettings {
+export function getEnabledPresets(presets: readonly AgentPreset[]): readonly AgentPreset[] {
+  return presets.filter((p) => p.enabled);
+}
+
+export function pickDefaultPresetId(
+  presets: readonly AgentPreset[],
+  detection?: Readonly<Record<string, AgentDetectionResult>>,
+): string {
+  const candidates = presets
+    .filter((p) => p.enabled && p.id !== "shell")
+    .filter((p) => (detection ? detection[p.id]?.detected === true : true))
+    .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+
+  if (candidates.length > 0) {
+    return candidates[0]!.id;
+  }
+
+  const shellPreset = presets.find((p) => p.id === "shell" && p.enabled);
+  if (shellPreset) {
+    return shellPreset.id;
+  }
+
+  const firstEnabled = presets.find((p) => p.enabled);
+  return firstEnabled?.id ?? "shell";
+}
+
+export function mergeParleySettings(
+  raw: unknown,
+  detection?: Readonly<Record<string, AgentDetectionResult>>,
+): ParleyPluginSettings {
   if (typeof raw !== "object" || raw === null) {
-    return DEFAULT_PARLEY_SETTINGS;
+    const mergedBuiltIns = BUILTIN_AGENT_PRESETS.map((preset) => ({
+      ...preset,
+      enabled:
+        preset.id === "shell"
+          ? true
+          : detection
+            ? Boolean(detection[preset.id]?.detected)
+            : preset.enabled,
+    }));
+
+    return {
+      ...DEFAULT_PARLEY_SETTINGS,
+      defaultPresetId: pickDefaultPresetId(mergedBuiltIns, detection),
+      agentPresets: mergedBuiltIns,
+    };
   }
 
   const daemonBinaryPath =
@@ -76,15 +136,18 @@ export function mergeParleySettings(raw: unknown): ParleyPluginSettings {
     "autoSubmitBatch" in raw && typeof raw.autoSubmitBatch === "boolean"
       ? raw.autoSubmitBatch
       : true;
-  const defaultPresetId =
+  const rawDefaultPresetId =
     "defaultPresetId" in raw &&
     typeof raw.defaultPresetId === "string" &&
     raw.defaultPresetId.length > 0
       ? raw.defaultPresetId
-      : "shell";
+      : null;
 
   const customPresets: AgentPreset[] = [];
-  const builtInOverrides = new Map<string, { label: string; command: string | null }>();
+  const builtInOverrides = new Map<
+    string,
+    { label: string; command: string | null; enabled: boolean | undefined }
+  >();
 
   if ("agentPresets" in raw && Array.isArray(raw.agentPresets)) {
     for (const entry of raw.agentPresets) {
@@ -96,18 +159,21 @@ export function mergeParleySettings(raw: unknown): ParleyPluginSettings {
       const cmdRaw = "command" in entry ? entry.command : null;
       const command =
         typeof cmdRaw === "string" && cmdRaw.trim().length > 0 ? cmdRaw.trim() : null;
+      const enabled =
+        "enabled" in entry && typeof entry.enabled === "boolean" ? entry.enabled : undefined;
       if (!id || !label) {
         continue;
       }
       const matchingBuiltIn = BUILTIN_AGENT_PRESETS.find((b) => b.id === id);
       if (matchingBuiltIn) {
-        builtInOverrides.set(id, { label, command });
+        builtInOverrides.set(id, { label, command, enabled });
       } else {
         customPresets.push({
           id,
           label,
           command,
           builtIn: false,
+          enabled: enabled ?? true,
         });
       }
     }
@@ -115,19 +181,32 @@ export function mergeParleySettings(raw: unknown): ParleyPluginSettings {
 
   const mergedBuiltIns = BUILTIN_AGENT_PRESETS.map((preset) => {
     const override = builtInOverrides.get(preset.id);
+    const defaultEnabled =
+      preset.id === "shell"
+        ? true
+        : detection
+          ? Boolean(detection[preset.id]?.detected)
+          : preset.enabled;
+
     return override
       ? {
           ...preset,
           label: override.label,
           command: override.command,
+          enabled: override.enabled ?? defaultEnabled,
         }
-      : preset;
+      : {
+          ...preset,
+          enabled: defaultEnabled,
+        };
   });
 
   const allPresets = [...mergedBuiltIns, ...customPresets];
-  const resolvedDefaultId = allPresets.some((p) => p.id === defaultPresetId)
-    ? defaultPresetId
-    : "shell";
+  const resolvedDefaultId =
+    rawDefaultPresetId !== null &&
+    allPresets.some((p) => p.id === rawDefaultPresetId && p.enabled)
+      ? rawDefaultPresetId
+      : pickDefaultPresetId(allPresets, detection);
 
   return {
     daemonBinaryPath,

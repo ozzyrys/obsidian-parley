@@ -377,16 +377,25 @@ export class ParleyDaemonClient {
     );
   }
 
-  async getSkillStatus(): Promise<SkillInstallStatusDto> {
-    return this.requestJson<SkillInstallStatusDto>("GET", "/v1/skills/status");
+  async getSkillStatus(vaultId: string): Promise<SkillInstallStatusDto> {
+    return this.requestJson<SkillInstallStatusDto>(
+      "GET",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/skills/status`,
+    );
   }
 
-  async installSkills(): Promise<SkillInstallStatusDto> {
-    return this.requestJson<SkillInstallStatusDto>("POST", "/v1/skills/install");
+  async installSkills(vaultId: string): Promise<SkillInstallStatusDto> {
+    return this.requestJson<SkillInstallStatusDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/skills/install`,
+    );
   }
 
-  async removeSkills(): Promise<SkillInstallStatusDto> {
-    return this.requestJson<SkillInstallStatusDto>("DELETE", "/v1/skills");
+  async removeSkills(vaultId: string): Promise<SkillInstallStatusDto> {
+    return this.requestJson<SkillInstallStatusDto>(
+      "DELETE",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/skills`,
+    );
   }
 
   async createBatch(
