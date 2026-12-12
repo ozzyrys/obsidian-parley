@@ -172,7 +172,53 @@ public sealed class PtyManagerHelperTests
         }
     }
 
-    /// <summary>Minimal <see cref="IPtySession"/> used only as a placeholder to fill the session table.</summary>
+    [Fact]
+    public async Task CreateSessionAsync_CapCountsOnlyRunningSessions()
+    {
+        // Review BUG C: exited-but-retained sessions (scrollback/reattach until an explicit DELETE)
+        // hold no PTY resources and must not count toward the cap. The pre-fix counting
+        // (sessions.Count) threw session_limit_reached here with 32 exited placeholders.
+        var workingDirectory = Directory.CreateTempSubdirectory("parley_cap_").FullName;
+        try
+        {
+            var manager = new PtyManager();
+            var sessionsField = typeof(PtyManager).GetField("sessions", BindingFlags.NonPublic | BindingFlags.Instance);
+            Assert.NotNull(sessionsField);
+            var sessions = (ConcurrentDictionary<string, IPtySession>)sessionsField!.GetValue(manager)!;
+
+            var fakes = new List<FakePtySession>(32);
+            for (var i = 0; i < 32; i++)
+            {
+                var fake = new FakePtySession($"exited-{i:D2}") { IsRunning = false };
+                fakes.Add(fake);
+                sessions[fake.SessionId] = fake;
+            }
+
+            // The gate must pass with 32 exited sessions. Creation proceeds past the cap into the
+            // spawn path, which fails only because the command cannot exist — any non-conflict
+            // outcome proves the cap did not reject (pre-fix: ParleyConflictException).
+            var exception = await Record.ExceptionAsync(() => manager.CreateSessionAsync(
+                "vault", "vault-root", workingDirectory, "parley-no-such-command-for-cap-test", null, 80, 24, null));
+            Assert.False(exception is ParleyConflictException, "Cap gate rejected despite zero running sessions.");
+
+            // Flip every placeholder to running: the cap must trip on concurrent RUNNING sessions.
+            foreach (var fake in fakes)
+            {
+                fake.IsRunning = true;
+            }
+
+            var conflict = await Assert.ThrowsAsync<ParleyConflictException>(
+                () => manager.CreateSessionAsync("vault", "vault-root", workingDirectory, null, null, 80, 24, null));
+            Assert.Equal("session_limit_reached", conflict.Code);
+        }
+        finally
+        {
+            Directory.Delete(workingDirectory, recursive: true);
+        }
+    }
+
+    /// <summary>Minimal <see cref="IPtySession"/> used only as a placeholder to fill the session
+    /// table; <see cref="IsRunning"/> is settable so cap tests can model exited-but-retained sessions.</summary>
     private sealed class FakePtySession(string sessionId) : IPtySession
     {
         public string SessionId => sessionId;
@@ -181,7 +227,7 @@ public sealed class PtyManagerHelperTests
         public string WorkingDirectory => ".";
         public int Columns => 80;
         public int Rows => 24;
-        public bool IsRunning => true;
+        public bool IsRunning { get; set; } = true;
         public int? ExitCode => null;
         public DateTimeOffset CreatedAtUtc => DateTimeOffset.UtcNow;
         public CancellationToken Stopping => CancellationToken.None;

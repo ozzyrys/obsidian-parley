@@ -1033,7 +1033,7 @@ public static class CliRunner
         writer.WriteLine("parley — Obsidian Vault Review Daemon & Agent CLI");
         writer.WriteLine();
         writer.WriteLine("Commands:");
-        writer.WriteLine("  parley serve [--idle-timeout <sec>] [--app-data <dir>]");
+        writer.WriteLine("  parley serve [--idle-timeout <sec>] [--app-data <dir>] [--detached]");
         writer.WriteLine("  parley batch get <batch-id> [--context-lines <N>] [--vault <id-or-path>] [--json]");
         writer.WriteLine("  parley thread list [--file <relpath>] [--status open|resolved|all] [--pending] [--vault <id-or-path>] [--json]");
         writer.WriteLine("  parley thread get <thread-id> [--vault <id-or-path>] [--json]");

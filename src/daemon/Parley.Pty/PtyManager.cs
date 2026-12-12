@@ -10,7 +10,8 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
 {
     private readonly ConcurrentDictionary<string, IPtySession> sessions = new(StringComparer.Ordinal);
 
-    /// <summary>Upper bound on concurrently live PTY sessions (§9.3-4b).</summary>
+    /// <summary>Upper bound on concurrently <b>running</b> PTY sessions (§9.3-4b). Exited-but-
+    /// not-yet-terminated sessions are retained by design (scrollback/reattach) and do not count.</summary>
     private const int MaxConcurrentSessions = 32;
 
     public event Action<IPtySession>? SessionStateChanged;
@@ -52,12 +53,27 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
             throw new DirectoryNotFoundException($"Working directory '{workingDirectory}' does not exist.");
         }
 
-        // §9.3-4b: cap concurrent PTY sessions so a runaway client cannot exhaust system PTY /
-        // file-descriptor resources; exceedances fail with a clear conflict error.
-        if (sessions.Count >= MaxConcurrentSessions)
+        // §9.3-4b: cap *running* PTY sessions so a runaway client cannot exhaust system PTY /
+        // file-descriptor resources; exceedances fail with a clear conflict error. Exited sessions
+        // are retained until an explicit DELETE (scrollback, reattachment) and hold no PTY
+        // resources, so they must not count toward the cap (review BUG C).
+        var runningCount = 0;
+        foreach (var existing in sessions.Values)
+        {
+            if (existing.IsRunning)
+            {
+                runningCount++;
+                if (runningCount >= MaxConcurrentSessions)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (runningCount >= MaxConcurrentSessions)
         {
             throw new Parley.Core.ParleyConflictException(
-                $"Concurrent PTY session limit ({MaxConcurrentSessions}) reached; terminate a session before creating a new one.",
+                $"Concurrent PTY session limit ({MaxConcurrentSessions}) reached; terminate a running session before creating a new one.",
                 "session_limit_reached");
         }
         var sessionId = IdGenerator.NewPtySessionId();

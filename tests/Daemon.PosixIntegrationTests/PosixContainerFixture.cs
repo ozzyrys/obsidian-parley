@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
@@ -11,8 +12,9 @@ namespace Parley.Daemon.PosixIntegrationTests;
 /// harness (framework-dependent linux-x64 — the image carries the .NET 10 runtime) and the parley
 /// CLI (self-contained linux-x64 — the runtime image has no ASP.NET Core shared framework, which
 /// Parley.Server requires), copies both into the container, and tears everything down on dispose.
-/// When the Docker daemon is unreachable, <see cref="DockerAvailable"/> stays false and the tests
-/// skip rather than fail.
+/// When the Docker daemon is genuinely unreachable (not running / endpoint not resolvable),
+/// <see cref="DockerAvailable"/> stays false and the tests skip rather than fail. Any other
+/// probe or setup failure — the daemon answered but pull/start errored — fails the suite loudly.
 /// </summary>
 public sealed class PosixContainerFixture : IAsyncLifetime
 {
@@ -72,7 +74,8 @@ public sealed class PosixContainerFixture : IAsyncLifetime
         }
         catch (Exception exception) when (IsDockerUnavailability(exception))
         {
-            // Docker disappeared between the probe and start — skip instead of failing.
+            // Docker became genuinely unavailable between the probe and start — skip instead of
+            // failing. Anything the daemon answered with propagates and fails the suite.
             DockerAvailable = false;
             await DisposeAsync();
         }
@@ -110,9 +113,11 @@ public sealed class PosixContainerFixture : IAsyncLifetime
     }
 
     /// <summary>Gates the whole class: when the daemon cannot even start a trivial keep-alive
-    /// container, every test skips instead of failing. Any probe failure (daemon down, socket
-    /// error, missing image) maps to "unavailable" — genuine setup problems still fail loudly in
-    /// InitializeAsync because they are not caught here.</summary>
+    /// container because it is unreachable, every test skips instead of failing. Only genuine
+    /// unavailability maps to "unavailable" — if the daemon answered but the image pull or start
+    /// failed (or the probe timed out), the exception propagates and the suite fails loudly rather
+    /// than silently skipping all scenarios (review Minor 2). The budget is generous because a cold
+    /// pull of the runtime image on a fresh CI machine can legitimately take minutes.</summary>
     private static async Task<bool> ProbeDockerAsync()
     {
         try
@@ -122,17 +127,22 @@ public sealed class PosixContainerFixture : IAsyncLifetime
                 .WithAutoRemove(true)
                 .Build();
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await container.StartAsync(cts.Token);
             await container.StopAsync(CancellationToken.None);
             return true;
         }
-        catch (Exception)
+        catch (Exception exception) when (IsDockerUnavailability(exception))
         {
             return false;
         }
     }
 
+    /// <summary>True only when the daemon was never reachable: Testcontainers' endpoint-resolution
+    /// failures plus transport-level connection errors (socket/pipe refused or never answered).
+    /// Deliberately narrow — a daemon that <i>answered</i> with an error (Docker.DotNet's
+    /// DockerApiException, image/pull failures, exec errors) is a genuine problem and must fail the
+    /// suite, not skip it (review Minor 2).</summary>
     private static bool IsDockerUnavailability(Exception exception)
     {
         for (var current = exception; current is not null; current = current.InnerException)
@@ -142,9 +152,9 @@ public sealed class PosixContainerFixture : IAsyncLifetime
                 return true;
             }
 
-            // Docker.DotNet socket/pipe failures when the daemon is down (names vary by transport).
-            if (current.GetType().Name.Contains("Docker", StringComparison.Ordinal) ||
-                current.GetType().Namespace?.StartsWith("Docker.DotNet", StringComparison.Ordinal) == true)
+            // Connection-level failures: the daemon never answered (refused socket/pipe, DNS,
+            // connectivity). Anything the daemon itself returned is NOT unavailability.
+            if (current is SocketException or HttpRequestException)
             {
                 return true;
             }
