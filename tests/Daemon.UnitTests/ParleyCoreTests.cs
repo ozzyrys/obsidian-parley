@@ -665,6 +665,448 @@ public sealed class ParleyCoreTests : IDisposable
         Assert.DoesNotContain(updatedEvents, e => e.ThreadId == d.Thread.Id);
     }
 
+    // ---- Slice 2 (2026-12-11 review) regression tests ----
+
+    [Fact]
+    public async Task RegisterVault_AdjacentSidecar_TempCleanup_KeepsUserFiles_AndRemovesOnlyStaleParleyTemps()
+    {
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1", StorageMode = StorageMode.AdjacentSidecar });
+
+        // User files whose names contain ".tmp." must never be deleted by the
+        // vault-tree temp sweep (BUG-01: the sweep used to nuke every *.tmp.*).
+        var userRootTmp = Path.Combine(vaultDir, "draft.tmp.md");
+        var userCsvTmp = Path.Combine(vaultDir, "export.tmp.csv");
+        var subDir = Path.Combine(vaultDir, "notes");
+        Directory.CreateDirectory(subDir);
+        var userSubTmp = Path.Combine(subDir, "draft.tmp.md");
+        await File.WriteAllTextAsync(userRootTmp, "user draft");
+        await File.WriteAllTextAsync(userCsvTmp, "a,b,c");
+        await File.WriteAllTextAsync(userSubTmp, "user draft 2");
+
+        // Ignored subpaths must not be traversed (nor deleted from).
+        var gitDir = Path.Combine(vaultDir, ".git");
+        var obsidianDir = Path.Combine(vaultDir, ".obsidian");
+        var nodeModulesDir = Path.Combine(vaultDir, "node_modules", "pkg");
+        Directory.CreateDirectory(gitDir);
+        Directory.CreateDirectory(obsidianDir);
+        Directory.CreateDirectory(nodeModulesDir);
+        var gitTmp = Path.Combine(gitDir, "HEAD.tmp.123");
+        var obsidianTmp = Path.Combine(obsidianDir, "workspace.tmp.json");
+        var nodeModulesTmp = Path.Combine(nodeModulesDir, "index.tmp.js");
+        await File.WriteAllTextAsync(gitTmp, "git");
+        await File.WriteAllTextAsync(obsidianTmp, "obsidian");
+        await File.WriteAllTextAsync(nodeModulesTmp, "modules");
+
+        // A stale Parley-shaped temp inside an ignored subpath survives too: the
+        // walk prunes .git/.obsidian/node_modules entirely, so it never deletes
+        // from them even when the name matches the Parley temp pattern (review
+        // Finding 2: pin the pruning, not just the glob).
+        var gitParleyTemp = Path.Combine(gitDir, "note.md.threads.json.tmp.99997." + IdGenerator.NewUlid());
+        await File.WriteAllTextAsync(gitParleyTemp, "{}");
+        File.SetLastWriteTimeUtc(gitParleyTemp, DateTime.UtcNow.AddMinutes(-10));
+
+        // A stale Parley sidecar temp (mtime older than the 5-minute cutoff) IS cleaned.
+        var staleTemp = Path.Combine(vaultDir, "note.md.threads.json.tmp.99999." + IdGenerator.NewUlid());
+        await File.WriteAllTextAsync(staleTemp, "{}");
+        File.SetLastWriteTimeUtc(staleTemp, DateTime.UtcNow.AddMinutes(-10));
+
+        // A fresh Parley temp (inside the cutoff) survives.
+        var freshTemp = Path.Combine(vaultDir, "note2.md.threads.json.tmp.99998." + IdGenerator.NewUlid());
+        await File.WriteAllTextAsync(freshTemp, "{}");
+
+        // A stale file with the right shape but a non-Parley pid/ulid tail survives
+        // (the matcher is exact, not a loose *.tmp.* glob).
+        var lookalikeTemp = Path.Combine(vaultDir, "notes.threads.json.tmp.notapid.notaulid");
+        await File.WriteAllTextAsync(lookalikeTemp, "x");
+        File.SetLastWriteTimeUtc(lookalikeTemp, DateTime.UtcNow.AddMinutes(-10));
+
+        // Re-registration triggers the vault-tree temp sweep with the vault root
+        // as extraRoot (AdjacentSidecar mode).
+        var vault2 = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1", StorageMode = StorageMode.AdjacentSidecar });
+        Assert.Equal(vault.VaultId, vault2.VaultId);
+
+        Assert.True(File.Exists(userRootTmp));
+        Assert.True(File.Exists(userCsvTmp));
+        Assert.True(File.Exists(userSubTmp));
+        Assert.True(File.Exists(gitTmp));
+        Assert.True(File.Exists(obsidianTmp));
+        Assert.True(File.Exists(nodeModulesTmp));
+        Assert.True(File.Exists(gitParleyTemp));
+        Assert.True(File.Exists(lookalikeTemp));
+        Assert.True(File.Exists(freshTemp));
+        Assert.False(File.Exists(staleTemp));
+    }
+
+    [Fact]
+    public async Task ListThreads_CorruptSidecarAmongHealthy_Ones_StillReturnsHealthyDocuments()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "good-a.md"), "# A\n\nFirst anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "good-b.md"), "# B\n\nSecond anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "good-c.md"), "# C\n\nThird anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var a = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "good-a.md", Quote = "First anchored line.", Body = "A body." });
+        var b = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "good-b.md", Quote = "Second anchored line.", Body = "B body." });
+        var c = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "good-c.md", Quote = "Third anchored line.", Body = "C body." });
+
+        // Corrupt one sidecar (VaultHiddenFolder layout: .parley/threads/<rel>.threads.json).
+        var corruptSidecar = Path.Combine(vaultDir, ".parley", "threads", "good-b.md.threads.json");
+        await File.WriteAllTextAsync(corruptSidecar, "{ not json at all");
+
+        // MIN-CORE-1: vault-wide listing must skip the corrupt file instead of
+        // wedging the whole vault.
+        var listed = await svc.ListThreadsAsync(vault.VaultId, null, null, false);
+        Assert.Contains(listed, t => t.Thread.Id == a.Thread.Id);
+        Assert.Contains(listed, t => t.Thread.Id == c.Thread.Id);
+        Assert.DoesNotContain(listed, t => t.Thread.Id == b.Thread.Id);
+
+        // Healthy thread lookups keep working.
+        var found = await svc.GetThreadByIdAsync(vault.VaultId, a.Thread.Id);
+        Assert.NotNull(found);
+        Assert.Equal("A body.", found!.Thread.Messages[0].Body);
+    }
+
+    [Fact]
+    public async Task DecideSuggestion_AcceptClosedFile_ReconcilesDriftedSibling_Anchors()
+    {
+        // T1 "AAA"@[0,3), T2 "BBB"@[10,13).
+        var notePath = Path.Combine(vaultDir, "sibling-closed.md");
+        await File.WriteAllTextAsync(notePath, "AAA.......BBB");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t1 = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "sibling-closed.md", Quote = "AAA", Body = "T1 body." });
+        var t2 = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "sibling-closed.md", Quote = "BBB", Body = "T2 body." });
+
+        var anchor1 = (MarkdownTextAnchor)t1.Thread.Anchor;
+        Assert.Equal(0, anchor1.StartOffset);
+        Assert.Equal(3, anchor1.EndOffset);
+        var anchor2 = (MarkdownTextAnchor)t2.Thread.Anchor;
+        Assert.Equal(10, anchor2.StartOffset);
+        Assert.Equal(13, anchor2.EndOffset);
+
+        _ = await svc.AddSuggestionAsync(vault.VaultId, t1.Thread.Id, new() { ReplacementText = "CC" });
+        var suggestionId = (await svc.GetThreadByIdAsync(vault.VaultId, t1.Thread.Id))!.Thread.Suggestion!.Id;
+
+        // External edit: insert 5 chars at offset 5. T1's anchor still matches;
+        // T2's stored [10,13) is now stale ("BBB" sits at [15,18)).
+        await File.WriteAllTextAsync(notePath, "AAA..XXXXX.....BBB");
+
+        // BUG-02: accept via the closed-file path. The decided anchor matches, so
+        // no 409 — but the sibling must be reconciled from fresh offsets, not
+        // blindly shifted from the stale stored ones.
+        _ = await svc.DecideSuggestionAsync(vault.VaultId, t1.Thread.Id, suggestionId, new() { Action = "accept" });
+
+        Assert.Equal("CC..XXXXX.....BBB", await File.ReadAllTextAsync(notePath));
+
+        var t1After = (await svc.GetThreadByIdAsync(vault.VaultId, t1.Thread.Id))!;
+        var anchor1After = (MarkdownTextAnchor)t1After.Thread.Anchor;
+        Assert.Equal("CC", anchor1After.CurrentText);
+        Assert.Equal(0, anchor1After.StartOffset);
+        Assert.Equal(2, anchor1After.EndOffset);
+        Assert.Equal(SuggestionStatus.Accepted, t1After.Thread.Suggestion!.Status);
+
+        var t2After = (await svc.GetThreadByIdAsync(vault.VaultId, t2.Thread.Id))!;
+        var anchor2After = (MarkdownTextAnchor)t2After.Thread.Anchor;
+        Assert.Equal(AnchorStatus.Attached, anchor2After.Status);
+        Assert.Equal(14, anchor2After.StartOffset);
+        Assert.Equal(17, anchor2After.EndOffset);
+        Assert.Equal("BBB", anchor2After.CurrentText);
+
+        // The stamped SHA must match the patched disk file, so later reconciliation
+        // is neither spuriously suppressed nor spuriously fired.
+        var sidecarPath = Path.Combine(vaultDir, ".parley", "threads", "sibling-closed.md.threads.json");
+        var storedDoc = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(sidecarPath), ParleyJsonContext.Default.FileThreadsDocument)!;
+        var diskSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(notePath)));
+        Assert.Equal(diskSha, storedDoc.FileSha256);
+    }
+
+    [Fact]
+    public async Task DecideSuggestion_AlreadyApplied_ReconcilesDriftedSibling_Anchors()
+    {
+        var notePath = Path.Combine(vaultDir, "sibling-applied.md");
+        await File.WriteAllTextAsync(notePath, "AAA.......BBB");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t1 = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "sibling-applied.md", Quote = "AAA", Body = "T1 body." });
+        var t2 = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "sibling-applied.md", Quote = "BBB", Body = "T2 body." });
+
+        _ = await svc.AddSuggestionAsync(vault.VaultId, t1.Thread.Id, new() { ReplacementText = "CC" });
+        var suggestionId = (await svc.GetThreadByIdAsync(vault.VaultId, t1.Thread.Id))!.Thread.Suggestion!.Id;
+
+        // The editor already applied "AAA" -> "CC" on top of an externally edited
+        // buffer ("AAA..XXXXX.....BBB"); T2's stored anchor [10,13) is stale.
+        var decided = await svc.DecideSuggestionAsync(vault.VaultId, t1.Thread.Id, suggestionId, new()
+        {
+            Action = "accept",
+            AlreadyAppliedInEditor = true,
+            AppliedStartOffset = 0,
+            DocumentText = "CC..XXXXX.....BBB"
+        });
+        Assert.NotNull(decided);
+
+        // Disk is untouched (the editor owns the save).
+        Assert.Equal("AAA.......BBB", await File.ReadAllTextAsync(notePath));
+
+        // BUG-02: the naive shift would land T2 at [9,12) ("..."), which no longer
+        // matches its text; the shifted-slice check must re-reconcile it to [14,17).
+        var t2After = (await svc.GetThreadByIdAsync(vault.VaultId, t2.Thread.Id))!;
+        var anchor2After = (MarkdownTextAnchor)t2After.Thread.Anchor;
+        Assert.Equal(AnchorStatus.Attached, anchor2After.Status);
+        Assert.Equal(14, anchor2After.StartOffset);
+        Assert.Equal(17, anchor2After.EndOffset);
+        Assert.Equal("BBB", anchor2After.CurrentText);
+    }
+
+    [Fact]
+    public async Task DecideSuggestion_AlreadyApplied_DriftedAnchorSpan_ConflictsInsteadOfShiftingSiblings()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "span-mismatch.md"), "AAA.......BBB");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t1 = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "span-mismatch.md", Quote = "AAA", Body = "T1 body." });
+        _ = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "span-mismatch.md", Quote = "BBB", Body = "T2 body." });
+
+        _ = await svc.AddSuggestionAsync(vault.VaultId, t1.Thread.Id, new() { ReplacementText = "CC" });
+        var suggestionId = (await svc.GetThreadByIdAsync(vault.VaultId, t1.Thread.Id))!.Thread.Suggestion!.Id;
+
+        // Tamper the stored anchor so its span no longer matches old_text (simulates
+        // a drift that changed the anchor's text length).
+        var sidecarPath = Path.Combine(vaultDir, ".parley", "threads", "span-mismatch.md.threads.json");
+        var doc = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(sidecarPath), ParleyJsonContext.Default.FileThreadsDocument)!;
+        var threads = doc.Threads.ToList();
+        var t1Idx = threads.FindIndex(t => t.Id == t1.Thread.Id);
+        threads[t1Idx] = threads[t1Idx] with { Anchor = (MarkdownTextAnchor)threads[t1Idx].Anchor with { EndOffset = 5 } };
+        await File.WriteAllBytesAsync(sidecarPath, JsonSerializer.SerializeToUtf8Bytes(doc with { Threads = threads }, ParleyJsonContext.Default.FileThreadsDocument));
+
+        // MIN-CORE-5: without AppliedStartOffset/DocumentText the patch region falls
+        // back to the stored anchor's span [0,5), which does not match old_text "AAA"
+        // (3 chars) — the accept must conflict instead of shifting siblings by a
+        // bogus delta.
+        var conflict = await Assert.ThrowsAsync<ParleyConflictException>(() =>
+            svc.DecideSuggestionAsync(vault.VaultId, t1.Thread.Id, suggestionId, new() { Action = "accept", AlreadyAppliedInEditor = true }));
+        Assert.Equal("suggestion_conflict", conflict.Code);
+    }
+
+    [Fact]
+    public async Task ReconcileBuffer_StampsBufferSha_AndReconcilesAgainstBuffer()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "buffer-sha.md"), "# Note\n\nAnchored sentence here.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "buffer-sha.md", Quote = "Anchored sentence here.", Body = "Body." });
+        var originalAnchor = (MarkdownTextAnchor)t.Thread.Anchor;
+
+        // The caller's buffer has 7 chars prepended. MIN-CORE-2: anchors reconcile
+        // against the buffer and the stamped SHA must be the buffer's, not the
+        // stale disk SHA.
+        var bufferText = "PREFIX\n# Note\n\nAnchored sentence here.\n";
+        var result = await svc.ReconcileBufferAsync(vault.VaultId, new() { FilePath = "buffer-sha.md", DocumentText = bufferText });
+
+        var expectedSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(bufferText)));
+        Assert.Equal(expectedSha, result.FileSha256);
+
+        var resultAnchor = (MarkdownTextAnchor)result.Threads.Single(th => th.Id == t.Thread.Id).Anchor;
+        Assert.Equal(AnchorStatus.Attached, resultAnchor.Status);
+        Assert.Equal(originalAnchor.StartOffset + 7, resultAnchor.StartOffset);
+        Assert.Equal(originalAnchor.EndOffset + 7, resultAnchor.EndOffset);
+    }
+
+    [Fact]
+    public async Task ReanchorThread_ClientAnchor_GoesThroughValidationAndReconciliation()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "reanchor.md"), "# Note\n\nHello world.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "reanchor.md", Quote = "Hello world.", Body = "Body." });
+
+        // MIN-CORE-3: an unresolvable client anchor (text not in the doc, even
+        // though the client claims Attached) must orphan, not be force-stamped.
+        var bogus = new MarkdownTextAnchor
+        {
+            Status = AnchorStatus.Attached,
+            Exact = "zzzz not in document",
+            CurrentText = "zzzz not in document",
+            Prefix = "",
+            Suffix = "",
+            StartLine = 1,
+            EndLine = 1,
+            StartOffset = 0,
+            EndOffset = 20
+        };
+        var reanchored = await svc.ReanchorThreadAsync(vault.VaultId, t.Thread.Id, new() { Anchor = bogus });
+        Assert.Equal(AnchorStatus.Orphaned, ((MarkdownTextAnchor)reanchored.Thread.Anchor).Status);
+
+        var persisted = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Equal(AnchorStatus.Orphaned, ((MarkdownTextAnchor)persisted.Thread.Anchor).Status);
+
+        // Empty exact+current is rejected.
+        var empty = bogus with { Exact = "", CurrentText = "" };
+        await Assert.ThrowsAsync<ParleyValidationException>(() =>
+            svc.ReanchorThreadAsync(vault.VaultId, t.Thread.Id, new() { Anchor = empty }));
+
+        // Negative offsets are rejected.
+        var negative = bogus with { StartOffset = -1 };
+        await Assert.ThrowsAsync<ParleyValidationException>(() =>
+            svc.ReanchorThreadAsync(vault.VaultId, t.Thread.Id, new() { Anchor = negative }));
+
+        // A valid client anchor is rebound to the actual doc offsets ("Hello world."
+        // sits at [8,20) in "# Note\n\nHello world.\n").
+        var valid = new MarkdownTextAnchor
+        {
+            Status = AnchorStatus.Attached,
+            Exact = "Hello world.",
+            CurrentText = "Hello world.",
+            Prefix = "",
+            Suffix = "",
+            StartLine = 1,
+            EndLine = 1,
+            StartOffset = 999,
+            EndOffset = 1011
+        };
+        var rebound = await svc.ReanchorThreadAsync(vault.VaultId, t.Thread.Id, new() { Anchor = valid });
+        var reboundAnchor = (MarkdownTextAnchor)rebound.Thread.Anchor;
+        Assert.Equal(AnchorStatus.Attached, reboundAnchor.Status);
+        Assert.Equal(8, reboundAnchor.StartOffset);
+        Assert.Equal(20, reboundAnchor.EndOffset);
+    }
+
+    [Fact]
+    public async Task AddComment_AgentReply_IgnoresClientSuppliedPendingState()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "agent-pending.md"), "# Note\n\nAnchored sentence.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var t = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "agent-pending.md", Quote = "Anchored sentence.", Body = "Draft body." });
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [t.Thread.Id] });
+
+        // MIN-CORE-4: a buggy/malicious client claims Draft pending state on the
+        // agent's reply; the thread must not strand in Draft with zero drafts.
+        var replied = await svc.AddCommentAsync(vault.VaultId, t.Thread.Id, new()
+        {
+            AuthorRole = AuthorRole.Agent,
+            AuthorName = "omp",
+            Body = "Agent answer.",
+            PendingState = PendingState.Draft
+        });
+
+        Assert.Equal(PendingState.Idle, replied.Thread.PendingState);
+        Assert.Null(replied.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Delivered, replied.Thread.Messages[^1].DeliveryState);
+
+        var persisted = (await svc.GetThreadByIdAsync(vault.VaultId, t.Thread.Id))!;
+        Assert.Equal(PendingState.Idle, persisted.Thread.PendingState);
+
+        // The user branch is unchanged: it still honours the client's pending state.
+        var userReply = await svc.AddCommentAsync(vault.VaultId, t.Thread.Id, new() { Body = "User follow-up.", PendingState = PendingState.Draft });
+        Assert.Equal(PendingState.Draft, userReply.Thread.PendingState);
+    }
+
+    [Fact]
+    public async Task CreateBatch_StagingFailure_LeavesNoThreadPendingAgent()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "batch-a.md"), "# A\n\nFirst anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "batch-b.md"), "# B\n\nSecond anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var a = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "batch-a.md", Quote = "First anchored line.", Body = "A body." });
+        var b = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "batch-b.md", Quote = "Second anchored line.", Body = "B body." });
+
+        // Remove thread b from its sidecar (simulates a concurrent deletion between
+        // id mapping and staging).
+        var sidecarPath = Path.Combine(vaultDir, ".parley", "threads", "batch-b.md.threads.json");
+        var doc = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(sidecarPath), ParleyJsonContext.Default.FileThreadsDocument)!;
+        var threads = doc.Threads.Where(t => t.Id != b.Thread.Id).ToList();
+        await File.WriteAllBytesAsync(sidecarPath, JsonSerializer.SerializeToUtf8Bytes(doc with { Threads = threads }, ParleyJsonContext.Default.FileThreadsDocument));
+
+        // BUG-03: staging must fail before any sidecar write.
+        var notFound = await Assert.ThrowsAsync<ParleyNotFoundException>(() =>
+            svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [a.Thread.Id, b.Thread.Id] }));
+        Assert.Equal("thread_not_found", notFound.Code);
+
+        // No thread may be left PendingAgent without a manifest: a's sidecar is untouched.
+        var aAfter = (await svc.GetThreadByIdAsync(vault.VaultId, a.Thread.Id))!;
+        Assert.Equal(PendingState.Draft, aAfter.Thread.PendingState);
+        Assert.Null(aAfter.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Draft, aAfter.Thread.Messages[0].DeliveryState);
+    }
+
+    [Fact]
+    public async Task CreateBatch_ManifestFailure_RollsBackStagedSidecars()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "batch-c.md"), "# C\n\nThird anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var c = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "batch-c.md", Quote = "Third anchored line.", Body = "C body." });
+
+        // Make the batches directory a plain file so the manifest write fails
+        // deterministically after the sidecars were staged.
+        var batchesDir = ParleyPaths.GetBatchesDirectory(vault.VaultId, appDataDir);
+        if (Directory.Exists(batchesDir))
+        {
+            Directory.Delete(batchesDir, recursive: true);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(batchesDir)!);
+        await File.WriteAllTextAsync(batchesDir, "not a directory");
+
+        // BUG-03: the failure must propagate and the staged sidecars must roll back.
+        _ = await Assert.ThrowsAnyAsync<Exception>(() =>
+            svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [c.Thread.Id] }));
+
+        // No thread left PendingAgent pointing at a batch whose manifest never
+        // exists (the manifest-driven orphan sweep could never clean those).
+        var cAfter = (await svc.GetThreadByIdAsync(vault.VaultId, c.Thread.Id))!;
+        Assert.Equal(PendingState.Draft, cAfter.Thread.PendingState);
+        Assert.Null(cAfter.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Draft, cAfter.Thread.Messages[0].DeliveryState);
+    }
+
+    [Fact]
+    public async Task CreateBatch_ItemBuildFailure_RollsBackStagedSidecars()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "batch-d.md"), "# D\n\nFourth anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var d = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "batch-d.md", Quote = "Fourth anchored line.", Body = "D body." });
+
+        // Lock the vault file exclusively so BuildBatchItemAsync's vault read fails
+        // AFTER the sidecars were already staged as PendingAgent (slice-2 review
+        // Finding 1: the item-build step used to sit outside the rollback region).
+        using (new FileStream(Path.Combine(vaultDir, "batch-d.md"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            _ = await Assert.ThrowsAsync<IOException>(() =>
+                svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [d.Thread.Id] }));
+        }
+
+        // No thread left PendingAgent pointing at a batch whose manifest never
+        // exists (the manifest-driven orphan sweep could never clean those).
+        var dAfter = (await svc.GetThreadByIdAsync(vault.VaultId, d.Thread.Id))!;
+        Assert.Equal(PendingState.Draft, dAfter.Thread.PendingState);
+        Assert.Null(dAfter.Thread.ActiveBatchId);
+        Assert.Equal(DeliveryState.Draft, dAfter.Thread.Messages[0].DeliveryState);
+    }
+
     private static CommentThread MakeThread(string id, DateTimeOffset ts, ThreadAnchor anchor) => new()
     {
         Id = id,

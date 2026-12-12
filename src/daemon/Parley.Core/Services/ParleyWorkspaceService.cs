@@ -565,11 +565,14 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
 
             if (isAgent)
             {
-                nextPendingState = request.PendingState ?? PendingState.Idle;
+                // Agent replies are always Delivered; trusting a client-supplied
+                // PendingState here could strand a thread in Draft with zero draft
+                // messages (the invariant DeleteCommentAsync guards).
+                nextPendingState = PendingState.Idle;
                 deliveryState = DeliveryState.Delivered;
                 unread = true;
                 completedBatchId = current.ActiveBatchId;
-                nextActiveBatchId = nextPendingState == PendingState.Idle ? null : current.ActiveBatchId;
+                nextActiveBatchId = null;
             }
             else
             {
@@ -995,7 +998,6 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
 
                 var suggestion = current.Suggestion;
                 var newLfReplacement = MarkdownAnchorEngine.NormalizeLineEndings(suggestion.ReplacementText);
-                var lengthDelta = newLfReplacement.Length - suggestion.OldText.Length;
 
                 var nextFileSha = doc.FileSha256;
                 string? patchedLfDoc = null;
@@ -1022,6 +1024,24 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                     var rawText = Encoding.UTF8.GetString(rawBytes);
                     var usesCrLf = MarkdownAnchorEngine.UsesCrLf(rawText);
                     var lfText = MarkdownAnchorEngine.NormalizeLineEndings(rawText);
+
+                    // BUG-02: reconcile the whole doc against current disk text
+                    // before patching, so sibling anchors shift from fresh offsets
+                    // instead of stale stored ones. Without this, stamping the
+                    // patched SHA below would suppress later reconciliation of
+                    // drifted siblings.
+                    var currentSha = ComputeSha256Hex(rawBytes);
+                    if (!string.Equals(doc.FileSha256, currentSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        (doc, _) = ReconcileDocumentAnchors(doc, lfText, currentSha);
+                        idx = FindThreadIndexOrThrow(doc, threadId);
+                        current = doc.Threads[idx];
+                        mdAnchor = current.Anchor is MarkdownTextAnchor reconciledAnchor
+                            ? reconciledAnchor
+                            : throw new ParleyValidationException(
+                                "Cannot accept suggestion on a non-markdown_text anchor.",
+                                "invalid_suggestion_target");
+                    }
 
                     // Re-run Tier 1/2 resolution against current disk text
                     var resolved = MarkdownAnchorEngine.Reconcile(mdAnchor, lfText);
@@ -1103,7 +1123,23 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                             }
                         }
                     }
+
+                    // MIN-CORE-5: the patch region must match the suggestion's
+                    // old_text length, otherwise the sibling shift delta would be
+                    // computed from a span that does not correspond to what was
+                    // actually applied.
+                    if (patchOldEndOffset - patchStartOffset != suggestion.OldText.Length)
+                    {
+                        throw new ParleyConflictException(
+                            "The anchor's stored span no longer matches the suggestion's old_text; cannot safely shift sibling anchors.",
+                            "suggestion_conflict");
+                    }
                 }
+
+                // MIN-CORE-5: derive the shift delta from the ACTUAL patched region
+                // so a drifted anchor cannot shift siblings by a delta that does not
+                // match what was replaced.
+                var lengthDelta = newLfReplacement.Length - (patchOldEndOffset - patchStartOffset);
 
                 var newEndOffset = patchStartOffset + newLfReplacement.Length;
                 var (newStartLine, newEndLine) = patchedLfDoc is not null ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, patchStartOffset, newEndOffset) : (mdAnchor.StartLine, mdAnchor.StartLine + CountNewlines(newLfReplacement));
@@ -1165,31 +1201,47 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                         {
                             var shiftedStart = sibMd.StartOffset + lengthDelta;
                             var shiftedEnd = sibMd.EndOffset + lengthDelta;
-                            var (sibStartLine, sibEndLine) = patchedLfDoc is not null ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, shiftedStart, shiftedEnd) : (Math.Max(1, sibMd.StartLine + lineDelta), Math.Max(1, sibMd.EndLine + lineDelta));
 
-                            var sibPrefix = sibMd.Prefix;
-                            var sibSuffix = sibMd.Suffix;
-
-                            if (patchedLfDoc is not null && shiftedStart >= 0 && shiftedEnd <= patchedLfDoc.Length)
+                            // The shifted slice must still match the sibling's
+                            // current text; otherwise the shift landed on the wrong
+                            // text (e.g. a sibling that drifted from an external
+                            // edit), so re-reconcile against the patched doc instead
+                            // of trusting the shift or stamping a stale SHA.
+                            if (patchedLfDoc is not null && !IsShiftedSliceVerified(patchedLfDoc, shiftedStart, shiftedEnd, sibMd))
                             {
-                                var pStart = Math.Max(0, shiftedStart - MarkdownAnchorEngine.ContextRadiusChars);
-                                var sEnd = Math.Min(patchedLfDoc.Length, shiftedEnd + MarkdownAnchorEngine.ContextRadiusChars);
-                                sibPrefix = patchedLfDoc.Substring(pStart, shiftedStart - pStart);
-                                sibSuffix = patchedLfDoc.Substring(shiftedEnd, sEnd - shiftedEnd);
-                            }
-
-                            sibling = sibling with
-                            {
-                                Anchor = sibMd with
+                                sibling = sibling with
                                 {
-                                    StartOffset = shiftedStart,
-                                    EndOffset = shiftedEnd,
-                                    StartLine = sibStartLine,
-                                    EndLine = sibEndLine,
-                                    Prefix = sibPrefix,
-                                    Suffix = sibSuffix
+                                    Anchor = MarkdownAnchorEngine.Reconcile(sibMd, patchedLfDoc)
+                                };
+                            }
+                            else
+                            {
+                                var (sibStartLine, sibEndLine) = patchedLfDoc is not null ? MarkdownAnchorEngine.ComputeLineSpan(patchedLfDoc, shiftedStart, shiftedEnd) : (Math.Max(1, sibMd.StartLine + lineDelta), Math.Max(1, sibMd.EndLine + lineDelta));
+
+                                var sibPrefix = sibMd.Prefix;
+                                var sibSuffix = sibMd.Suffix;
+
+                                if (patchedLfDoc is not null && shiftedStart >= 0 && shiftedEnd <= patchedLfDoc.Length)
+                                {
+                                    var pStart = Math.Max(0, shiftedStart - MarkdownAnchorEngine.ContextRadiusChars);
+                                    var sEnd = Math.Min(patchedLfDoc.Length, shiftedEnd + MarkdownAnchorEngine.ContextRadiusChars);
+                                    sibPrefix = patchedLfDoc.Substring(pStart, shiftedStart - pStart);
+                                    sibSuffix = patchedLfDoc.Substring(shiftedEnd, sEnd - shiftedEnd);
                                 }
-                            };
+
+                                sibling = sibling with
+                                {
+                                    Anchor = sibMd with
+                                    {
+                                        StartOffset = shiftedStart,
+                                        EndOffset = shiftedEnd,
+                                        StartLine = sibStartLine,
+                                        EndLine = sibEndLine,
+                                        Prefix = sibPrefix,
+                                        Suffix = sibSuffix
+                                    }
+                                };
+                            }
                         }
                         else if (sibMd.EndOffset > patchStartOffset && patchedLfDoc is not null)
                         {
@@ -1453,19 +1505,23 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             var idx = FindThreadIndexOrThrow(doc, threadId);
             var current = doc.Threads[idx];
 
-            var nextAnchor = request.Anchor with { Status = AnchorStatus.Attached };
-            if (nextAnchor is MarkdownTextAnchor mdAnchor && File.Exists(diskPath))
-            {
-                var lfDoc = MarkdownAnchorEngine.NormalizeLineEndings(
-                    await File.ReadAllTextAsync(diskPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false));
+            // MIN-CORE-3: route client-supplied anchors through the same validation
+            // and reconciliation path CreateThreadAsync uses — unresolvable markdown
+            // anchors orphan instead of being force-stamped Attached, and invalid
+            // anchors are rejected.
+            var (diskBytes, _) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
+            var lfDocText = diskBytes is not null
+                ? MarkdownAnchorEngine.NormalizeLineEndings(Encoding.UTF8.GetString(diskBytes))
+                : null;
 
-                if (mdAnchor.StartOffset >= 0
-                    && mdAnchor.EndOffset > mdAnchor.StartOffset
-                    && mdAnchor.EndOffset <= lfDoc.Length)
-                {
-                    nextAnchor = MarkdownAnchorEngine.CreateFromOffsets(lfDoc, mdAnchor.StartOffset, mdAnchor.EndOffset);
-                }
-            }
+            var nextAnchor = request.Anchor switch
+            {
+                MarkdownTextAnchor md => ValidateAndBindMarkdownAnchor(md, lfDocText),
+                ImageRegionAnchor img => ValidateImageAnchor(img),
+                ExcalidrawElementsAnchor exc => ValidateExcalidrawAnchor(exc),
+                FileAnchor file => file with { Status = AnchorStatus.Attached },
+                _ => request.Anchor
+            };
 
             var now = DateTimeOffset.UtcNow;
             updatedThread = current with
@@ -1519,7 +1575,10 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                 };
             }
 
-            var (reconciled, _) = ReconcileDocumentAnchors(stored, lfText, stored.FileSha256);
+            // MIN-CORE-2: anchors were reconciled against the caller's buffer, so
+            // stamp the buffer's SHA — stamping the stale disk SHA would hand the
+            // plugin a self-inconsistent document.
+            var (reconciled, _) = ReconcileDocumentAnchors(stored, lfText, bufferSha);
 
             return reconciled;
         }
@@ -1609,16 +1668,49 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         var batchId = IdGenerator.NewBatchId();
         var now = DateTimeOffset.UtcNow;
         var stagedThreads = new Dictionary<string, CommentThread>(StringComparer.Ordinal);
+        var sortedFilePaths = threadsByFile.Keys.OrderBy(static p => p, StringComparer.Ordinal).ToList();
+        var stagedFiles = new List<(string FilePath, FileThreadsDocument Original, FileThreadsDocument Next)>();
+        var writtenSidecars = new List<string>();
 
-        foreach (var filePath in threadsByFile.Keys.OrderBy(static p => p, StringComparer.Ordinal))
+        async Task RollbackSidecarsAsync()
         {
-            var targetTids = threadsByFile[filePath];
-            var targetSet = new HashSet<string>(targetTids, StringComparer.Ordinal);
-            var diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, filePath, out _);
-
-            var gate = await store.AcquireFileGateAsync(vault, filePath, cancellationToken).ConfigureAwait(false);
-            try
+            foreach (var written in writtenSidecars)
             {
+                var original = stagedFiles.Find(f => string.Equals(f.FilePath, written, StringComparison.Ordinal)).Original;
+
+                try
+                {
+                    // Best effort with CancellationToken.None: the failing
+                    // operation may have been cancelled, but cleanup must still
+                    // run.
+                    await store.WriteFileThreadsAsync(vault, written, original, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Keep rolling back the remaining sidecars.
+                }
+            }
+        }
+
+        List<ReviewBatchItem> items;
+        ReviewBatchManifest manifest;
+
+        // BUG-03: hold every involved file gate in one deterministic order (the
+        // store dedupes and sorts by its path comparer), stage the whole batch in
+        // memory, and only write sidecars once everything validated. The manifest
+        // is written last and any failure rolls back the sidecars already written,
+        // so no thread is left PendingAgent pointing at a batch whose manifest
+        // never exists (the manifest-driven orphan sweep could never clean those).
+        var gates = await store.AcquireFileGatesAsync(vault, sortedFilePaths, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            foreach (var filePath in sortedFilePaths)
+            {
+                var targetTids = threadsByFile[filePath];
+                var targetSet = new HashSet<string>(targetTids, StringComparer.Ordinal);
+                var diskPath = ParleyPaths.ResolveSafeVaultFilePath(vault.CanonicalPath, filePath, out _);
+
                 var doc = await RequireStoredDocumentAsync(vault, filePath, cancellationToken).ConfigureAwait(false);
 
                 var (diskBytes, currentSha) = await ReadVaultFileBytesAndShaAsync(diskPath, cancellationToken).ConfigureAwait(false);
@@ -1639,7 +1731,11 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                         continue;
                     }
 
-                    // Mark draft user messages as Sent and attach BatchId
+                    // Mark draft user messages as Sent and attach BatchId. For a
+                    // thread already PendingAgent (re-batching), also retag the
+                    // replaced batch's Sent messages so revert/unsend keeps
+                    // matching them against the thread's new ActiveBatchId.
+                    var isRebatch = thread.PendingState == PendingState.PendingAgent && thread.ActiveBatchId is not null;
                     var updatedMessages = new List<ThreadMessage>(thread.Messages.Count);
 
                     foreach (var msg in thread.Messages)
@@ -1651,6 +1747,13 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                                 DeliveryState = DeliveryState.Sent,
                                 BatchId = batchId
                             });
+                        }
+                        else if (isRebatch
+                            && msg.Role == AuthorRole.User
+                            && msg.DeliveryState == DeliveryState.Sent
+                            && string.Equals(msg.BatchId, thread.ActiveBatchId, StringComparison.Ordinal))
+                        {
+                            updatedMessages.Add(msg with { BatchId = batchId });
                         }
                         else
                         {
@@ -1670,50 +1773,76 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                     updatedThreads.Add(staged);
                 }
 
-                // Verify all expected threads were found in the document
-                foreach(var tid in targetTids.Where(tid => !stagedThreads.ContainsKey(tid)))
-                {
-                    throw new ParleyNotFoundException($"Thread '{tid}' not found in '{filePath}'.", "thread_not_found");
-                }
-
-                var nextDoc = doc with
+                stagedFiles.Add((filePath, doc, doc with
                 {
                     UpdatedAt = now,
                     Threads = updatedThreads
+                }));
+            }
+
+            // Verify all expected threads were found before writing anything.
+            foreach (var tid in distinctIds)
+            {
+                if (!stagedThreads.ContainsKey(tid))
+                {
+                    throw new ParleyNotFoundException(
+                        $"Thread '{tid}' not found in '{fileOrderForThread[tid]}'.",
+                        "thread_not_found");
+                }
+            }
+
+            // Single commit region: sidecar writes, item build, manifest build and
+            // manifest write share one rollback so no failure window (e.g. an IO or
+            // cancellation fault in the item-build step) can strand threads as
+            // PendingAgent pointing at a manifest that was never committed.
+            try
+            {
+                foreach (var stagedFile in stagedFiles)
+                {
+                    await store.WriteFileThreadsAsync(vault, stagedFile.FilePath, stagedFile.Next, cancellationToken).ConfigureAwait(false);
+                    writtenSidecars.Add(stagedFile.FilePath);
+                }
+
+                // Build ordered items with default contextLines = 8
+                items = new List<ReviewBatchItem>(distinctIds.Count);
+
+                foreach (var tid in distinctIds)
+                {
+                    var filePath = fileOrderForThread[tid];
+                    var staged = stagedThreads[tid];
+                    items.Add(await BuildBatchItemAsync(vault, filePath, staged, contextLines: 8, cancellationToken).ConfigureAwait(false));
+                }
+
+                var handoffPrompt = BuildHandoffPrompt(batchId, items);
+
+                manifest = new ReviewBatchManifest
+                {
+                    BatchId = batchId,
+                    VaultId = vault.VaultId,
+                    VaultRoot = vault.CanonicalPath,
+                    TargetPtySessionId = request.TargetPtySessionId,
+                    HandoffPrompt = handoffPrompt,
+                    CreatedAtUtc = now,
+                    Items = items
                 };
 
-                await store.WriteFileThreadsAsync(vault, filePath, nextDoc, cancellationToken).ConfigureAwait(false);
+                await store.WriteBatchManifestAsync(vault.VaultId, manifest, cancellationToken).ConfigureAwait(false);
             }
-            finally
+            catch
+            {
+                // Roll the sidecars back so no thread is left pointing at a batch
+                // that was never committed (the manifest is absent or incomplete).
+                await RollbackSidecarsAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        finally
+        {
+            foreach (var gate in gates)
             {
                 gate.Release();
             }
         }
-
-        // Build ordered items with default contextLines = 8
-        var items = new List<ReviewBatchItem>(distinctIds.Count);
-
-        foreach (var tid in distinctIds)
-        {
-            var filePath = fileOrderForThread[tid];
-            var staged = stagedThreads[tid];
-            items.Add(await BuildBatchItemAsync(vault, filePath, staged, contextLines: 8, cancellationToken).ConfigureAwait(false));
-        }
-
-        var handoffPrompt = BuildHandoffPrompt(batchId, items);
-
-        var manifest = new ReviewBatchManifest
-        {
-            BatchId = batchId,
-            VaultId = vault.VaultId,
-            VaultRoot = vault.CanonicalPath,
-            TargetPtySessionId = request.TargetPtySessionId,
-            HandoffPrompt = handoffPrompt,
-            CreatedAtUtc = now,
-            Items = items
-        };
-
-        await store.WriteBatchManifestAsync(vault.VaultId, manifest, cancellationToken).ConfigureAwait(false);
 
         foreach (var item in items)
         {
@@ -2254,6 +2383,27 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         };
 
         return (next, anyAnchorChanged);
+    }
+
+    /// <summary>
+    /// True when [shiftedStart, shiftedEnd) lies in bounds in <paramref name="patchedDoc"/>
+    /// and still matches the anchor's current text; used to verify a post-patch sibling
+    /// shift landed on the right text before trusting it.
+    /// </summary>
+    private static bool IsShiftedSliceVerified(string patchedDoc, int shiftedStart, int shiftedEnd, MarkdownTextAnchor anchor)
+    {
+        if (shiftedStart < 0 || shiftedEnd > patchedDoc.Length || shiftedEnd < shiftedStart)
+        {
+            return false;
+        }
+
+        var target = !string.IsNullOrEmpty(anchor.CurrentText) ? anchor.CurrentText : anchor.Exact;
+        if (string.IsNullOrEmpty(target))
+        {
+            return false;
+        }
+
+        return patchedDoc.AsSpan(shiftedStart, shiftedEnd - shiftedStart).SequenceEqual(target.AsSpan());
     }
 
     private async Task<VaultRegistrationEntry> RequireVaultAsync(string vaultId, CancellationToken cancellationToken)

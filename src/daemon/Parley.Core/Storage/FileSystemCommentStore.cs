@@ -22,6 +22,7 @@ public interface ICommentStore
     Task<ReviewBatchManifest?> ReadBatchManifestAsync(string vaultId, string batchId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ReviewBatchManifest>> ReadAllBatchManifestsAsync(string vaultId, CancellationToken cancellationToken = default);
     Task<SemaphoreSlim> AcquireFileGateAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SemaphoreSlim>> AcquireFileGatesAsync(VaultRegistrationEntry vault, IReadOnlyCollection<string> normalizedRelativePaths, CancellationToken cancellationToken = default);
     void CleanStaleTempFiles(TimeSpan? maxAge = null, string? extraRoot = null);
 }
 
@@ -126,6 +127,51 @@ public sealed class FileSystemCommentStore : ICommentStore
         return gate;
     }
 
+    /// <summary>
+    /// Acquires the per-file gates for all given relative paths in deterministic
+    /// <see cref="PathKeyComparer"/> order (the same order <see cref="RelocateSingleSidecarAsync"/>
+    /// uses), so concurrent multi-file operations cannot deadlock against each other.
+    /// Paths resolving to the same sidecar acquire that gate only once. On failure any
+    /// already-acquired gates are released before rethrowing.
+    /// </summary>
+    public async Task<IReadOnlyList<SemaphoreSlim>> AcquireFileGatesAsync(VaultRegistrationEntry vault, IReadOnlyCollection<string> normalizedRelativePaths, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(normalizedRelativePaths);
+
+        // Dedupe by resolved sidecar path: case-variant relative paths can map to the
+        // same gate key on Windows, and SemaphoreSlim(1,1) is not reentrant.
+        var sidecarPaths = new Dictionary<string, byte>(PathKeyComparer);
+
+        foreach (var relativePath in normalizedRelativePaths)
+        {
+            sidecarPaths[ResolveSidecarPath(vault, relativePath)] = 0;
+        }
+
+        var orderedPaths = sidecarPaths.Keys.OrderBy(static key => key, PathKeyComparer).ToList();
+        var acquired = new List<SemaphoreSlim>(orderedPaths.Count);
+
+        try
+        {
+            foreach (var sidecarPath in orderedPaths)
+            {
+                var gate = fileGates.GetOrAdd(sidecarPath, static _ => new(1, 1));
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquired.Add(gate);
+            }
+        }
+        catch
+        {
+            foreach (var gate in acquired)
+            {
+                gate.Release();
+            }
+
+            throw;
+        }
+
+        return acquired;
+    }
+
     public async Task<FileThreadsDocument?> ReadFileThreadsAsync(VaultRegistrationEntry vault, string normalizedRelativePath, CancellationToken cancellationToken = default)
     {
         var sidecarPath = ResolveSidecarPath(vault, normalizedRelativePath);
@@ -156,6 +202,15 @@ public sealed class FileSystemCommentStore : ICommentStore
         {
             File.Delete(sidecarPath);
         }
+
+        // The sidecar is gone: evict its gate so fileGates tracks only live paths.
+        // All callers hold this gate while deleting (ParleyWorkspaceService's delete
+        // paths), so eviction happens under a held gate: threads already queued on the
+        // old gate wake to a missing sidecar and fail cleanly, and a later GetOrAdd
+        // creates a fresh gate. The evicted semaphore is intentionally not disposed —
+        // queued waiters may still reference it, and an unreferenced SemaphoreSlim(1,1)
+        // holds no kernel handle (its AvailableWaitHandle is never touched).
+        fileGates.TryRemove(sidecarPath, out _);
 
         return Task.CompletedTask;
     }
@@ -197,6 +252,17 @@ public sealed class FileSystemCommentStore : ICommentStore
                 {
                     documents.Add(doc);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Corrupt (JsonException) or locked/unreadable (IOException) sidecar: skip
+                // it so one bad file cannot wedge vault-wide listing and thread lookups
+                // (mirrors ReadAllBatchManifestsAsync). Parley.Core has no logger; the
+                // daemon's exit hook logs the failures it observes on stderr.
             }
             finally
             {
@@ -333,9 +399,12 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
 
         // Vault-local storage modes keep sidecars (and their temp files) inside the vault.
+        // The extraRoot may be the vault root itself (AdjacentSidecar), so this walk is
+        // restricted to Parley's own sidecar temp naming and skips ignored vault subpaths;
+        // it must never delete user files that happen to contain ".tmp." in their name.
         if (!string.IsNullOrWhiteSpace(extraRoot) && Directory.Exists(extraRoot))
         {
-            CleanTempFilesUnderDirectory(extraRoot, cutoffUtc);
+            CleanParleyTempFilesUnderDirectory(extraRoot, cutoffUtc);
         }
     }
 
@@ -439,6 +508,128 @@ public sealed class FileSystemCommentStore : ICommentStore
         }
     }
 
+    /// <summary>
+    /// Deletes only Parley's own sidecar temp files (<c>&lt;name&gt;.threads.json.tmp.&lt;pid&gt;.&lt;ulid&gt;</c>)
+    /// under a vault-tree root, skipping ignored vault subpaths (.git, .obsidian,
+    /// node_modules). Must never touch user files that merely contain ".tmp." in their
+    /// name: the extraRoot may be the vault root itself (AdjacentSidecar mode).
+    /// </summary>
+    private static void CleanParleyTempFilesUnderDirectory(string rootDir, DateTime cutoffUtc)
+    {
+        var stack = new Stack<string>();
+        stack.Push(rootDir);
+
+        while (stack.Count > 0)
+        {
+            var dir = stack.Pop();
+
+            try
+            {
+                foreach (var sub in Directory.EnumerateDirectories(dir))
+                {
+                    if (!IsIgnoredVaultDirectory(rootDir, sub))
+                    {
+                        stack.Push(sub);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(dir, "*.threads.json.tmp.*", SearchOption.TopDirectoryOnly))
+                {
+                    if (!IsParleySidecarTempFileName(Path.GetFileName(file)))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var lastWriteUtc = File.GetLastWriteTimeUtc(file);
+
+                        if (lastWriteUtc <= cutoffUtc)
+                        {
+                            File.Delete(file);
+                        }
+                    }
+                    catch (IOException)
+                    {
+                        // Ignore locked active temp file
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="fileName"/> matches the exact temp shape produced by
+    /// <see cref="AtomicWriteBytesAsync"/> for a sidecar target:
+    /// <c>&lt;name&gt;.threads.json.tmp.&lt;pid&gt;.&lt;26-char ULID&gt;</c>.
+    /// </summary>
+    private static bool IsParleySidecarTempFileName(string fileName)
+    {
+        const string Marker = ".threads.json.tmp.";
+        const string UlidAlphabet = "0123456789abcdefghjkmnpqrstvwxyz";
+
+        var markerIndex = fileName.LastIndexOf(Marker, StringComparison.Ordinal);
+        if (markerIndex < 0)
+        {
+            return false;
+        }
+
+        var tail = fileName[(markerIndex + Marker.Length)..];
+        var separatorIndex = tail.IndexOf('.');
+        if (separatorIndex <= 0 || separatorIndex != tail.Length - 27)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < separatorIndex; i++)
+        {
+            if (!char.IsAsciiDigit(tail[i]))
+            {
+                return false;
+            }
+        }
+
+        for (var i = separatorIndex + 1; i < tail.Length; i++)
+        {
+            if (UlidAlphabet.IndexOf(tail[i]) < 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsIgnoredVaultDirectory(string vaultRoot, string candidateDir)
+    {
+        var rel = Path.GetRelativePath(vaultRoot, candidateDir).Replace('\\', '/');
+
+        return rel.Equals(".git", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("node_modules", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals(".obsidian", StringComparison.OrdinalIgnoreCase)
+            || rel.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)
+            || rel.StartsWith("node_modules/", StringComparison.OrdinalIgnoreCase)
+            || rel.StartsWith(".obsidian/", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void TryDeleteQuietly(string path)
     {
         try
@@ -510,6 +701,11 @@ public sealed class FileSystemCommentStore : ICommentStore
                 if (!PathKeyComparer.Equals(oldSidecar, newSidecar))
                 {
                     File.Delete(oldSidecar);
+
+                    // The old sidecar is gone: evict its gate so fileGates tracks only
+                    // live paths. Both gates are held here, so eviction happens under a
+                    // held gate (see DeleteFileThreadsAsync for the race discussion).
+                    fileGates.TryRemove(oldSidecar, out _);
                 }
             }
             finally
