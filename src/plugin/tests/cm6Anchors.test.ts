@@ -266,6 +266,66 @@ describe("parley CM6 StateField", () => {
     expect(sawWidget).toBe(true);
   });
 
+  it("skips the suggestion widget when the mapped slice no longer equals old_text (MIN-PLG-8)", () => {
+    const { extension, anchorField } = makeExtension();
+    const state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+
+    const next = state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [
+          makeThread({
+            id: "thr_a",
+            anchor: {
+              kind: "markdown_text",
+              status: "drifted",
+              exact: "34567",
+              current_text: "34567",
+              prefix: "012",
+              suffix: "89",
+              start_offset: 3,
+              end_offset: 8,
+              start_line: 1,
+              end_line: 1,
+            },
+            suggestion: {
+              id: "sug_1",
+              source_message_id: null,
+              // The buffer moved on: the anchored slice is "34567", not this.
+              old_text: "99999",
+              replacement_text: "00000",
+              status: "pending",
+              diff_spans: null,
+              created_at: "2026-01-01T00:00:00Z",
+              resolved_at: null,
+            },
+          }),
+        ],
+        selectedThreadId: null,
+      }),
+    }).state;
+
+    // The anchor mark still shows the thread location …
+    const data = next.field(anchorField);
+    expect(data.items[0]).toMatchObject({ from: 3, to: 8 });
+
+    // … but no delete-mark or Accept/Reject widget for text that isn't there.
+    let sawSuggestMark = false;
+    let sawWidget = false;
+    data.deco.between(0, next.doc.length, (_from, _to, value) => {
+      const spec = value.spec as { class?: string; widget?: unknown };
+      if (spec.class === "parley-cm-suggest-del") {
+        sawSuggestMark = true;
+      }
+      if (spec.widget !== undefined) {
+        sawWidget = true;
+      }
+    });
+
+    expect(sawSuggestMark).toBe(false);
+    expect(sawWidget).toBe(false);
+  });
+
   it("skips orphaned anchors and resolved threads", () => {
     const { extension, anchorField } = makeExtension();
     const state = EditorState.create({ doc: "0123456789", extensions: [extension] });
@@ -394,6 +454,7 @@ describe("parley CM6 inline thread card", () => {
       markThreadRead: async () => {},
       closeInlineThread: () => {},
       dispatchBatch: async () => {},
+      refreshAllThreads: async () => {},
     };
   }
 
@@ -515,6 +576,7 @@ describe("parley CM6 pending-thread composer", () => {
       markThreadRead: async () => {},
       closeInlineThread: () => {},
       dispatchBatch: async () => {},
+      refreshAllThreads: async () => {},
     };
   }
 

@@ -118,6 +118,61 @@ describe("upsertThread / removeThreadById", () => {
   });
 });
 
+describe("upsertThread relocation (BUG-14)", () => {
+  it("relocates a thread reported under a different path without duplicating its summary", () => {
+    const store = createParleyStore();
+    store.getState().upsertThread("notes/old.md", makeThread({ id: "thr_1" }));
+    store.getState().upsertThread("notes/old.md", makeThread({ id: "thr_2" }));
+
+    // The daemon reports thr_1 under its canonical path: the summary must
+    // relocate, not append a duplicate (duplicate sidebar cards / double-counted drafts).
+    store.getState().upsertThread(
+      "notes/new.md",
+      makeThread({ id: "thr_1", pending_state: "draft" }),
+    );
+
+    const summaries = store.getState().vaultThreadSummaries;
+    expect(summaries).toHaveLength(2);
+    expect(summaries.find((s) => s.thread.id === "thr_1")?.file_path).toBe("notes/new.md");
+    expect(store.getState().threadsByFile["notes/old.md"]?.map((t) => t.id)).toEqual(["thr_2"]);
+    expect(store.getState().threadsByFile["notes/new.md"]?.map((t) => t.id)).toEqual(["thr_1"]);
+  });
+
+  it("drops the stale bucket entirely when its last thread relocates", () => {
+    const store = createParleyStore();
+    store.getState().upsertThread("notes/old.md", makeThread({ id: "thr_1" }));
+
+    store.getState().upsertThread("notes/new.md", makeThread({ id: "thr_1" }));
+
+    expect(store.getState().threadsByFile["notes/old.md"]).toBeUndefined();
+    expect(store.getState().vaultThreadSummaries).toHaveLength(1);
+  });
+
+  it("removeThreadById without a path scans every bucket", () => {
+    const store = createParleyStore();
+    store.getState().upsertThread("notes/a.md", makeThread({ id: "thr_1" }));
+    store.getState().upsertThread("notes/b.md", makeThread({ id: "thr_2" }));
+
+    store.getState().removeThreadById("thr_1");
+
+    expect(store.getState().threadsByFile["notes/a.md"]).toEqual([]);
+    expect(store.getState().threadsByFile["notes/b.md"]?.map((t) => t.id)).toEqual(["thr_2"]);
+    expect(store.getState().vaultThreadSummaries.map((s) => s.thread.id)).toEqual(["thr_2"]);
+  });
+
+  it("replaceThreadsByFile swaps the whole per-file cache", () => {
+    const store = createParleyStore();
+    store.getState().upsertThread("notes/a.md", makeThread({ id: "thr_1" }));
+
+    store.getState().replaceThreadsByFile({
+      "notes/b.md": [makeThread({ id: "thr_2" })],
+    });
+
+    expect(Object.keys(store.getState().threadsByFile)).toEqual(["notes/b.md"]);
+    expect(store.getState().threadsByFile["notes/b.md"]?.map((t) => t.id)).toEqual(["thr_2"]);
+  });
+});
+
 describe("pendingNewThread", () => {
   it("defaults to null and round-trips through set/clear", () => {
     const store = createParleyStore();

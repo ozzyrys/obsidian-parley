@@ -438,7 +438,9 @@ describe("Store PTY session transitions & /v1/events sync", () => {
         event: "hello",
       }),
     );
-    expect(eventSocket.currentSeq).toBe(7);
+    // CLI parity (DaemonClient.cs): hello is a control frame — the cursor only
+    // advances on processed ring events, so the initial seq survives hello.
+    expect(eventSocket.currentSeq).toBeNull();
 
     const rawChanged = JSON.stringify({
       seq: 8,

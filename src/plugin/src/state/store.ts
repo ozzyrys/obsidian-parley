@@ -52,6 +52,7 @@ export interface ParleyClientState {
   setConnectionStatus(status: DaemonConnectionStatus, errorMessage?: string | null): void;
   setLastEventSeq(seq: number): void;
   setFileThreads(filePath: string, threads: readonly CommentThread[]): void;
+  replaceThreadsByFile(fileThreads: Readonly<Record<string, readonly CommentThread[]>>): void;
   setPtySessions(sessions: readonly PtySessionInfoDto[]): void;
   upsertPtySession(session: PtySessionInfoDto, activate?: boolean): void;
   applyPtySessionChanged(change: PtySessionChangedPayloadDto): boolean;
@@ -118,6 +119,7 @@ export function createParleyStore(): ParleyStore {
           [filePath]: threads,
         },
       })),
+    replaceThreadsByFile: (fileThreads) => set({ threadsByFile: { ...fileThreads } }),
     setPtySessions: (sessions) =>
       set((prev) => {
         const ordered = [...sessions].sort((a, b) =>
@@ -256,12 +258,18 @@ export function createParleyStore(): ParleyStore {
             ? currentFileThreads.map((t, i) => (i === idx ? thread : t))
             : [...currentFileThreads, thread];
 
+        // Match on thread.id ALONE (BUG-14): the daemon is the source of truth
+        // for file paths. A thread reported under a different path (canonical vs
+        // client-relative divergence) must relocate — updating its summary's
+        // file_path and evicting the stale per-file bucket entry — instead of
+        // appending a duplicate summary (duplicate sidebar cards, double-counted
+        // drafts, stale inline-card pick).
         const existingSummary = prev.vaultThreadSummaries.find(
-          (s) => s.file_path === filePath && s.thread.id === thread.id,
+          (s) => s.thread.id === thread.id,
         );
         const nextSummaries = existingSummary
           ? prev.vaultThreadSummaries.map((s) =>
-              s === existingSummary ? { ...s, thread } : s,
+              s === existingSummary ? { ...s, file_path: filePath, thread } : s,
             )
           : [
               ...prev.vaultThreadSummaries,
@@ -274,16 +282,42 @@ export function createParleyStore(): ParleyStore {
               },
             ];
 
+        const threadsByFile: Record<string, readonly CommentThread[]> = {
+          ...prev.threadsByFile,
+          [filePath]: nextFileThreads,
+        };
+        if (existingSummary !== undefined && existingSummary.file_path !== filePath) {
+          const staleBucket = threadsByFile[existingSummary.file_path];
+          if (staleBucket !== undefined) {
+            const evicted = staleBucket.filter((t) => t.id !== thread.id);
+            if (evicted.length === 0) {
+              delete threadsByFile[existingSummary.file_path];
+            } else {
+              threadsByFile[existingSummary.file_path] = evicted;
+            }
+          }
+        }
+
         return {
-          threadsByFile: { ...prev.threadsByFile, [filePath]: nextFileThreads },
+          threadsByFile,
           vaultThreadSummaries: nextSummaries,
         };
       }),
     removeThreadById: (threadId, filePath) =>
       set((prev) => {
         const fileMap = { ...prev.threadsByFile };
-        if (filePath !== undefined && fileMap[filePath]) {
-          fileMap[filePath] = fileMap[filePath].filter((t) => t.id !== threadId);
+        // Without a file path, scan every bucket: the thread may live under a
+        // different path than the event's (daemon-canonical vs client-relative).
+        const bucketPaths = filePath !== undefined ? [filePath] : Object.keys(fileMap);
+        for (const path of bucketPaths) {
+          const bucket = fileMap[path];
+          if (bucket === undefined) {
+            continue;
+          }
+          const filtered = bucket.filter((t) => t.id !== threadId);
+          if (filtered.length !== bucket.length) {
+            fileMap[path] = filtered;
+          }
         }
         return {
           threadsByFile: fileMap,

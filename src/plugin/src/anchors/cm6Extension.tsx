@@ -323,7 +323,14 @@ function buildDecorationSet(
       }).range(item.from, item.to),
     );
 
-    if (item.thread.suggestion?.status === "pending") {
+    // MIN-PLG-8: only render the delete-mark + inline Accept/Reject widget when
+    // the mapped slice actually equals the suggestion's old_text. A drifted or
+    // clamped anchor would otherwise highlight (and offer to delete) the wrong
+    // text; the anchor mark above still shows the thread location.
+    if (
+      item.thread.suggestion?.status === "pending" &&
+      state.sliceDoc(item.from, item.to) === item.thread.suggestion.old_text
+    ) {
       decorations.push(
         Decoration.mark({ class: "parley-cm-suggest-del" }).range(item.from, item.to),
       );

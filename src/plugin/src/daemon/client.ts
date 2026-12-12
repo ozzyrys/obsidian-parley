@@ -7,7 +7,6 @@ import path from "node:path";
 import { requestUrl } from "obsidian";
 import {
   type AddCommentRequestDto,
-  type CommentThread,
   type CreatePtySessionRequestDto,
   type CreateThreadPayload,
   type FileThreadsDocumentDto,
@@ -191,24 +190,6 @@ export class ParleyDaemonClient {
       obsidian_app_id: obsidianAppId ?? null,
       storage_mode: "vault_hidden_folder",
     });
-  }
-
-  async getFileThreads(vaultId: string, relativePath: string): Promise<readonly CommentThread[]> {
-    const encoded = relativePath.split("/").map(encodeURIComponent).join("/");
-    const doc = await this.requestJson<{ readonly threads: readonly CommentThread[] }>(
-      "GET",
-      `/v1/vaults/${encodeURIComponent(vaultId)}/files/${encoded}`,
-    );
-    return doc.threads;
-  }
-
-  async createThread(vaultId: string, payload: CreateThreadPayload): Promise<CommentThread> {
-    const summary = await this.requestJson<{ readonly thread: CommentThread }>(
-      "POST",
-      `/v1/vaults/${encodeURIComponent(vaultId)}/threads`,
-      payload,
-    );
-    return summary.thread;
   }
 
   async listThreads(

@@ -19,6 +19,7 @@ import type {
   MarkdownTextAnchor,
   PtySessionInfoDto,
   ThreadAnchor,
+  ThreadSummaryDto,
 } from "./protocol";
 import {
   BUILTIN_AGENT_PRESETS,
@@ -108,6 +109,14 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   private readonly cm6Views = new Map<string, EditorView[]>();
   /** Last markdown file the user had open; survives sidebar focus stealing. */
   private lastMarkdownFilePath: string | null = null;
+  /** instance_id from the last hello; distinguishes daemon restart from a transient blip (BUG-13). */
+  private lastDaemonInstanceId: string | null = null;
+  /** In-flight markThreadRead requests, keyed by thread id (MIN-PLG-9). */
+  private readonly inFlightReads = new Set<string>();
+  /** Coalesces the duplicate per-file fetch Obsidian's double events cause (NIT-PLG-3). */
+  private activeFileFetch: { readonly path: string; readonly promise: Promise<void> } | null = null;
+  /** Serializes escalation handlers so overlapping reconnect failures cannot double-spawn (slice-6 P3). */
+  private escalationInFlight = false;
 
   getClient(): ParleyDaemonClient | null {
     return this.daemonClient;
@@ -220,7 +229,9 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       id: "send-selection-to-terminal",
       name: "Send selection to active terminal",
       editorCallback: (editor: Editor, ctx: MarkdownView | MarkdownFileInfo) => {
-        void this.sendSelectionToActiveTerminal(editor, ctx);
+        void this.sendSelectionToActiveTerminal(editor, ctx).catch((err) => {
+          new Notice(`Send to terminal failed: ${this.errorMessage(err)}`);
+        });
       },
     });
 
@@ -497,6 +508,8 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       !this.unloaded && generation === this.connectionGeneration && this.daemonClient === client;
     const socket = new ParleyEventSocket({
       initialSinceSeq: this.store.getState().lastEventSeq,
+      initialInstanceId: this.lastDaemonInstanceId,
+      expectedVaultId: vaultId,
       buildUrl: (sinceSeq) => client.buildEventsWsUrl(vaultId, sinceSeq),
       getProtocols: () => client.wsProtocols,
       onConnectionChange: (connected) => {
@@ -531,9 +544,116 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
           void this.refreshPtySessions(client, vaultId, generation);
         }
       },
+      onInstanceId: (instanceId) => {
+        this.lastDaemonInstanceId = instanceId;
+      },
+      onSeqGap: () => {
+        void this.resyncVaultThreadsAfterGap(client, generation);
+      },
+      onReconnectEscalate: () => {
+        void this.escalateEventSocketReconnect(client, generation);
+      },
     });
     this.eventSocket = socket;
     socket.start();
+  }
+
+  /**
+   * BUG-13/MIN-PLG-2: a seq gap means events were missed between the last
+   * processed seq and the received one. The socket already advanced the cursor;
+   * pull an authoritative vault snapshot so the store cannot silently drop the
+   * gap window.
+   */
+  private async resyncVaultThreadsAfterGap(
+    client: ParleyDaemonClient,
+    generation: number,
+  ): Promise<void> {
+    const isCurrent = () =>
+      !this.unloaded && generation === this.connectionGeneration && this.daemonClient === client;
+    if (!isCurrent()) {
+      return;
+    }
+    const vaultId = this.store.getState().vaultId;
+    if (!vaultId) {
+      return;
+    }
+    try {
+      const summaries = await client.listThreads(vaultId, { status: "all" });
+      if (!isCurrent()) {
+        return;
+      }
+      this.applyVaultThreadSnapshot(summaries);
+    } catch {
+      // The next event, reconnect, or manual refresh retries the resync.
+    }
+  }
+
+  /**
+   * BUG-13: N consecutive event-socket reconnect failures. Mirrors the CLI's
+   * RefreshEndpointAsync — re-resolve runtime.json via the ensure-running path.
+   * Same endpoint ⇒ transient unreachability: keep retrying it. Different
+   * endpoint ⇒ the daemon restarted (new port/token): rebuild client + socket;
+   * the new socket's hello carries the fresh instance_id, which resets the seq
+   * cursor and replays the new ring from the start.
+   */
+  private async escalateEventSocketReconnect(
+    client: ParleyDaemonClient,
+    generation: number,
+  ): Promise<void> {
+    const isCurrent = () =>
+      !this.unloaded && generation === this.connectionGeneration && this.daemonClient === client;
+    if (!isCurrent()) {
+      return;
+    }
+    // Slice-6 P3: noteConnectFailure resets its counter when it fires, so
+    // escalation can re-fire every 3 failures — faster than one async handler
+    // (ensureRunning spawn + health wait) completes. Without this guard two
+    // runs overlap and reconnectDaemonAndSync's bootPromise = null clobbers
+    // the first run's task reference.
+    if (this.escalationInFlight) {
+      return;
+    }
+    this.escalationInFlight = true;
+
+    try {
+      let refreshed: ParleyDaemonClient;
+      try {
+        refreshed = await ParleyDaemonClient.ensureRunning({
+          binaryPath: this.detectDaemonBinaryPath(),
+        });
+      } catch {
+        // Daemon unreachable and not startable: the socket keeps retrying.
+        return;
+      }
+      if (!isCurrent()) {
+        return;
+      }
+
+      const sameEndpoint =
+        refreshed.runtimeInfo.port === client.runtimeInfo.port &&
+        refreshed.runtimeInfo.token === client.runtimeInfo.token;
+      if (sameEndpoint) {
+        // Transient unreachability on the same endpoint: keep retrying it.
+        return;
+      }
+
+      // reconnectDaemonAndSync bumps the generation, retiring this socket's
+      // callbacks; a failure already set the error status in connectDaemonInternal.
+      await this.reconnectDaemonAndSync().catch(() => {});
+    } finally {
+      this.escalationInFlight = false;
+    }
+  }
+
+  /** Replaces summaries AND the per-file cache from a vault-wide snapshot. */
+  private applyVaultThreadSnapshot(summaries: readonly ThreadSummaryDto[]): void {
+    const state = this.store.getState();
+    state.setVaultThreadSummaries(summaries);
+    const byFile: Record<string, CommentThread[]> = {};
+    for (const summary of summaries) {
+      (byFile[summary.file_path] ??= []).push(summary.thread);
+    }
+    state.replaceThreadsByFile(byFile);
   }
 
   private async refreshPtySessions(
@@ -595,17 +715,24 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     await this.activateTerminalView();
     await this.ensureConnectedAndSynced();
 
-    const client = this.daemonClient;
     let activeId = this.store.getState().activePtySessionId;
     const activeSession = this.store
       .getState()
       .ptySessions.find((s) => s.session_id === activeId && s.is_running);
 
     if (!activeSession) {
-      const spawned = await this.spawnSession();
-      activeId = spawned.session_id;
+      try {
+        const spawned = await this.spawnSession();
+        activeId = spawned.session_id;
+      } catch {
+        // spawnSession already surfaced a Notice; don't double-report (MIN-PLG-3).
+        return;
+      }
     }
 
+    // Re-read after the spawn/connect awaits: ensureConnectedAndSynced and
+    // spawnSession can swap the installed client (MIN-PLG-3).
+    const client = this.daemonClient;
     if (!client || !activeId) {
       return;
     }
@@ -872,7 +999,62 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     try {
       await client.unsendThread(this.requireVaultId(), threadId);
     } catch (err) {
+      if (this.isNotPendingConflict(err)) {
+        // BUG-15: the daemon already auto-reverted this thread (batch PTY exit
+        // or orphan sweep). A refreshed draft means the "unsend" goal is
+        // already satisfied — sync silently. Anything else (e.g. the agent
+        // already replied) gets a targeted Notice instead of a failure for a
+        // stale action.
+        const refreshed = await this.syncThreadFromDaemon(client, threadId);
+        if (refreshed === null) {
+          new Notice(`Unsend failed: could not refresh thread state (${this.errorMessage(err)})`);
+        } else if (refreshed.thread.pending_state !== "draft") {
+          new Notice("Thread is no longer pending — the agent already replied.");
+        }
+        return;
+      }
       new Notice(`Unsend failed: ${this.errorMessage(err)}`);
+    }
+  }
+
+  /** True when a daemon error is the 409 not_pending conflict (BUG-15). */
+  private isNotPendingConflict(err: unknown): boolean {
+    const msg = this.errorMessage(err);
+    return msg.includes("(409)") && msg.includes("not_pending");
+  }
+
+  /**
+   * True when a daemon error is a 404 — the resource was never tracked
+   * (MIN-PLG-4: the rename endpoint answers 200 for untracked files, so a 404
+   * here is the benign "never tracked" case, not a genuine failure).
+   */
+  private isDaemonNotFound(err: unknown): boolean {
+    const msg = this.errorMessage(err);
+    return msg.includes("failed (404)");
+  }
+
+  /**
+   * Re-fetches one thread from the daemon and upserts it into the store.
+   * Returns null when the refresh itself fails (thread deleted, daemon down).
+   */
+  private async syncThreadFromDaemon(
+    client: ParleyDaemonClient,
+    threadId: string,
+  ): Promise<ThreadSummaryDto | null> {
+    const vaultId = this.store.getState().vaultId;
+    if (!vaultId) {
+      return null;
+    }
+    try {
+      const summary = await client.getThread(vaultId, threadId);
+      if (this.unloaded || this.daemonClient !== client) {
+        return null;
+      }
+      this.store.getState().upsertThread(summary.file_path, summary.thread);
+      this.pushEditorThreadsForFile(summary.file_path);
+      return summary;
+    } catch {
+      return null;
     }
   }
 
@@ -901,8 +1083,26 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     try {
       await client.unsendThread(this.requireVaultId(), threadId);
     } catch (err) {
-      new Notice(`Unsend failed: ${this.errorMessage(err)}`);
-      return;
+      if (!this.isNotPendingConflict(err)) {
+        new Notice(`Unsend failed: ${this.errorMessage(err)}`);
+        return;
+      }
+      // BUG-15: 409 not_pending means the daemon already auto-reverted this
+      // thread (its batch's PTY session exited, or the orphan sweep). Refresh
+      // and re-dispatch only when it is genuinely back in draft; never blindly
+      // retry and never double-dispatch an already-answered thread.
+      const refreshed = await this.syncThreadFromDaemon(client, threadId);
+      if (refreshed === null) {
+        new Notice(`Resend failed: could not refresh thread state (${this.errorMessage(err)})`);
+        return;
+      }
+      if (refreshed.thread.pending_state !== "draft") {
+        new Notice(
+          "Agent already replied — the thread is no longer pending, so there is nothing to resend.",
+        );
+        return;
+      }
+      // Back in draft: fall through to the dispatch below (store refreshed above).
     }
 
     let targetSessionId: string | null = null;
@@ -970,6 +1170,42 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
 
     this.pushEditorThreadsForFile(filePath);
+  }
+
+  /**
+   * §9.3 decision 3: explicit user action that eagerly loads ALL threads via
+   * listThreads(status: "all"). Full replacement through applyVaultThreadSnapshot
+   * (slice-6 P2): threads deleted daemon-side while events were missed — the
+   * exact recovery scenario — must leave the store, or stale cards 404 on
+   * click. The snapshot action dedupes/buckets by thread.id, so a bulk refresh
+   * still can never create duplicate summaries. Per-file lazy loading remains
+   * the default.
+   */
+  async refreshAllThreads(): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) {
+      return;
+    }
+    const vaultId = this.store.getState().vaultId;
+    if (!vaultId) {
+      return;
+    }
+
+    try {
+      const summaries = await client.listThreads(vaultId, { status: "all" });
+      if (this.unloaded || this.daemonClient !== client) {
+        return;
+      }
+      // Full replacement, not merge-only: a thread absent from the snapshot
+      // was deleted daemon-side and must be removed (bucket + summary).
+      this.applyVaultThreadSnapshot(summaries);
+      const activeFilePath = this.store.getState().activeFilePath;
+      if (activeFilePath !== null) {
+        this.pushEditorThreadsForFile(activeFilePath);
+      }
+    } catch (err) {
+      new Notice(`Refresh failed: ${this.errorMessage(err)}`);
+    }
   }
 
   async acceptSuggestion(filePath: string, thread: CommentThread): Promise<void> {
@@ -1085,17 +1321,28 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
 
-    const client = await this.requireClient();
-    if (!client) {
+    // MIN-PLG-9: the store still says unread until the daemon round-trip
+    // lands; dedupe the rapid deselect/reselect race so one thread never
+    // fires concurrent setThreadUnread requests.
+    if (this.inFlightReads.has(threadId)) {
       return;
     }
-
+    this.inFlightReads.add(threadId);
     try {
-      const updated = await client.setThreadUnread(this.requireVaultId(), threadId, false);
-      this.store.getState().upsertThread(updated.file_path, updated.thread);
-      this.pushEditorThreadsForFile(updated.file_path);
-    } catch {
-      // Non-fatal: the unread flag will clear on the next refresh.
+      const client = await this.requireClient();
+      if (!client) {
+        return;
+      }
+
+      try {
+        const updated = await client.setThreadUnread(this.requireVaultId(), threadId, false);
+        this.store.getState().upsertThread(updated.file_path, updated.thread);
+        this.pushEditorThreadsForFile(updated.file_path);
+      } catch {
+        // Non-fatal: the unread flag will clear on the next refresh.
+      }
+    } finally {
+      this.inFlightReads.delete(threadId);
     }
   }
 
@@ -1355,6 +1602,27 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
 
+    // NIT-PLG-3: Obsidian fires both a vault file event and `active-leaf-change`
+    // for one navigation. Coalesce per-path fetches so a single navigation
+    // issues one getFileThreadsDocument request.
+    const inflight = this.activeFileFetch;
+    if (inflight !== null && inflight.path === filePath) {
+      await inflight.promise;
+      return;
+    }
+
+    const task = this.fetchFileThreadsForNavigation(filePath);
+    this.activeFileFetch = { path: filePath, promise: task };
+    try {
+      await task;
+    } finally {
+      if (this.activeFileFetch?.promise === task) {
+        this.activeFileFetch = null;
+      }
+    }
+  }
+
+  private async fetchFileThreadsForNavigation(filePath: string): Promise<void> {
     try {
       await this.ensureConnectedAndSynced();
     } catch {
@@ -1384,12 +1652,29 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   private async onFileRenamed(newPath: string, oldPath: string): Promise<void> {
     const client = this.daemonClient;
     const vaultId = this.store.getState().vaultId;
-    if (client && vaultId) {
-      try {
-        await client.renameVaultPath(vaultId, oldPath, newPath);
-      } catch {
-        // Daemon may not track this file yet.
+    if (!client || !vaultId) {
+      // No daemon to confirm the rename against: never move local state ahead
+      // of the daemon (MIN-PLG-4). The next file.renamed event, file open, or
+      // refresh re-syncs.
+      return;
+    }
+
+    try {
+      await client.renameVaultPath(vaultId, oldPath, newPath);
+    } catch (err) {
+      // MIN-PLG-4 (slice-6 P2): the rename endpoint answers 200 for untracked
+      // files, so a 404 here is the benign "never tracked" case. Any other
+      // failure is genuine — the daemon's watcher does not observe renames, so
+      // without a signal the thread would be orphaned under the old path with
+      // no user-visible indication and no repair channel. Keep local state
+      // under the old path (move only on success), surface the failure, and
+      // re-sync the vault snapshot so the orphan heals once the daemon is
+      // reachable and its authoritative view can be applied.
+      if (!this.isDaemonNotFound(err)) {
+        new Notice(`Rename sync failed: ${this.errorMessage(err)}`);
+        void this.resyncVaultThreadsAfterGap(client, this.connectionGeneration);
       }
+      return;
     }
 
     const state = this.store.getState();
@@ -1528,7 +1813,12 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
         if (!envelope.thread_id) {
           return;
         }
-        this.store.getState().removeThreadById(envelope.thread_id, envelope.file_path ?? undefined);
+        // Slice-6 P3: omit the event's path so removeThreadById scans EVERY
+        // bucket — the daemon publishes deletes with its canonical path, which
+        // can differ from where the thread is cached (client-relative divergence);
+        // a path-scoped scan would miss it and orphan the summary (stale card).
+        // The all-bucket scan also drops the summary and clears the selection.
+        this.store.getState().removeThreadById(envelope.thread_id);
         if (envelope.file_path) {
           this.pushEditorThreadsForFile(envelope.file_path);
         }
@@ -1541,7 +1831,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
           if (!isCurrent()) {
             return;
           }
-          this.store.getState().setVaultThreadSummaries(summaries);
+          this.applyVaultThreadSnapshot(summaries);
         } catch {
           // A reconnect will resync.
         }

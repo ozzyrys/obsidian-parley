@@ -5,6 +5,10 @@ export interface ParleyEventSocketOptions {
   readonly buildUrl: (sinceSeq: number | null) => string;
   readonly getProtocols: () => readonly string[];
   readonly initialSinceSeq?: number | null;
+  /** instance_id remembered from a previous socket generation (daemon-restart tracking). */
+  readonly initialInstanceId?: string | null;
+  /** When set, envelopes for a different vault are rejected instead of dispatched. */
+  readonly expectedVaultId?: string;
   readonly reconnectBaseDelayMs?: number;
   readonly reconnectMaxDelayMs?: number;
   readonly webSocketFactory?: WebSocketFactory;
@@ -12,6 +16,12 @@ export interface ParleyEventSocketOptions {
   onPtySessionChanged?(payload: PtySessionChangedPayloadDto, envelope: DomainEventEnvelopeDto): void;
   onConnectionChange?(connected: boolean): void;
   onCursorChange?(seq: number): void;
+  /** The hello frame carried a (new) daemon instance_id. */
+  onInstanceId?(instanceId: string): void;
+  /** A ring event arrived with seq > lastSeq + 1 — events were missed; resync. */
+  onSeqGap?(receivedSeq: number): void;
+  /** N consecutive reconnect failures — the host should re-resolve the daemon endpoint. */
+  onReconnectEscalate?(consecutiveFailures: number): void;
   onError?(error: unknown): void;
 }
 
@@ -32,12 +42,17 @@ export function parseDomainEventEnvelope(raw: string): DomainEventEnvelopeDto {
     parsed === null ||
     !("seq" in parsed) ||
     typeof parsed.seq !== "number" ||
+    !Number.isSafeInteger(parsed.seq) ||
+    parsed.seq < 0 ||
     !("vault_id" in parsed) ||
     typeof parsed.vault_id !== "string" ||
+    parsed.vault_id.length === 0 ||
     !("event" in parsed) ||
     typeof parsed.event !== "string"
   ) {
-    throw new Error("Domain event envelope missing required fields ('seq', 'vault_id', 'event').");
+    throw new Error(
+      "Domain event envelope invalid: 'seq' must be a non-negative safe integer, 'vault_id' a non-empty string, 'event' a string.",
+    );
   }
 
   const timestampUtc =
@@ -83,6 +98,19 @@ export function parsePtySessionChangedPayload(payload: unknown): PtySessionChang
   };
 }
 
+/** Consecutive event-socket reconnect failures before the host re-resolves the endpoint (CLI parity: 3). */
+const RECONNECT_ESCALATION_THRESHOLD = 3;
+
+function extractHelloInstanceId(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  if (!("instance_id" in payload) || typeof payload.instance_id !== "string") {
+    return null;
+  }
+  return payload.instance_id.length > 0 ? payload.instance_id : null;
+}
+
 export class ParleyEventSocket {
   private ws: WebSocketLike | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
@@ -90,10 +118,13 @@ export class ParleyEventSocket {
   private lastSeq: number | null;
   private stopped = false;
   private readonly options: ParleyEventSocketOptions;
+  private instanceId: string | null;
+  private consecutiveFailures = 0;
 
   constructor(options: ParleyEventSocketOptions) {
     this.options = options;
     this.lastSeq = options.initialSinceSeq ?? null;
+    this.instanceId = options.initialInstanceId ?? null;
   }
 
   get currentSeq(): number | null {
@@ -127,6 +158,7 @@ export class ParleyEventSocket {
     try {
       ws = factory(url, protocols);
     } catch (err) {
+      this.noteConnectFailure();
       this.options.onError?.(err);
       this.scheduleReconnect();
       return;
@@ -139,6 +171,7 @@ export class ParleyEventSocket {
         return;
       }
       this.reconnectAttempt = 0;
+      this.consecutiveFailures = 0;
       this.options.onConnectionChange?.(true);
     };
 
@@ -160,24 +193,57 @@ export class ParleyEventSocket {
         }
 
         const envelope = parseDomainEventEnvelope(text);
-        if (envelope.event === "hello") {
-          if (this.lastSeq !== null && envelope.seq < this.lastSeq) {
-            // A restarted daemon has a new sequence space. Subscribe from its beginning.
-            this.lastSeq = 0;
-            this.options.onCursorChange?.(0);
-            this.openSocket();
-            return;
+        const expectedVaultId = this.options.expectedVaultId;
+        if (expectedVaultId !== undefined && envelope.vault_id !== expectedVaultId) {
+          // Wrong-vault envelopes must not advance the resume cursor or reach the host.
+          this.options.onError?.(
+            new Error(
+              `Domain event envelope for unexpected vault '${envelope.vault_id}' (expected '${expectedVaultId}').`,
+            ),
+          );
+          return;
+        }
+
+        // Incarnation detection (MIN-CLI-2 parity with the CLI's StreamEventsAsync):
+        // a restarted daemon has a new instance_id and its seq ring restarts. Reset
+        // the cursor so the resubscribe replays the new ring from the start instead
+        // of dialing ahead with a stale since_seq.
+        const isHello = envelope.event === "hello";
+        let incarnationChanged = false;
+        if (isHello) {
+          const instanceId = extractHelloInstanceId(envelope.payload);
+          if (instanceId !== null) {
+            if (this.instanceId !== null && instanceId !== this.instanceId) {
+              incarnationChanged = true;
+            }
+            this.instanceId = instanceId;
+            this.options.onInstanceId?.(instanceId);
           }
+        }
+        if (!incarnationChanged && this.lastSeq !== null && envelope.seq < this.lastSeq) {
+          // Defensive fallback for daemons without instance_id in hello: seq only
+          // regresses across daemon incarnations.
+          incarnationChanged = true;
+        }
+        if (incarnationChanged) {
+          this.lastSeq = 0;
+          this.options.onCursorChange?.(0);
+          this.openSocket();
+          return;
+        }
+
+        if (isHello) {
+          // hello is a control frame whose Seq is the ring's CURRENT seq, not a
+          // processed ring event. Advancing the cursor from it would make the
+          // immediately-following replay frames (seqs <= current) look like seq
+          // regressions, so only ring events advance the resume cursor.
           this.options.onEvent(envelope);
-          if (this.lastSeq === null) {
-            this.lastSeq = envelope.seq;
-            this.options.onCursorChange?.(envelope.seq);
-          }
           return;
         }
         if (this.lastSeq !== null && envelope.seq <= this.lastSeq) {
           return;
         }
+        const seqGap = this.lastSeq !== null && envelope.seq > this.lastSeq + 1;
 
         this.options.onEvent(envelope);
         if (envelope.event === "pty.session_changed") {
@@ -188,6 +254,11 @@ export class ParleyEventSocket {
         }
         this.lastSeq = envelope.seq;
         this.options.onCursorChange?.(envelope.seq);
+        if (seqGap) {
+          // Events were missed between the last processed seq and this one; the
+          // host resyncs over REST so the store cannot silently drop the window.
+          this.options.onSeqGap?.(envelope.seq);
+        }
       } catch (err) {
         this.options.onError?.(err);
       }
@@ -206,10 +277,20 @@ export class ParleyEventSocket {
       }
       this.ws = null;
       if (!this.stopped) {
+        this.noteConnectFailure();
         this.options.onConnectionChange?.(false);
         this.scheduleReconnect();
       }
     };
+  }
+
+  private noteConnectFailure(): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= RECONNECT_ESCALATION_THRESHOLD) {
+      const failures = this.consecutiveFailures;
+      this.consecutiveFailures = 0;
+      this.options.onReconnectEscalate?.(failures);
+    }
   }
 
   private scheduleReconnect(): void {

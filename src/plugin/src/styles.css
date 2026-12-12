@@ -561,6 +561,29 @@ button.parley-selection-comment-btn:hover {
   white-space: nowrap;
 }
 
+button.parley-sidebar-refresh {
+  flex-shrink: 0;
+  height: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 0.82em;
+  color: var(--text-muted);
+  cursor: pointer;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+button.parley-sidebar-refresh:hover:not(:disabled) {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-sidebar-refresh:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .parley-sidebar-toolbar {
   display: flex;
   flex-direction: column;

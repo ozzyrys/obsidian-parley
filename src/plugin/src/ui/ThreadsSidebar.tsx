@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useStore } from "zustand";
 import type { CommentThread } from "../protocol";
 import type { AgentPreset } from "../settings";
@@ -50,6 +50,12 @@ export interface ParleyThreadsController {
   markThreadRead(filePath: string, threadId: string): Promise<void>;
   /** Closes the inline thread card in every editor view showing this file. */
   closeInlineThread(filePath: string): void;
+  /**
+   * §9.3 decision 3: eagerly load ALL threads (listThreads status=all) and merge
+   * them into the store. Explicit user action; per-file lazy loading remains
+   * the default. Never rejects.
+   */
+  refreshAllThreads(): Promise<void>;
   dispatchBatch(
     threadIds: readonly string[],
     target: BatchTarget,
@@ -85,6 +91,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const activeFilePath = useStore(controller.store, (s) => s.activeFilePath);
   const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
   const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
+  const [refreshing, setRefreshing] = useState(false);
 
   const filtered = useMemo(
     () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, showResolved }),
@@ -106,6 +113,18 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
             {staged.fileCount} file{staged.fileCount === 1 ? "" : "s"}
           </span>
         )}
+        <button
+          type="button"
+          className="parley-sidebar-refresh"
+          disabled={refreshing}
+          title="Load all threads across the vault"
+          onClick={() => {
+            setRefreshing(true);
+            void controller.refreshAllThreads().finally(() => setRefreshing(false));
+          }}
+        >
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </button>
       </div>
 
       <div className="parley-sidebar-toolbar">

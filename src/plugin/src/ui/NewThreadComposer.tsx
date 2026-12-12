@@ -35,7 +35,13 @@ export function NewThreadComposer({ quote, onSave, onCancel }: NewThreadComposer
     // On success the parent clears pendingNewThread and this component
     // unmounts; the finally is a no-op then. On failure it re-enables Save
     // so the user can retry.
-    void Promise.resolve(onSave(body)).finally(() => setBusy(false));
+    void Promise.resolve(onSave(body))
+      .catch(() => {
+        // NIT-PLG-6: controller methods swallow their own errors and surface
+        // Notices; this is a last-resort guard so an unexpected rejection can
+        // never escape as an unhandled rejection.
+      })
+      .finally(() => setBusy(false));
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {

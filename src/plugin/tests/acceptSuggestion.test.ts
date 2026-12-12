@@ -172,6 +172,130 @@ describe("acceptThreadSuggestion", () => {
     expect(editor.getDocText()).toBe("completely different content");
   });
 
+  it("rejects an ambiguous equal-confidence match instead of guessing (MIN-PLG-10)", async () => {
+    // "aa" occurs twice, equidistant from the anchor, with no context to break
+    // the tie — the old nearest-occurrence rule would silently pick one.
+    const editor = new FakeEditor("aaXXaa");
+    const client = new FakeClient();
+    const thread = makeMarkdownThread({
+      anchor: {
+        kind: "markdown_text",
+        status: "drifted",
+        exact: "aa",
+        current_text: "aa",
+        prefix: "",
+        suffix: "",
+        start_offset: 2,
+        end_offset: 4,
+        start_line: 1,
+        end_line: 1,
+      },
+      suggestion: {
+        id: "sug_1",
+        source_message_id: null,
+        old_text: "aa",
+        replacement_text: "goodbye",
+        status: "pending",
+        created_at: "2026-01-01T00:00:00Z",
+        resolved_at: null,
+      },
+    });
+
+    await expect(
+      acceptThreadSuggestion({
+        vaultId: "vault_1",
+        filePath: "notes/a.md",
+        thread,
+        client,
+        findOpenEditor: () => editor,
+      }),
+    ).rejects.toThrow(SuggestionConflictError);
+
+    expect(editor.replacements).toEqual([]);
+    expect(client.calls).toEqual([]);
+  });
+
+  it("rejects a context-mismatched distant fallback (MIN-PLG-10)", async () => {
+    const editor = new FakeEditor("xxxx target yyyy");
+    const client = new FakeClient();
+    const thread = makeMarkdownThread({
+      anchor: {
+        kind: "markdown_text",
+        status: "drifted",
+        exact: "target",
+        current_text: "target",
+        prefix: "BEFORE ",
+        suffix: " AFTER",
+        start_offset: 12,
+        end_offset: 18,
+        start_line: 1,
+        end_line: 1,
+      },
+      suggestion: {
+        id: "sug_1",
+        source_message_id: null,
+        old_text: "target",
+        replacement_text: "goodbye",
+        status: "pending",
+        created_at: "2026-01-01T00:00:00Z",
+        resolved_at: null,
+      },
+    });
+
+    await expect(
+      acceptThreadSuggestion({
+        vaultId: "vault_1",
+        filePath: "notes/a.md",
+        thread,
+        client,
+        findOpenEditor: () => editor,
+      }),
+    ).rejects.toThrow(SuggestionConflictError);
+
+    expect(editor.replacements).toEqual([]);
+    expect(client.calls).toEqual([]);
+  });
+
+  it("accepts a context-matching fallback beyond the distance threshold (MIN-PLG-10)", async () => {
+    const editor = new FakeEditor("BEFORE target AFTER");
+    const client = new FakeClient();
+    const thread = makeMarkdownThread({
+      anchor: {
+        kind: "markdown_text",
+        status: "drifted",
+        exact: "target",
+        current_text: "target",
+        prefix: "BEFORE ",
+        suffix: " AFTER",
+        start_offset: 0,
+        end_offset: 6,
+        start_line: 1,
+        end_line: 1,
+      },
+      suggestion: {
+        id: "sug_1",
+        source_message_id: null,
+        old_text: "target",
+        replacement_text: "goodbye",
+        status: "pending",
+        created_at: "2026-01-01T00:00:00Z",
+        resolved_at: null,
+      },
+    });
+
+    await acceptThreadSuggestion({
+      vaultId: "vault_1",
+      filePath: "notes/a.md",
+      thread,
+      client,
+      findOpenEditor: () => editor,
+    });
+
+    // The occurrence whose surrounding prefix/suffix agree with the anchor wins
+    // even though it sits farther from start_offset than the threshold.
+    expect(editor.replacements).toEqual([{ from: 7, to: 13, insertText: "goodbye" }]);
+  });
+
   it("delegates to the daemon when the file is not open in any editor", async () => {
     const client = new FakeClient();
 

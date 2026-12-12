@@ -38,14 +38,42 @@ interface ResolvedSpan {
   readonly to: number;
 }
 
+/** Mirrors the daemon's MarkdownAnchorEngine.ContextRadiusChars. */
+const ANCHOR_CONTEXT_RADIUS = 200;
+
+/**
+ * True when the document text surrounding `candidate` agrees with the anchor's
+ * recorded prefix/suffix context. Empty anchor context matches trivially (the
+ * anchor sat at a document boundary).
+ */
+function anchorContextMatches(
+  docText: string,
+  candidate: number,
+  oldText: string,
+  anchor: MarkdownTextAnchor,
+): boolean {
+  const docPrefix = docText.slice(Math.max(0, candidate - ANCHOR_CONTEXT_RADIUS), candidate);
+  const docSuffix = docText.slice(
+    candidate + oldText.length,
+    candidate + oldText.length + ANCHOR_CONTEXT_RADIUS,
+  );
+  return (
+    docPrefix.endsWith(anchor.prefix.slice(-ANCHOR_CONTEXT_RADIUS)) &&
+    docSuffix.startsWith(anchor.suffix.slice(0, ANCHOR_CONTEXT_RADIUS))
+  );
+}
+
 /**
  * Locates `oldText` in the live editor document.
  *
  * 1. The anchor's `[start_offset, end_offset]` slice must match exactly.
- * 2. Otherwise (user typed before the debounced buffer reconcile landed) a
- *    single unambiguous occurrence is used; with several occurrences the one
- *    nearest to `anchor.start_offset` wins.
- * 3. No occurrence at all means the target text changed — throw without
+ * 2. Otherwise (user typed before the debounced buffer reconcile landed) the
+ *    best occurrence wins: anchor-context (prefix/suffix) agreement first,
+ *    then distance to `anchor.start_offset` (MIN-PLG-10).
+ * 3. Ambiguous or context-mismatched distant fallbacks throw instead of
+ *    silently mutating the wrong occurrence — the daemon's closed-file path
+ *    (ParleyWorkspaceService) does the same.
+ * 4. No occurrence at all means the target text changed — throw without
  *    mutating anything.
  */
 function resolveOldTextSpan(
@@ -70,18 +98,35 @@ function resolveOldTextSpan(
     );
   }
 
-  // Safe: the empty case threw above, so at least one candidate exists.
-  let best = candidates[0] as number;
-  let bestDistance = Math.abs(best - anchor.start_offset);
-  for (const candidate of candidates.slice(1)) {
-    const distance = Math.abs(candidate - anchor.start_offset);
-    if (distance < bestDistance) {
-      best = candidate;
-      bestDistance = distance;
-    }
+  const scored = candidates
+    .map((candidate) => ({
+      candidate,
+      contextMatch: anchorContextMatches(docText, candidate, oldText, anchor),
+      distance: Math.abs(candidate - anchor.start_offset),
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.contextMatch) - Number(a.contextMatch) || a.distance - b.distance,
+    );
+
+  const best = scored[0] as { candidate: number; contextMatch: boolean; distance: number };
+  const runnerUp = scored[1];
+  if (
+    runnerUp !== undefined &&
+    runnerUp.contextMatch === best.contextMatch &&
+    runnerUp.distance === best.distance
+  ) {
+    throw new SuggestionConflictError(
+      `Suggested old text matches multiple locations with equal confidence; refresh or re-anchor the thread.`,
+    );
+  }
+  if (!best.contextMatch && best.distance > oldText.length) {
+    throw new SuggestionConflictError(
+      `Suggested old text no longer matches its anchor context; refresh or re-anchor the thread.`,
+    );
   }
 
-  return { from: best, to: best + oldText.length };
+  return { from: best.candidate, to: best.candidate + oldText.length };
 }
 
 export interface AcceptSuggestionParams {

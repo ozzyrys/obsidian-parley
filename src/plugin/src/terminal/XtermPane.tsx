@@ -2,8 +2,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type IDisposable, type ITheme, Terminal } from "@xterm/xterm";
 import { useEffect, useRef, type DragEvent } from "react";
+import { Notice } from "obsidian";
 import type { ParleyDaemonClient } from "../daemon/client";
-import { ParleyPtySocket } from "../daemon/ptySocket";
+import { ParleyPtySocket, PtyReconnectPolicy, PTY_RECONNECT_MAX_ATTEMPTS } from "../daemon/ptySocket";
 
 export interface XtermPaneProps {
   readonly sessionId: string;
@@ -185,6 +186,7 @@ function binaryStringToBytes(raw: string): Uint8Array {
 export function XtermPane({
   sessionId,
   isActive,
+  isRunning,
   client,
   onSessionExited,
 }: XtermPaneProps) {
@@ -195,6 +197,8 @@ export function XtermPane({
   const replayingRef = useRef(true);
   const fitAndNotifyRef = useRef<(() => void) | null>(null);
   const isActiveRef = useRef(isActive);
+  const isRunningRef = useRef(isRunning);
+  isRunningRef.current = isRunning;
   isActiveRef.current = isActive;
 
   useEffect(() => {
@@ -240,11 +244,17 @@ export function XtermPane({
     fitAddonRef.current = fitAddon;
 
     const dataDisposable = terminal.onData((text) => {
-      socketRef.current?.sendInput(text);
+      // MIN-PLG-7: an exited session accepts no input; dropping it here (the
+      // daemon would reject or silently drop it) keeps the pane honest.
+      if (isRunningRef.current) {
+        socketRef.current?.sendInput(text);
+      }
     });
 
     const binaryDisposable = terminal.onBinary((bin) => {
-      socketRef.current?.sendInput(binaryStringToBytes(bin));
+      if (isRunningRef.current) {
+        socketRef.current?.sendInput(binaryStringToBytes(bin));
+      }
     });
 
     let resizeTimer: NodeJS.Timeout | undefined;
@@ -311,51 +321,103 @@ export function XtermPane({
 
     replayingRef.current = true;
     let detached = false;
-    const socket = new ParleyPtySocket({
-      url: client.buildPtyStreamWsUrl(sessionId, true),
-      protocols: client.wsProtocols,
-      handlers: {
-        onReplayStart: ({ cols, rows }) => {
-          terminal.resize(cols, rows);
-        },
-        onOutput: (bytes, consumed) => {
-          terminal.write(bytes, consumed);
-        },
-        onReplayEnd: () => {
-          // xterm parses writes asynchronously. Keep the recorded geometry until
-          // the complete snapshot has been rendered, including on hidden tabs.
-          terminal.write("", () => {
-            if (!detached) {
-              replayingRef.current = false;
-              fitAndNotifyRef.current?.();
+    // Bounded auto-reconnect (slice-3 follow-up): a server-side drop — slow-client
+    // policy or stop-deadline abort — must not leave the pane silent until a
+    // manual action. Replays with ?replay=true after a reset so the session's
+    // ring buffer re-renders without duplicating pre-drop content. The policy
+    // carries the attempt budget AND the session-exit gate (slice-6 P0): a
+    // normal exit sends `exited` then closes, and replay_end resets the budget
+    // before onClose, so an ungated close would reconnect forever on exited tabs.
+    const reconnect = new PtyReconnectPolicy();
+    let reconnectTimer: number | undefined;
+    const openSocket = () => {
+      const socket = new ParleyPtySocket({
+        url: client.buildPtyStreamWsUrl(sessionId, true),
+        protocols: client.wsProtocols,
+        handlers: {
+          onReplayStart: ({ cols, rows }) => {
+            terminal.resize(cols, rows);
+          },
+          onOutput: (bytes, consumed) => {
+            terminal.write(bytes, consumed);
+          },
+          onReplayEnd: () => {
+            reconnect.markReplayEnd();
+            // xterm parses writes asynchronously. Keep the recorded geometry until
+            // the complete snapshot has been rendered, including on hidden tabs.
+            terminal.write("", () => {
+              if (!detached) {
+                replayingRef.current = false;
+                fitAndNotifyRef.current?.();
+              }
+            });
+          },
+          onExited: (exitCode) => {
+            reconnect.markExited();
+            const codeLabel = exitCode !== null ? String(exitCode) : "null";
+            terminal.writeln(`\r\n\x1b[90m[Process exited with code ${codeLabel}]\x1b[0m`);
+            onSessionExited(sessionId, exitCode);
+          },
+          onClose: () => {
+            if (detached || socketRef.current !== socket) {
+              return;
             }
-          });
+            const outcome = reconnect.onClose();
+            if (outcome.kind === "skip") {
+              // Normal shell exit: the server sends `exited` and then closes.
+              // Reconnecting would replay the dead session's scrollback and
+              // close again — and replay_end resets the attempt budget, so
+              // this would loop forever on every exited tab.
+              return;
+            }
+            if (outcome.kind === "exhausted") {
+              new Notice(
+                `Terminal "${sessionId}" lost its connection and could not be re-established. Open a new session to continue.`,
+              );
+              return;
+            }
+            terminal.writeln(
+              `\r\n\x1b[90m[Connection lost — reconnecting in ${Math.round(outcome.delayMs / 1000)}s (attempt ${outcome.attempt}/${PTY_RECONNECT_MAX_ATTEMPTS})…]\x1b[0m`,
+            );
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = undefined;
+              if (detached) {
+                return;
+              }
+              // Clear the pre-drop display so the full replay does not duplicate it.
+              terminal.reset();
+              openSocket();
+            }, outcome.delayMs);
+          },
         },
-        onExited: (exitCode) => {
-          const codeLabel = exitCode !== null ? String(exitCode) : "null";
-          terminal.writeln(`\r\n\x1b[90m[Process exited with code ${codeLabel}]\x1b[0m`);
-          onSessionExited(sessionId, exitCode);
-        },
-      },
-    });
+      });
 
-    socketRef.current = socket;
+      if (detached) {
+        socket.disconnect();
+        return;
+      }
+      socketRef.current = socket;
+      socket.connect();
+    };
+
     // Drain writes from the previous attachment before resetting, so replay
     // replaces the old display instead of interleaving with its queued output.
     terminal.write("", () => {
       if (!detached) {
         terminal.reset();
-        socket.connect();
+        openSocket();
       }
     });
 
     return () => {
       detached = true;
       replayingRef.current = true;
-      socket.disconnect();
-      if (socketRef.current === socket) {
-        socketRef.current = null;
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
       }
+      const socket = socketRef.current;
+      socketRef.current = null;
+      socket?.disconnect();
     };
   }, [sessionId, client]);
 

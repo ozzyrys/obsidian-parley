@@ -5,6 +5,77 @@ export const PTY_HIGH_WATERMARK_BYTES = 512 * 1024;
 export const PTY_ACK_WATERMARK_BYTES = 256 * 1024;
 export const PTY_ACK_FLUSH_INTERVAL_MS = 250;
 
+/**
+ * Bounded auto-reconnect policy for PTY stream sockets (slice-3 follow-up:
+ * a server-side drop — slow-client policy or stop-deadline abort — must not
+ * leave the pane silent until a manual reconnect).
+ */
+export const PTY_RECONNECT_MAX_ATTEMPTS = 5;
+export const PTY_RECONNECT_BASE_DELAY_MS = 500;
+export const PTY_RECONNECT_MAX_DELAY_MS = 8000;
+
+/**
+ * Exponential backoff delay for PTY stream reconnect attempt N (0-based).
+ * Returns null once the bounded retry budget is exhausted; the caller then
+ * surfaces a Notice and keeps the manual reconnect affordance.
+ */
+export function ptyReconnectDelayMs(attempt: number): number | null {
+  if (attempt >= PTY_RECONNECT_MAX_ATTEMPTS) {
+    return null;
+  }
+  return Math.min(
+    PTY_RECONNECT_MAX_DELAY_MS,
+    PTY_RECONNECT_BASE_DELAY_MS * 2 ** attempt,
+  );
+}
+
+export type PtyReconnectOutcome =
+  | { readonly kind: "skip" }
+  | { readonly kind: "exhausted" }
+  | { readonly kind: "retry"; readonly delayMs: number; readonly attempt: number };
+
+/**
+ * Per-attachment PTY stream reconnect state (slice-6 P0): the session-exit
+ * gate must live with the attempt budget, because a NORMAL shell exit sends
+ * the `exited` control frame and THEN closes the socket — and `replay_end`
+ * resets the attempt budget before `onClose` runs. An ungated close would
+ * therefore reconnect forever on every exited tab (replay → exited → close).
+ * One instance per socket attachment; a new session (or pane remount) gets a
+ * fresh policy.
+ */
+export class PtyReconnectPolicy {
+  private attempt = 0;
+  private sessionExited = false;
+
+  /** `replay_end`: the full snapshot rendered — restart the attempt budget. */
+  markReplayEnd(): void {
+    this.attempt = 0;
+  }
+
+  /** The server announced process exit: suppress any further auto-reconnect. */
+  markExited(): void {
+    this.sessionExited = true;
+  }
+
+  /**
+   * Consume the socket's onClose. "skip" means the session exited (the server
+   * closes after `exited` — reconnecting would replay the dead session and
+   * loop); "exhausted" means the bounded retry budget is spent; otherwise the
+   * returned delay/attempt drives the scheduled reconnect.
+   */
+  onClose(): PtyReconnectOutcome {
+    if (this.sessionExited) {
+      return { kind: "skip" };
+    }
+    const delayMs = ptyReconnectDelayMs(this.attempt);
+    if (delayMs === null) {
+      return { kind: "exhausted" };
+    }
+    this.attempt += 1;
+    return { kind: "retry", delayMs, attempt: this.attempt };
+  }
+}
+
 export type PtyClientControlFrame =
   | {
       readonly type: "resize";

@@ -55,20 +55,15 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
     if (resolvedTargetValue.length === 0 || staged.items.length === 0) {
       return;
     }
+    // MIN-PLG-11: a malformed option value must never dispatch an empty
+    // sessionId/presetId to the daemon.
+    const target = parseBatchTargetValue(resolvedTargetValue);
+    if (target === null) {
+      new Notice("Batch target is no longer valid — pick another session or preset.");
+      return;
+    }
     setBusy(true);
     try {
-      let target: BatchTarget;
-      if (isHeadless) {
-        target = { kind: "headless" };
-      } else {
-        const separator = resolvedTargetValue.indexOf(":");
-        const kind = separator > 0 ? resolvedTargetValue.slice(0, separator) : "";
-        const id = separator > 0 ? resolvedTargetValue.slice(separator + 1) : "";
-        target =
-          kind === "spawn" && id.length > 0
-            ? { kind: "spawn", presetId: id }
-            : { kind: "existing", sessionId: id };
-      }
       await controller.dispatchBatch(
         staged.items.map((summary) => summary.thread.id),
         target,
@@ -165,4 +160,31 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
       )}
     </div>
   );
+}
+
+/**
+ * Parses a batch-target option value (`existing:<id>`, `spawn:<presetId>`,
+ * `headless`). Returns null for malformed values instead of silently
+ * dispatching an empty id (MIN-PLG-11).
+ */
+export function parseBatchTargetValue(value: string): BatchTarget | null {
+  if (value === "headless") {
+    return { kind: "headless" };
+  }
+  const separator = value.indexOf(":");
+  if (separator <= 0) {
+    return null;
+  }
+  const kind = value.slice(0, separator);
+  const id = value.slice(separator + 1);
+  if (id.length === 0) {
+    return null;
+  }
+  if (kind === "spawn") {
+    return { kind: "spawn", presetId: id };
+  }
+  if (kind === "existing") {
+    return { kind: "existing", sessionId: id };
+  }
+  return null;
 }

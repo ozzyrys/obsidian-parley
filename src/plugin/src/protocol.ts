@@ -72,7 +72,7 @@ export interface ThreadSuggestion {
   readonly old_text: string;
   readonly replacement_text: string;
   readonly status: SuggestionStatus;
-  readonly diff_spans?: readonly DiffSpan[];
+  readonly diff_spans?: readonly DiffSpan[] | null;
   readonly created_at: string;
   readonly resolved_at: string | null;
 }
@@ -251,16 +251,6 @@ export interface PtySessionChangedPayloadDto {
   readonly exit_code?: number | null;
 }
 
-export interface BatchDispatchedPayloadDto {
-  readonly batch_id: string;
-  readonly vault_id: string;
-  readonly target_pty_session_id: string | null;
-  readonly thread_count: number;
-  readonly thread_ids: readonly string[];
-  readonly files: readonly string[];
-  readonly created_at_utc: string;
-}
-
 export interface QuestionAskedPayloadDto {
   readonly thread_id: string;
   readonly file_path: string;
@@ -277,18 +267,4 @@ export interface DomainEventEnvelopeDto {
   readonly thread_id?: string | null;
   readonly batch_id?: string | null;
   readonly payload?: unknown;
-}
-
-export function normalizeVaultPath(rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, "/").replace(/^\/+/, "").normalize("NFC");
-  if (normalized.length === 0) {
-    throw new Error("Vault relative path must not be empty.");
-  }
-  const segments = normalized.split("/");
-  for (const segment of segments) {
-    if (segment === "." || segment === ".." || segment.length === 0) {
-      throw new Error(`Invalid vault relative path: '${rawPath}'`);
-    }
-  }
-  return normalized;
 }

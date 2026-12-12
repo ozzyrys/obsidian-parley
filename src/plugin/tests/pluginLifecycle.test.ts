@@ -538,17 +538,19 @@ describe("draft comment editing and thread batch send", () => {
     }
   });
 
-  it("unsendThread surfaces a Notice when the daemon rejects", async () => {
+  it("unsendThread surfaces a Notice when the daemon rejects with a non-409 failure", async () => {
+    // BUG-15 moved the 409 not_pending case to a silent getThread refresh
+    // (covered in slice6Plugin.test.ts); a genuine failure still Notices.
     const client = makeClient();
     client.unsendThread.mockRejectedValue(
-      new Error("Parley daemon POST /v1/vaults/v_test/threads/thr_a/unsend failed (409): not_pending"),
+      new Error("Parley daemon POST /v1/vaults/v_test/threads/thr_a/unsend failed (500): internal"),
     );
     const plugin = createConnectedPlugin(client);
     try {
       await plugin.reconnectDaemonAndSync();
       await plugin.unsendThread("thr_a");
       const messages = mockNotices.instances.map((n) => String(n.message));
-      expect(messages.some((m) => m.includes("Unsend failed") && m.includes("not_pending"))).toBe(true);
+      expect(messages.some((m) => m.includes("Unsend failed") && m.includes("internal"))).toBe(true);
     } finally {
       plugin.onunload();
     }
@@ -630,7 +632,7 @@ describe("draft comment editing and thread batch send", () => {
   it("resendThread bails when the unsend fails", async () => {
     const client = makeClient();
     client.unsendThread.mockRejectedValue(
-      new Error("Parley daemon POST /v1/vaults/v_test/threads/thr_a/unsend failed (409): not_pending"),
+      new Error("Parley daemon POST /v1/vaults/v_test/threads/thr_a/unsend failed (500): internal"),
     );
     const plugin = createConnectedPlugin(client);
     try {
