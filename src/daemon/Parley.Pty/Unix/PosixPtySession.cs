@@ -1,8 +1,9 @@
 using System.Buffers;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Text;
 
 namespace Parley.Pty.Unix;
 
@@ -16,6 +17,7 @@ public sealed partial class PosixPtySession : IPtySession
     /// self-pipe wake byte was lost (BUG-08).</summary>
     private const int PollTimeoutMilliseconds = 250;
 
+    private static readonly TimeSpan TrampolineHandshakeTimeout = TimeSpan.FromSeconds(10);
     private static readonly byte[] WakeByte = [1];
 
     private readonly string sessionId;
@@ -44,6 +46,7 @@ public sealed partial class PosixPtySession : IPtySession
     private Exception? readError;
 
     private int masterFd = -1;
+    private Process? childProcess;
     private int childPid = -1;
     private int columns;
     private int rows;
@@ -85,7 +88,6 @@ public sealed partial class PosixPtySession : IPtySession
         readerThread = new(ReadLoop) { IsBackground = true, Name = $"parley-pty-read-{sessionId}" };
         var slaveFd = -1;
         var readerStarted = false;
-        var marshaled = new List<IntPtr>();
         try
         {
             var winsize = new PosixPtyNative.Winsize { row = checked((ushort)rows), column = checked((ushort)columns) };
@@ -94,85 +96,29 @@ public sealed partial class PosixPtySession : IPtySession
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "openpty failed.");
             }
 
-            // SEC-2: mark the master close-on-exec so a future fork+exec child cannot inherit it
-            // (defense in depth; the child's fd sweep below is the primary guard).
+            // SEC-2: mark both PTY descriptors close-on-exec so no Process.Start child can inherit them.
             PosixPtyNative.SetCloseOnExec(masterFd);
+            PosixPtyNative.SetCloseOnExec(slaveFd);
 
             // BUG-08: non-blocking master so the poll-based reader never blocks inside read().
             PosixPtyNative.SetNonBlocking(masterFd);
 
-            // SEC-5: resolve argv[0] against PATH and pre-marshal executable/cwd/argv/envp into
-            // unmanaged memory BEFORE the fork, so the forked child performs no managed work
-            // (no setenv, no dictionary enumeration, no marshalling allocations) between fork()
-            // and execve().
-            var resolvedArgv = ResolveArgv(argv, environment);
-            var executablePtr = MarshalUtf8NullTerminated(resolvedArgv[0]);
-            marshaled.Add(executablePtr);
-            var workingDirectoryPtr = MarshalUtf8NullTerminated(workingDirectory);
-            marshaled.Add(workingDirectoryPtr);
-            var argvMarshalled = MarshalStringArray(resolvedArgv);
-            marshaled.AddRange(argvMarshalled.StringPointers);
-            var envpMarshalled = MarshalStringArray(BuildEnvp(environment));
-            marshaled.AddRange(envpMarshalled.StringPointers);
+            var slavePath = PosixPtyNative.GetPtsName(masterFd);
 
-            var pid = PosixPtyNative.Fork();
-            if (pid < 0)
-            {
-                throw new Win32Exception(Marshal.GetLastPInvokeError(), "fork failed.");
-            }
+            // BUG-16: spawn ourselves via Process.Start (CoreCLR's async-signal-safe fork+exec
+            // shim) rather than calling fork() directly from a multi-threaded .NET process.
+            // RedirectStandardOutput serves as a readiness handshake: the trampoline replaces fd 1
+            // with the PTY slave before execv(), closing the pipe write-end and signaling EOF.
+            var psi = CreateTrampolineStartInfo(slavePath, workingDirectory, argv, environment);
+            childProcess = Process.Start(psi)
+                ?? throw new InvalidOperationException("Failed to start POSIX PTY trampoline process.");
+            childPid = childProcess.Id;
 
-            childPid = pid;
+            WaitForTrampolineHandshake(childProcess);
 
-            if (pid == 0)
-            {
-                // Forked child: from here on, ONLY raw-pointer syscalls — no managed allocations,
-                // no GC coordination with threads that no longer exist (SEC-5).
-                PosixPtyNative.Close(masterFd);
-                if (PosixPtyNative.Setsid() < 0)
-                {
-                    PosixPtyNative.Exit(127);
-                }
-
-                if (PosixPtyNative.Dup2(slaveFd, 0) < 0 ||
-                    PosixPtyNative.Dup2(slaveFd, 1) < 0 ||
-                    PosixPtyNative.Dup2(slaveFd, 2) < 0)
-                {
-                    PosixPtyNative.Exit(127);
-                }
-
-                PosixPtyNative.Close(slaveFd);
-
-                // SEC-2: the child must not inherit any descriptor beyond the PTY slave's 0/1/2 —
-                // in particular it cannot see other sessions' master fds.
-                if (PosixPtyNative.CloseRangeAvailable)
-                {
-                    PosixPtyNative.CloseRange(3, uint.MaxValue, 0);
-                }
-                else
-                {
-                    int dtableSize = PosixPtyNative.GetDTableSize();
-                    for (int fd = 3; fd < dtableSize; fd++)
-                    {
-                        PosixPtyNative.Close(fd);
-                    }
-                }
-
-                if (PosixPtyNative.ChDirPtr(workingDirectoryPtr) != 0)
-                {
-                    PosixPtyNative.Exit(127);
-                }
-
-                PosixPtyNative.ExecVe(executablePtr, argvMarshalled.ArrayPointer, envpMarshalled.ArrayPointer);
-                PosixPtyNative.Exit(127);
-            }
-
-            // Parent: the child has its own COW copy of the marshalled buffers, so the parent's
-            // allocations can be released immediately.
-            FreeMarshaled(marshaled);
-            marshaled.Clear();
-
-            // Keeping the parent's slave descriptor open prevents the master from
-            // ever reaching EOF, even after the child has exited.
+            // Keeping the parent's slave descriptor open until after the child opens slavePath
+            // prevents premature EOF, and closing it now ensures the master sees EOF when the
+            // child exits.
             PosixPtyNative.Close(slaveFd);
             slaveFd = -1;
 
@@ -186,20 +132,25 @@ public sealed partial class PosixPtySession : IPtySession
         }
         catch
         {
-            FreeMarshaled(marshaled);
-
-            if (childPid == 0)
-            {
-                // Never unwind back into the daemon in the forked child if managed
-                // argument/environment preparation fails before exec.
-                PosixPtyNative.Exit(127);
-            }
-
             if (childPid > 0)
             {
                 PosixPtyNative.Kill(-childPid, PosixPtyNative.Sigkill);
                 PosixPtyNative.Kill(childPid, PosixPtyNative.Sigkill);
-                PosixPtyNative.WaitPid(childPid, out _, 0);
+            }
+
+            if (childProcess is not null)
+            {
+                try
+                {
+                    childProcess.WaitForExit(1000);
+                }
+                catch
+                {
+                    // Best-effort cleanup wait.
+                }
+
+                childProcess.Dispose();
+                childProcess = null;
             }
 
             if (slaveFd >= 0)
@@ -237,6 +188,78 @@ public sealed partial class PosixPtySession : IPtySession
     public int? ExitCode => exitCode;
     public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
     public CancellationToken Stopping => stoppingCts.Token;
+
+    private static ProcessStartInfo CreateTrampolineStartInfo(
+        string slavePath,
+        string workingDirectory,
+        string[] argv,
+        IReadOnlyDictionary<string, string> environment)
+    {
+        var processPath = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(processPath))
+        {
+            throw new InvalidOperationException("Cannot determine executable path to launch POSIX PTY trampoline.");
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = false,
+        };
+
+        var fileName = Path.GetFileNameWithoutExtension(processPath);
+        if (string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            var entryDll = Assembly.GetEntryAssembly()?.Location;
+            if (string.IsNullOrWhiteSpace(entryDll) || !File.Exists(entryDll))
+            {
+                throw new InvalidOperationException("Cannot locate entry assembly to launch POSIX PTY trampoline.");
+            }
+
+            psi.FileName = processPath;
+            psi.ArgumentList.Add(entryDll);
+        }
+        else
+        {
+            psi.FileName = processPath;
+        }
+
+        psi.ArgumentList.Add(PosixPtyTrampoline.CommandFlag);
+        psi.ArgumentList.Add(slavePath);
+        psi.ArgumentList.Add("--");
+        foreach (var arg in argv)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        psi.Environment.Clear();
+        foreach (var (key, value) in environment)
+        {
+            psi.Environment[key] = value;
+        }
+
+        return psi;
+    }
+
+    private static void WaitForTrampolineHandshake(Process process)
+    {
+        try
+        {
+            var drainTask = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            if (!drainTask.Wait(TrampolineHandshakeTimeout))
+            {
+                throw new TimeoutException("Timed out waiting for POSIX PTY trampoline initialization.");
+            }
+        }
+        finally
+        {
+            process.StandardOutput.Dispose();
+        }
+    }
 
     private void ReadLoop()
     {
@@ -293,13 +316,23 @@ public sealed partial class PosixPtySession : IPtySession
                 }
 
                 var masterEvents = pollfds[0].revents;
-                if ((masterEvents & (PosixPtyNative.PollErr | PosixPtyNative.PollHup | PosixPtyNative.PollNval)) != 0)
+                if ((masterEvents & PosixPtyNative.PollNval) != 0)
                 {
-                    break; // Master hangup/error: treat as EOF.
+                    break; // Invalid master descriptor.
                 }
 
-                if ((masterEvents & PosixPtyNative.PollIn) == 0)
+                var hasInput = (masterEvents & PosixPtyNative.PollIn) != 0;
+                var hasHangupOrError = (masterEvents & (PosixPtyNative.PollErr | PosixPtyNative.PollHup)) != 0;
+
+                // BUG B: drain all readable data before breaking on POLLHUP/POLLERR so the final
+                // chunk is never dropped when the slave closes with bytes still buffered.
+                if (!hasInput)
                 {
+                    if (hasHangupOrError)
+                    {
+                        break;
+                    }
+
                     continue;
                 }
 
@@ -314,6 +347,11 @@ public sealed partial class PosixPtySession : IPtySession
 
                     if (error == PosixPtyNative.ErrnoAgainLinux || error == PosixPtyNative.ErrnoAgainOsx)
                     {
+                        if (hasHangupOrError)
+                        {
+                            break; // Hangup and the kernel line buffer is now drained.
+                        }
+
                         continue; // O_NONBLOCK: no data right now.
                     }
 
@@ -349,20 +387,10 @@ public sealed partial class PosixPtySession : IPtySession
     {
         try
         {
-            int result;
-            int status;
-            do
-            {
-                result = PosixPtyNative.WaitPid(childPid, out status, 0);
-            }
-            while (result < 0 && Marshal.GetLastPInvokeError() == PosixPtyNative.ErrnoIntr);
+            var process = childProcess ?? throw new InvalidOperationException("POSIX PTY child process was not initialized.");
+            process.WaitForExit();
 
-            if (result != childPid)
-            {
-                throw new Win32Exception(Marshal.GetLastPInvokeError(), "Waiting for the PTY process failed.");
-            }
-
-            exitCode = (status & 0x7F) != 0 ? 128 + (status & 0x7F) : (status >> 8) & 0xFF;
+            exitCode = process.ExitCode;
             isRunning = false;
             stoppingCts.Cancel();
             PosixPtyNative.Kill(-childPid, PosixPtyNative.Sighup);
@@ -564,6 +592,8 @@ public sealed partial class PosixPtySession : IPtySession
             }
 
             CloseSelfPipe();
+            childProcess?.Dispose();
+            childProcess = null;
 
             lock (lifecycleLock)
             {
@@ -623,85 +653,6 @@ public sealed partial class PosixPtySession : IPtySession
         {
             // Best effort; the reader also re-checks stopRequested on each poll timeout.
             PosixPtyNative.Write(cancelWriteFd, WakeByte, 1);
-        }
-    }
-
-    /// <summary>Resolves a bare <c>argv[0]</c> against <c>PATH</c> so the forked child can call
-    /// <c>execve</c> directly (no PATH search, no allocation in the child). Paths containing a
-    /// separator or rooted names are returned unchanged.</summary>
-    private static string[] ResolveArgv(string[] argv, IReadOnlyDictionary<string, string> environment)
-    {
-        var program = argv[0];
-        if (program.Contains('/') || Path.IsPathRooted(program))
-        {
-            return argv;
-        }
-
-        if (environment.TryGetValue("PATH", out var path))
-        {
-            foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                var candidate = Path.Combine(directory, program);
-                if (File.Exists(candidate))
-                {
-                    var resolved = (string[])argv.Clone();
-                    resolved[0] = candidate;
-                    return resolved;
-                }
-            }
-        }
-
-        // Not found: leave argv[0] as-is; execve fails with ENOENT and the child exits 127.
-        return argv;
-    }
-
-    private static string[] BuildEnvp(IReadOnlyDictionary<string, string> environment)
-    {
-        var envp = new string[environment.Count];
-        var index = 0;
-        foreach (var (key, value) in environment)
-        {
-            envp[index++] = key + "=" + value;
-        }
-
-        return envp;
-    }
-
-    private static IntPtr MarshalUtf8NullTerminated(string value)
-    {
-        var bytes = Encoding.UTF8.GetBytes(value);
-        var pointer = Marshal.AllocHGlobal(bytes.Length + 1);
-        Marshal.Copy(bytes, 0, pointer, bytes.Length);
-        Marshal.WriteByte(pointer, bytes.Length, 0);
-        return pointer;
-    }
-
-    private static (IntPtr ArrayPointer, List<IntPtr> StringPointers) MarshalStringArray(string[] values)
-    {
-        var stringPointers = new List<IntPtr>(values.Length);
-        foreach (var value in values)
-        {
-            stringPointers.Add(MarshalUtf8NullTerminated(value));
-        }
-
-        var arrayPointer = Marshal.AllocHGlobal((values.Length + 1) * IntPtr.Size);
-        for (var i = 0; i < values.Length; i++)
-        {
-            Marshal.WriteIntPtr(arrayPointer + (i * IntPtr.Size), stringPointers[i]);
-        }
-
-        Marshal.WriteIntPtr(arrayPointer + (values.Length * IntPtr.Size), IntPtr.Zero);
-        return (arrayPointer, stringPointers);
-    }
-
-    private static void FreeMarshaled(List<IntPtr> pointers)
-    {
-        foreach (var pointer in pointers)
-        {
-            if (pointer != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(pointer);
-            }
         }
     }
 }

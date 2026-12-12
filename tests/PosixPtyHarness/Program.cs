@@ -17,6 +17,11 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            Parley.Pty.Unix.PosixPtyTrampoline.RunIfRequested(args);
+        }
+
         string? parleyCli = null;
         string? only = null;
         for (var i = 0; i < args.Length; i++)

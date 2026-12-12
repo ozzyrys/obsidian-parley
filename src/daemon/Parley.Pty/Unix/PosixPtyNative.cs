@@ -29,6 +29,11 @@ internal static partial class PosixPtyNative
     public const nuint FioclexLinux = (nuint)0x5451;
     public const nuint FioclexOsx = (nuint)0x20006601;
 
+    // TIOCSCTTY acquires the slave PTY as the calling session's controlling terminal.
+    // Linux takes int arg 0; macOS _IO('t', 97) = 0x20007461 takes no argument.
+    public const nuint TioCScttyLinux = (nuint)0x540E;
+    public const nuint TioCScttyOsx = (nuint)0x20007461;
+
     public const int Sighup = 1;
     public const int Sigint = 2;
     public const int Sigterm = 15;
@@ -127,6 +132,12 @@ internal static partial class PosixPtyNative
     [LibraryImport("libc.so.6", EntryPoint = "ioctl", SetLastError = true)]
     public static partial int IoctlNoArg(int fd, nuint request);
 
+    [LibraryImport("libc.so.6", EntryPoint = "ioctl", SetLastError = true)]
+    private static partial int IoctlInt(int fd, nuint request, int arg);
+
+    [LibraryImport("libc.so.6", EntryPoint = "ptsname", SetLastError = true)]
+    private static partial IntPtr PtsNameNative(int fd);
+
     [LibraryImport("libc.so.6", EntryPoint = "fork", SetLastError = true)]
     public static partial int Fork();
 
@@ -141,6 +152,10 @@ internal static partial class PosixPtyNative
 
     [LibraryImport("libc.so.6", EntryPoint = "setsid")]
     public static partial int Setsid();
+
+    /// <summary>execv with pre-marshaled unmanaged pointers.</summary>
+    [LibraryImport("libc.so.6", EntryPoint = "execv", SetLastError = true)]
+    public static partial int ExecV(IntPtr file, IntPtr argv);
 
     /// <summary>execve with pre-marshaled unmanaged pointers (SEC-5). The forked child must call only
     /// this raw-pointer form — no PATH search, no managed marshaling — so nothing allocates between
@@ -204,6 +219,41 @@ internal static partial class PosixPtyNative
         }
 
         return false;
+    }
+
+    private static readonly Lock PtsNameLock = new();
+
+    /// <summary>Returns the slave PTY device path (e.g. <c>/dev/pts/4</c> or <c>/dev/ttys004</c>)
+    /// for <paramref name="masterFd"/>. Guarded by a lock because <c>ptsname</c> uses a static buffer.</summary>
+    public static string GetPtsName(int masterFd)
+    {
+        lock (PtsNameLock)
+        {
+            var ptr = PtsNameNative(masterFd);
+            if (ptr == IntPtr.Zero)
+            {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError(), "ptsname failed.");
+            }
+
+            var name = Marshal.PtrToStringUTF8(ptr);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                throw new InvalidOperationException("ptsname returned an empty slave TTY path.");
+            }
+
+            return name;
+        }
+    }
+
+    /// <summary>Sets <paramref name="fd"/> as the calling session's controlling terminal (TIOCSCTTY).</summary>
+    public static int SetControllingTerminal(int fd)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            return IoctlNoArg(fd, TioCScttyOsx);
+        }
+
+        return IoctlInt(fd, TioCScttyLinux, 0);
     }
 
     public static nuint TioCsWinsz => OperatingSystem.IsMacOS() ? TioCsWinszOsx : TioCsWinszLinux;

@@ -1,5 +1,10 @@
 using Parley.Cli;
 
+if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+{
+    Parley.Pty.Unix.PosixPtyTrampoline.RunIfRequested(args);
+}
+
 using CancellationTokenSource cts = new();
 var cancelPressCount = 0;
 Console.CancelKeyPress += (_, e) =>
