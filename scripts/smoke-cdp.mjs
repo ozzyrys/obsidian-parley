@@ -249,7 +249,7 @@ console.log("OK sidebar cards:", cards);
 const skillsRes = await fetch(`${restBase}/v1/skills/status`, { headers });
 const skills = await skillsRes.json();
 console.log("skills status:", JSON.stringify(skills).slice(0, 300));
-if (!Array.isArray(skills.targets) || skills.targets.length !== 3) {
+if (!Array.isArray(skills.targets) || skills.targets.length !== 2) {
   throw new Error("unexpected skill targets");
 }
 

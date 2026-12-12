@@ -81,6 +81,7 @@ sequenceDiagram
 3. **Idle & orphan reclamation**:
    - The daemon tracks two liveness counters: connected WebSocket clients (`active_ws_count`) and live child PTY processes (`active_pty_count`).
    - While `active_pty_count > 0` or `active_ws_count > 0`, the daemon never exits on idle.
+   - **Open-PTY caveat (intentional)**: the daemon stays alive while any PTY session is open BY DESIGN — an abandoned interactive shell (or a long-running agent turn) pins the daemon past the idle timeout. Killing it would destroy the user's terminal state and any in-flight work, so this is deliberate rather than a leak (review §9.3 decision 4c).
    - Once `active_ws_count == 0 && active_pty_count == 0` continuously for `idle_timeout` (default `60s`), the daemon flushes stores, deletes `runtime.json`, releases `runtime.lock`, and exits cleanly with code `0`.
    - On daemon crash or `SIGKILL`, child PTYs are cleaned up by OS job management when appropriate: on Windows, optional per-PTY close handles are owned by the daemon (using a non-kill-on-close Job Object only if orphan survival is disabled, defaulting to `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so crashed daemons never leak invisible runaway agent processes); on Unix, child shells receive `SIGHUP` automatically when the master PTY fd closes.
 
@@ -113,6 +114,8 @@ Every spawned PTY inherits the user's shell environment (preserving `PATH`, SSH 
 | `PARLEY_VAULT_ROOT` | `<abs-vault-path>` | Working directory root (converted via `wslpath` when launched in WSL mode). |
 | `PARLEY_PTY_SESSION_ID` | `<pty_session_id>` | Identifies which terminal tab invoked `parley` for audit & UI attribution. |
 
+**Trust boundary**: PTY children and everything they spawn are FULLY TRUSTED. `PARLEY_DAEMON_TOKEN` in their environment crosses no privilege boundary — the daemon, the plugin, and all PTY children run as the same OS user, and a child could already read the token from `runtime.json` or its own environment. Per-session token scoping was considered and deferred (review §9.3 decision 2); the token is not a security boundary between PTY sessions.
+
 ### 3.3 Binary WebSocket Framing (`/v1/pty/{session_id}/stream`)
 
 Terminal traffic uses a dedicated **binary** WebSocket endpoint separate from the JSON domain event bus so high-throughput TUI redraws (e.g., streaming diffs or full-screen `omp` / `claude` animations) incur zero Base64 or UTF-8 validation overhead.
@@ -128,11 +131,13 @@ Every binary WebSocket message carries a **1-byte frame opcode prefix**:
 - Client -> Server:
   - `{"type":"resize","cols":120,"rows":38}` — invokes `ResizePseudoConsole` / `TIOCSWINSZ`.
   - `{"type":"signal","signal":"SIGINT"}` — sends interrupt/ctrl-c or requested POSIX signal.
-  - `{"type":"ack","bytes":65536}` — flow-control watermark acknowledgement preventing unbounded memory growth if xterm rendering falls behind fast stdout bursts (daemon pauses PTY pipe reads when unacknowledged in-flight bytes exceed `512 KiB`).
+  - `{"type":"ack","bytes":65536}` — flow-control watermark acknowledgement. The daemon pauses outbound writes for a client once unacknowledged in-flight bytes exceed `512 KiB` and resumes below half that; acks are required during replay too.
 - Server -> Client:
   - `{"type":"replay_start","buffered_bytes":41820,"cols":120,"rows":38}` — precedes ring-buffer replay on reconnect.
   - `{"type":"replay_end"}` — marks transition from historical replay to live output.
   - `{"type":"exited","exit_code":0}` — child shell terminated; session transitions to `exited`.
+
+**Slow-consumer policy**: the daemon never blocks the PTY read loop on a slow client. Each subscriber owns a bounded delivery queue (~3 MiB); a client that stops reading or acking fills its queue and is dropped (connection aborted). Missed output is not lost — the ring buffer retains it and the client recovers by reconnecting with `?replay=true` (see §3.4). Healthy co-subscribers of the same session are unaffected.
 
 ### 3.4 Scrollback Ring Buffer & Reconnection Replay
 

@@ -2,11 +2,13 @@ using System.Diagnostics;
 using System.Net;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Parley.Core;
@@ -31,6 +33,9 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
     private bool started;
     private bool disposed;
+
+    private const long MaxDefaultRequestBodySize = 2 * 1024 * 1024;
+    private const long MaxBufferedRequestBodySize = 16 * 1024 * 1024;
 
     public string BearerToken => bearerToken;
     public int Port { get; private set; }
@@ -75,11 +80,22 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
+            builder.Logging.AddConsole(options =>
+            {
+                // The daemon must never write to stdout: parley mcp auto-spawns it and
+                // the child would share the parent's stdio pipes, so default console
+                // logging would corrupt that stream on Unix. Everything goes to stderr.
+                options.LogToStandardErrorThreshold = LogLevel.Trace;
+            });
 
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
                 kestrel.AddServerHeader = false;
                 kestrel.Listen(IPAddress.Loopback, normalizedOptions.Port);
+                // Ordinary JSON routes cap out here; the two buffer-carrying routes
+                // (/anchors/reconcile and the suggestion-decision route) raise the
+                // per-request ceiling via IHttpMaxRequestBodySizeFeature (SEC-7).
+                kestrel.Limits.MaxRequestBodySize = MaxDefaultRequestBodySize;
             });
 
             builder.Services.ConfigureHttpJsonOptions(json =>
@@ -97,11 +113,14 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             builder.Services.AddHostedService(sp => sp.GetRequiredService<IdleMonitorService>());
 
             var app = builder.Build();
+            var appLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger(nameof(ParleyServerApp));
 
             app.UseWebSockets(new()
             {
                 KeepAliveInterval = TimeSpan.FromSeconds(25)
             });
+
+            long errorCounter = 0;
 
             app.Use(async (context, next) =>
             {
@@ -117,7 +136,26 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                 {
                     if (!context.Response.HasStarted)
                     {
-                        var (statusCode, error) = MapException(ex);
+                        var reference = Interlocked.Increment(ref errorCounter).ToString("x8");
+                        var (statusCode, error) = MapException(ex, reference);
+
+                        if (ex is not ParleyException)
+                        {
+                            // Untyped exceptions may carry absolute paths or internals: the
+                            // client only sees a generic message plus the correlation
+                            // reference, while the real exception stays in the log (SEC-7).
+                            // Protocol-level rejections (413, malformed requests) are client
+                            // faults — log them as warnings so they don't spam error level.
+                            if (ex is BadHttpRequestException)
+                            {
+                                appLogger.LogWarning(ex, "Rejected malformed or oversized request for {Method} {Path} (ref {Reference}).", context.Request.Method, context.Request.Path, reference);
+                            }
+                            else
+                            {
+                                appLogger.LogError(ex, "Unhandled daemon error for {Method} {Path} (ref {Reference}).", context.Request.Method, context.Request.Path, reference);
+                            }
+                        }
+
                         context.Response.StatusCode = statusCode;
                         context.Response.ContentType = "application/json; charset=utf-8";
                         await JsonSerializer.SerializeAsync(
@@ -125,6 +163,10 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                             error,
                             ParleyJsonContext.Compact.ErrorResponse,
                             context.RequestAborted).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        appLogger.LogWarning(ex, "Request failed after the response had started for {Method} {Path}.", context.Request.Method, context.Request.Path);
                     }
                 }
             });
@@ -286,6 +328,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
     private void MapRoutes(WebApplication app)
     {
+        ILogger streamLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Parley.Server.Pty");
         var v1 = app.MapGroup("/v1");
 
         v1.MapGet("/health", () =>
@@ -421,7 +464,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
             if (summary is null)
             {
-                throw new ParleyNotFoundException($"Thread '{threadId}' was not found in vault '{vaultId}'.");
+                throw new ParleyNotFoundException($"Thread '{threadId}' was not found in vault '{vaultId}'.", "thread_not_found");
             }
 
             return Results.Json(summary, ParleyJsonContext.Default.ThreadSummaryDto);
@@ -510,6 +553,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             string suggestionId,
             HttpContext ctx) =>
         {
+            RaiseMaxRequestBodySize(ctx);
             var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.SuggestionDecisionRequest).ConfigureAwait(false);
@@ -582,6 +626,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             string vaultId,
             HttpContext ctx) =>
         {
+            RaiseMaxRequestBodySize(ctx);
             var request = await ReadJsonBodyAsync(
                 ctx,
                 ParleyJsonContext.Default.ReconcileBufferRequest).ConfigureAwait(false);
@@ -807,7 +852,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                 ctx.RequestAborted,
                 app.Lifetime.ApplicationStopping);
 
-            await PtyWebSocketHandler.HandleAsync(ws, session, replay, linkedCts.Token).ConfigureAwait(false);
+            await PtyWebSocketHandler.HandleAsync(ws, session, replay, linkedCts.Token, streamLogger).ConfigureAwait(false);
         });
 
         v1.Map("/events", async (HttpContext ctx) =>
@@ -876,6 +921,19 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
         }
     }
 
+    /// <summary>
+    /// Raises the per-request body ceiling for the two routes that carry full document
+    /// buffers (SEC-7): /anchors/reconcile and the suggestion-decision route send
+    /// document_text, which legitimately exceeds the default server limit.
+    /// </summary>
+    private static void RaiseMaxRequestBodySize(HttpContext context)
+    {
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { } feature)
+        {
+            feature.MaxRequestBodySize = MaxBufferedRequestBodySize;
+        }
+    }
+
     private static bool ParseBoolQuery(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -932,7 +990,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
         return stream.ToArray();
     }
 
-    private static (int StatusCode, ErrorResponse Error) MapException(Exception ex)
+    private static (int StatusCode, ErrorResponse Error) MapException(Exception ex, string reference)
     {
         return ex switch
         {
@@ -940,13 +998,24 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             ParleyNotFoundException pnfe => (StatusCodes.Status404NotFound, new() { Error = pnfe.Message, Code = pnfe.Code }),
             ParleyConflictException pce => (StatusCodes.Status409Conflict, new() { Error = pce.Message, Code = pce.Code }),
             ParleyException pe => (StatusCodes.Status400BadRequest, new() { Error = pe.Message, Code = pe.Code }),
-            ArgumentException ae => (StatusCodes.Status400BadRequest, new() { Error = ae.Message, Code = "validation_error" }),
-            FormatException fe => (StatusCodes.Status400BadRequest, new() { Error = fe.Message, Code = "validation_error" }),
-            KeyNotFoundException knf => (StatusCodes.Status404NotFound, new() { Error = knf.Message, Code = "not_found" }),
-            FileNotFoundException fnf => (StatusCodes.Status404NotFound, new() { Error = fnf.Message, Code = "not_found" }),
-            DirectoryNotFoundException dnf => (StatusCodes.Status404NotFound, new() { Error = dnf.Message, Code = "not_found" }),
-            InvalidOperationException ioe => (StatusCodes.Status409Conflict, new ErrorResponse { Error = ioe.Message, Code = "conflict" }),
-            _ => (StatusCodes.Status500InternalServerError, new ErrorResponse { Error = ex.Message, Code = "internal_error" })
+            // Typed Parley* exceptions carry user-safe messages; every other exception may
+            // leak absolute paths or internals, so the client gets a generic message plus a
+            // stable correlation reference while the real exception goes to the log (SEC-7).
+            ArgumentException => (StatusCodes.Status400BadRequest, new() { Error = $"validation error (ref {reference})", Code = "validation_error" }),
+            FormatException => (StatusCodes.Status400BadRequest, new() { Error = $"validation error (ref {reference})", Code = "validation_error" }),
+            KeyNotFoundException => (StatusCodes.Status404NotFound, new() { Error = $"not found (ref {reference})", Code = "not_found" }),
+            FileNotFoundException => (StatusCodes.Status404NotFound, new() { Error = $"not found (ref {reference})", Code = "not_found" }),
+            DirectoryNotFoundException => (StatusCodes.Status404NotFound, new() { Error = $"not found (ref {reference})", Code = "not_found" }),
+            InvalidOperationException => (StatusCodes.Status409Conflict, new() { Error = $"conflict (ref {reference})", Code = "conflict" }),
+            // Kestrel raises BadHttpRequestException for protocol-level rejections
+            // (e.g. 413 when a body exceeds the request-size limit); preserve the
+            // status the server chose instead of flattening it into a 500.
+            BadHttpRequestException bhre => bhre.StatusCode switch
+            {
+                StatusCodes.Status413RequestEntityTooLarge => (StatusCodes.Status413RequestEntityTooLarge, new() { Error = "request body too large", Code = "body_too_large" }),
+                _ => (bhre.StatusCode, new() { Error = $"bad request (ref {reference})", Code = "bad_request" })
+            },
+            _ => (StatusCodes.Status500InternalServerError, new() { Error = $"internal error (ref {reference})", Code = "internal_error" })
         };
     }
 

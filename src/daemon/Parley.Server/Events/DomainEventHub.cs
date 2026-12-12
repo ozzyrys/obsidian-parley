@@ -28,6 +28,16 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
             lock (gate)
             {
                 var nextSeq = ++seq;
+                JsonElement? payloadElement = null;
+
+                if (payload is not null)
+                {
+                    // Clone detaches the element so the parsed document is disposed
+                    // immediately instead of leaking one per published event (MIN-SRV-1).
+                    using var payloadDocument = JsonDocument.Parse(payload);
+                    payloadElement = payloadDocument.RootElement.Clone();
+                }
+
                 DomainEventEnvelope envelope = new()
                 {
                     Seq = nextSeq,
@@ -37,7 +47,7 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
                     FilePath = filePath,
                     ThreadId = threadId,
                     BatchId = batchId,
-                    Payload = payload is not null ? JsonDocument.Parse(payload).RootElement.Clone() : null
+                    Payload = payloadElement
                 };
 
                 utf8Payload = JsonSerializer.SerializeToUtf8Bytes(envelope, ParleyJsonContext.Compact.DomainEventEnvelope);

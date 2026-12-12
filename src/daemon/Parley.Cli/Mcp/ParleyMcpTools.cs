@@ -580,7 +580,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         {
             current = await Client.GetThreadAsync(VaultId, targetThreadId, contextLines: 8, ct).ConfigureAwait(false);
         }
-        catch (ParleyException pex) when (string.Equals(pex.Code, "not_found", StringComparison.Ordinal))
+        catch (ParleyException pex) when (string.Equals(pex.Code, "not_found", StringComparison.Ordinal) || string.Equals(pex.Code, "thread_not_found", StringComparison.Ordinal))
         {
             return new()
             {
@@ -650,7 +650,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         {
             current = await Client.GetThreadAsync(VaultId, entry.ThreadId, contextLines: 0, ct).ConfigureAwait(false);
         }
-        catch (ParleyException pex) when (string.Equals(pex.Code, "not_found", StringComparison.Ordinal))
+        catch (ParleyException pex) when (string.Equals(pex.Code, "not_found", StringComparison.Ordinal) || string.Equals(pex.Code, "thread_not_found", StringComparison.Ordinal))
         {
             entry.Outcome = new()
             {

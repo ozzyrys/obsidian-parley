@@ -602,10 +602,11 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             using var getGoneResp = await httpClient.SendAsync(getGoneReq);
             Assert.Equal(HttpStatusCode.NotFound, getGoneResp.StatusCode);
 
-            // The GET thread route reports its own 404 with the default "not_found" code.
+            // The GET thread route reports a thread-scoped 404 with the standardized
+            // "thread_not_found" code (slice 3, §9.2 item 3).
             var goneBody = await getGoneResp.Content.ReadAsStringAsync();
             using var goneDoc = JsonDocument.Parse(goneBody);
-            Assert.Equal("not_found", goneDoc.RootElement.GetProperty("code").GetString());
+            Assert.Equal("thread_not_found", goneDoc.RootElement.GetProperty("code").GetString());
         }
 
         // Sidecar survives with only thread A.
@@ -1079,6 +1080,119 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         finally
         {
             ArrayPool<byte>.Shared.Return(chunk);
+        }
+    }
+
+    [Fact]
+    public async Task RequestBodyLimits_CapOrdinaryRoutes_AndRaiseBufferRoutes()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+
+        // A 3 MiB body far exceeds the 2 MiB server default: ordinary routes must
+        // reject it with 413 (SEC-7).
+        var oversizedBody = new string('x', 3 * 1024 * 1024);
+        var oversizedBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new CreateThreadRequest { FilePath = "big.md", Quote = "q", Body = oversizedBody },
+            ParleyJsonContext.Compact.CreateThreadRequest);
+        using (HttpRequestMessage bigReq = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/threads")
+        {
+            Content = new ByteArrayContent(oversizedBytes)
+        })
+        {
+            bigReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            bigReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            bigReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var bigResp = await httpClient.SendAsync(bigReq);
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, bigResp.StatusCode);
+            var bigBody = await bigResp.Content.ReadAsStringAsync();
+            using var bigDoc = JsonDocument.Parse(bigBody);
+            Assert.Equal("body_too_large", bigDoc.RootElement.GetProperty("code").GetString());
+            Assert.Equal("request body too large", bigDoc.RootElement.GetProperty("error").GetString());
+        }
+
+        // The reconcile route carries full document_text and raises the ceiling to
+        // 16 MiB: the same 3 MiB body is accepted (200 via the empty-doc path).
+        var reconcileBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new ReconcileBufferRequest { FilePath = "big.md", DocumentText = oversizedBody },
+            ParleyJsonContext.Default.ReconcileBufferRequest);
+        using (HttpRequestMessage reconcileReq = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/anchors/reconcile")
+        {
+            Content = new ByteArrayContent(reconcileBytes)
+        })
+        {
+            reconcileReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            reconcileReq.Headers.Authorization = new("Bearer", server.BearerToken);
+            reconcileReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var reconcileResp = await httpClient.SendAsync(reconcileReq);
+            Assert.Equal(HttpStatusCode.OK, reconcileResp.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task UntypedDirectoryNotFound_ReturnsSanitizedBodyWithoutPaths()
+    {
+        // A second server wired to the REAL PtyManager: spawning into a missing
+        // working directory throws a raw DirectoryNotFoundException, which must be
+        // sanitized — no absolute paths, generic message + correlation ref (SEC-7).
+        var secondAppData = Path.Combine(tempRoot, "appdata2");
+        Directory.CreateDirectory(secondAppData);
+        ParleyServerOptions secondOptions = new(
+            AppDataRoot: secondAppData,
+            Port: 0,
+            FixedToken: null,
+            IdleTimeout: TimeSpan.FromMinutes(10));
+        await using var secondServer = ParleyServerApp.Create(secondOptions);
+        await secondServer.StartAsync();
+
+        using var secondClient = new HttpClient
+        {
+            BaseAddress = secondServer.BaseUri,
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+
+        string secondVaultId;
+        var registerBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new RegisterVaultRequest { VaultPath = vaultRoot },
+            ParleyJsonContext.Compact.RegisterVaultRequest);
+        using (HttpRequestMessage registerReq = new(HttpMethod.Post, "/v1/vaults/register")
+        {
+            Content = new ByteArrayContent(registerBytes)
+        })
+        {
+            registerReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            registerReq.Headers.Authorization = new("Bearer", secondServer.BearerToken);
+            registerReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var registerResp = await secondClient.SendAsync(registerReq);
+            Assert.Equal(HttpStatusCode.OK, registerResp.StatusCode);
+            var registerBody = await registerResp.Content.ReadAsStringAsync();
+            using var registerDoc = JsonDocument.Parse(registerBody);
+            secondVaultId = registerDoc.RootElement.GetProperty("vault_id").GetString()!;
+        }
+
+        var missingDir = Path.Combine("missing_dir", Guid.NewGuid().ToString("N"));
+        var ptyBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new CreatePtySessionRequest { VaultId = secondVaultId, WorkingDirectory = missingDir });
+        using (HttpRequestMessage ptyReq = new(HttpMethod.Post, "/v1/pty/sessions")
+        {
+            Content = new ByteArrayContent(ptyBytes)
+        })
+        {
+            ptyReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            ptyReq.Headers.Authorization = new("Bearer", secondServer.BearerToken);
+            ptyReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var ptyResp = await secondClient.SendAsync(ptyReq);
+            Assert.Equal(HttpStatusCode.NotFound, ptyResp.StatusCode);
+
+            var body = await ptyResp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            var error = doc.RootElement.GetProperty("error").GetString();
+            var code = doc.RootElement.GetProperty("code").GetString();
+
+            Assert.Equal("not_found", code);
+            Assert.Matches("^not found \\(ref [0-9a-f]{8}\\)$", error);
+            Assert.DoesNotContain(missingDir, body, StringComparison.Ordinal);
+            Assert.DoesNotContain(vaultRoot, body, StringComparison.Ordinal);
+            Assert.DoesNotContain("does not exist", body, StringComparison.OrdinalIgnoreCase);
         }
     }
 

@@ -186,10 +186,9 @@ Instead, on startup (or via **"Install / Update Global Agent Skill"** in plugin 
 | :--- | :--- |
 | `~/.agents/skills/parley/SKILL.md` | Cross-agent standard (`codex`, `copilot`, `pi`, `omp`, Cursor/Windsurf) |
 | `~/.omp/agent/skills/parley/SKILL.md` | `omp` user-level native skill registry |
-| `~/.claude/skills/parley/SKILL.md` | `claude` (Claude Code) user-level skill registry |
 
 - **Idempotent Updates**: The file header embeds `<!-- skill-version: 1.0.0 -->`; the daemon overwrites the file only when the embedded version differs from the running binary version.
-- **Clean Uninstall**: Plugin settings include a single-click **"Remove Global Agent Skills"** action that deletes those three directories cleanly.
+- **Clean Uninstall**: Plugin settings include a single-click **"Remove Global Agent Skills"** action that deletes those two directories cleanly.
 
 ### Canonical `SKILL.md` Template
 

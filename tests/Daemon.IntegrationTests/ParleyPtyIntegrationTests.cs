@@ -513,36 +513,205 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task PtyStream_Disconnect_UnblocksAProducerWithAFullQueue()
+    public async Task PtyStream_SlowClient_DroppedOnOverflow_HealthyCoSubscriberKeepsFlowing()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var session = new StreamSession();
-        using var socket = new StreamWebSocket { BlockSends = true };
-        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+        using var slowSocket = new StreamWebSocket { BlockSends = true };
+        using var fastSocket = new StreamWebSocket();
+        var slowHandler = PtyWebSocketHandler.HandleAsync(slowSocket, session, replay: false, cts.Token);
+        var fastHandler = PtyWebSocketHandler.HandleAsync(fastSocket, session, replay: false, cts.Token);
+
         session.Emit(new byte[16 * 1024]);
-        await socket.SendBlocked.Task.WaitAsync(cts.Token);
-        var producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
-        await Assert.ThrowsAsync<TimeoutException>(() => producer.WaitAsync(TimeSpan.FromMilliseconds(150)));
-        socket.FeedClose();
-        await Task.WhenAll(handler, producer).WaitAsync(cts.Token);
+        await slowSocket.SendBlocked.Task.WaitAsync(cts.Token);
+
+        // Produce in batches past the ~3 MiB delivery-queue capacity. The producer must
+        // never block on the stalled client (the old contract wedged the ring lock here),
+        // and the healthy co-subscriber must keep receiving live output.
+        const int batchBytes = 256 * 1024;
+        var emitted = 16 * 1024;
+        var received = 0;
+        for (var batch = 0; batch < 16; batch++)
+        {
+            session.Emit(new byte[batchBytes]);
+            emitted += batchBytes;
+            while (received < emitted)
+            {
+                var frame = await fastSocket.ReadSentAsync(cts.Token);
+                Assert.Equal(0x00, frame.Payload[0]);
+                received += frame.Payload.Length - 1;
+                fastSocket.FeedControl($"{{\"type\":\"ack\",\"bytes\":{received}}}");
+            }
+        }
+
+        // The stalled client was dropped while the session and the co-subscriber survived.
+        await slowHandler.WaitAsync(cts.Token);
+        Assert.Equal(WebSocketState.Aborted, slowSocket.State);
         Assert.True(session.IsRunning);
+
+        session.Exit(0);
+        await ReadExitAndCloseAsync(fastSocket, fastHandler, 0, cts.Token);
     }
 
     [Fact]
-    public async Task PtyStream_StoppingSlowClient_AbortsInsteadOfDeadlockingOrReportingExited()
+    public async Task PtyStream_ReplayReconnect_AfterSlowClientDrop_RecoversMissedOutput()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var session = new StreamSession();
+        using var slowSocket = new StreamWebSocket { BlockSends = true };
+        var slowHandler = PtyWebSocketHandler.HandleAsync(slowSocket, session, replay: false, cts.Token);
+
+        // Overflow the stalled client's delivery queue; the drop must not block the
+        // producer or the ring buffer.
+        var producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
+        await producer.WaitAsync(TimeSpan.FromMilliseconds(500));
+        await slowHandler.WaitAsync(cts.Token);
+        Assert.Equal(WebSocketState.Aborted, slowSocket.State);
+
+        // Output produced after the drop only reaches a reconnected client via the ring.
+        session.Emit(Encoding.ASCII.GetBytes("MISSED_MARKER"));
+
+        using var replaySocket = new StreamWebSocket();
+        var replayHandler = PtyWebSocketHandler.HandleAsync(replaySocket, session, replay: true, cts.Token);
+        var start = await replaySocket.ReadSentAsync(cts.Token);
+        Assert.Equal(0x01, start.Payload[0]);
+        using (var control = JsonDocument.Parse(start.Payload.AsMemory(1)))
+        {
+            Assert.Equal("replay_start", control.RootElement.GetProperty("type").GetString());
+        }
+
+        var replayed = new ArrayBufferWriter<byte>();
+        var acknowledged = 0L;
+        while (true)
+        {
+            var frame = await replaySocket.ReadSentAsync(cts.Token);
+            if (frame.Payload[0] == 0x01)
+            {
+                using var end = JsonDocument.Parse(frame.Payload.AsMemory(1));
+                Assert.Equal("replay_end", end.RootElement.GetProperty("type").GetString());
+                break;
+            }
+
+            Assert.Equal(0x00, frame.Payload[0]);
+            replayed.Write(frame.Payload.AsSpan(1));
+            acknowledged += frame.Payload.Length - 1;
+            replaySocket.FeedControl($"{{\"type\":\"ack\",\"bytes\":{acknowledged}}}");
+        }
+
+        Assert.Contains("MISSED_MARKER", Encoding.ASCII.GetString(replayed.WrittenSpan));
+
+        session.Exit(0);
+        await ReadExitAndCloseAsync(replaySocket, replayHandler, 0, cts.Token);
+    }
+
+    [Fact]
+    public async Task PtyStream_PassiveClient_CannotWedgeTheRingBufferLock()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var session = new StreamSession();
+        using var passiveSocket = new StreamWebSocket { BlockSends = true };
+        var passiveHandler = PtyWebSocketHandler.HandleAsync(passiveSocket, session, replay: false, cts.Token);
+
+        session.Emit(new byte[16 * 1024]);
+        await passiveSocket.SendBlocked.Task.WaitAsync(cts.Token);
+
+        // A direct ring subscriber proves output keeps flowing while the passive
+        // WebSocket client's delivery queue overflows. Its callback runs synchronously
+        // under the ring lock, so the count is deterministic once Emit returns.
+        var directReceived = 0;
+        using var directSubscription = session.SubscribeOutput(
+            chunk => Interlocked.Add(ref directReceived, chunk.Length),
+            _ => { },
+            out _);
+
+        // Produce past the passive client's queue capacity. Every Emit must return
+        // without blocking on the ring lock.
+        const int batchBytes = 512 * 1024;
+        var produced = 16 * 1024;
+        for (var batch = 0; batch < 12; batch++)
+        {
+            var producer = Task.Run(() => session.Emit(new byte[batchBytes]), CancellationToken.None);
+            await producer.WaitAsync(TimeSpan.FromMilliseconds(500));
+            produced += batchBytes;
+        }
+
+        // Subscribe/unsubscribe must stay responsive regardless of the passive client's
+        // state (attached, overflowing, or already dropped).
+        var ringProbe = Task.Run(() =>
+        {
+            using IDisposable subscription = session.SubscribeOutput(_ => { }, _ => { }, out _);
+        });
+        await ringProbe.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(directReceived >= produced - 16 * 1024, $"Direct subscriber saw {directReceived} of the expected {produced - 16 * 1024} bytes after subscription.");
+
+        await passiveHandler.WaitAsync(cts.Token);
+        Assert.Equal(WebSocketState.Aborted, passiveSocket.State);
+    }
+
+    [Fact]
+    public async Task PtyStream_StoppingSlowClient_AbortsInsteadOfReportingExited()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var session = new StreamSession();
         using var socket = new StreamWebSocket { BlockSends = true };
         var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
-        session.Emit(new byte[16 * 1024]);
+
+        // A small emit stays far below both the 512 KiB ack gate and the ~3 MiB
+        // delivery-queue capacity, so the client is never dropped by overflow —
+        // it simply blocks on the socket send (PtyWebSocketHandler.cs:104 stop deadline).
+        session.Emit(Encoding.ASCII.GetBytes("PENDING_OUTPUT"));
         await socket.SendBlocked.Task.WaitAsync(cts.Token);
-        var producer = Task.Run(() => session.Emit(new byte[8 * 1024 * 1024]), cts.Token);
-        await Assert.ThrowsAsync<TimeoutException>(() => producer.WaitAsync(TimeSpan.FromMilliseconds(150)));
+
+        // The session stops while the client is blocked: the 5 s stop-deadline must
+        // abort the stream rather than discard undelivered output and report a clean
+        // exit — a deadline must not look like a successful drain.
         session.BeginStopping();
-        await Task.WhenAll(handler, producer).WaitAsync(cts.Token);
+        await handler.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
+
         Assert.Equal(WebSocketState.Aborted, socket.State);
         Assert.False(socket.TryReadSent(out _));
+    }
+
+    [Fact]
+    public async Task PtyStream_MalformedControlFrames_AreIgnoredAndConnectionStaysAlive()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var session = new StreamSession();
+        using var socket = new StreamWebSocket();
+        var handler = PtyWebSocketHandler.HandleAsync(socket, session, replay: false, cts.Token);
+
+        // Each frame would throw out of DispatchControlFrame against a real session:
+        // out-of-range resize (ArgumentOutOfRangeException, or Win32Exception on Unix),
+        // unknown signal (ArgumentException), malformed JSON (JsonException) and
+        // non-numeric fields (JsonException). StreamSession tolerates cols=0, so the
+        // remaining frames carry the throws; all must be ignored, not fatal (BUG-09).
+        socket.FeedControl("{\"type\":\"resize\",\"cols\":0,\"rows\":0}");
+        socket.FeedControl("{\"type\":\"signal\",\"signal\":\"SIGKILL\"}");
+        socket.FeedControl("{not json");
+        socket.FeedControl("{\"type\":\"resize\",\"cols\":\"wide\",\"rows\":30}");
+        socket.FeedControl("{\"type\":\"ack\",\"bytes\":\"lots\"}");
+
+        // A valid frame afterwards proves the connection survived every malformed one.
+        socket.FeedControl("{\"type\":\"resize\",\"cols\":90,\"rows\":30}");
+        using var aliveCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (session.Columns != 90)
+            {
+                await Task.Delay(25, aliveCts.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Assert.Fail("The valid resize frame was never processed: a malformed control frame tore down the connection.");
+        }
+
+        Assert.Equal(90, session.Columns);
+        Assert.Equal(30, session.Rows);
+
+        session.Exit(0);
+        await ReadExitAndCloseAsync(socket, handler, 0, cts.Token);
     }
 
     [Fact]

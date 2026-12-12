@@ -50,7 +50,11 @@ public sealed class RuntimeLockManager : IDisposable
         {
             Mode = FileMode.OpenOrCreate,
             Access = FileAccess.ReadWrite,
-            Share = FileShare.Read
+            // FileShare.None is the only share mode .NET maps to an exclusive flock
+            // (LOCK_EX) on Unix; FileShare.Read becomes a shared LOCK_SH and would let
+            // concurrent daemons both "acquire" the lock (SEC-4). It is also exclusive
+            // on Windows, so both platforms enforce mutual exclusion here.
+            Share = FileShare.None
         };
 
         if (!OperatingSystem.IsWindows())
@@ -125,7 +129,10 @@ public sealed class RuntimeLockManager : IDisposable
 
         try
         {
-            if (File.Exists(runtimeJsonPath))
+            // Only delete the file when it still belongs to this instance: a second
+            // daemon may have replaced it, and removing a survivor's lockfile would
+            // break its discovery (SEC-4).
+            if (File.Exists(runtimeJsonPath) && IsRuntimeInfoOwnedByThisInstance())
             {
                 File.Delete(runtimeJsonPath);
             }
@@ -136,6 +143,25 @@ public sealed class RuntimeLockManager : IDisposable
         }
 
         wroteRuntimeJson = false;
+    }
+
+    private bool IsRuntimeInfoOwnedByThisInstance()
+    {
+        try
+        {
+            var info = JsonSerializer.Deserialize(
+                File.ReadAllText(runtimeJsonPath),
+                ParleyJsonContext.Default.RuntimeLockInfo);
+
+            return info is not null &&
+                   (info.Pid == Environment.ProcessId ||
+                    (CurrentInfo is not null && string.Equals(info.Token, CurrentInfo.Token, StringComparison.Ordinal)));
+        }
+        catch
+        {
+            // Unparseable or unreadable: assume foreign and leave the file alone.
+            return false;
+        }
     }
 
     public void Dispose()

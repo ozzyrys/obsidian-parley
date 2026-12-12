@@ -1,7 +1,9 @@
 using System.Buffers;
 using System.Net.WebSockets;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
 using Parley.Pty;
 using Parley.Server.Models;
 
@@ -10,7 +12,9 @@ namespace Parley.Server.Pty;
 /// <summary>
 /// Binary WebSocket loop for /v1/pty/{sessionId}/stream. Frame opcodes: 0x00 raw PTY bytes,
 /// 0x01 UTF-8 JSON control frames. Live output is paused above the 512 KiB unacknowledged
-/// high-water mark and resumes once acks drop it below half.
+/// high-water mark and resumes once acks drop it below half. A subscriber that stops reading
+/// or acking is dropped on delivery-queue overflow instead of blocking the PTY producer;
+/// it reconnects with ?replay=true to recover the missed output from the ring buffer.
 /// </summary>
 public static class PtyWebSocketHandler
 {
@@ -92,7 +96,7 @@ public static class PtyWebSocketHandler
     private const int ReplayChunkSize = 16 * 384;
     private const int MaxInboundMessage = 1024 * 1024;
 
-    public static async Task HandleAsync(WebSocket webSocket, IPtySession session, bool replay, CancellationToken cancellationToken)
+    public static async Task HandleAsync(WebSocket webSocket, IPtySession session, bool replay, CancellationToken cancellationToken, ILogger? logger = null)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         // A stopped process must not leave native cleanup waiting forever on a client
@@ -106,6 +110,7 @@ public static class PtyWebSocketHandler
             SingleReader = true
         });
         var exitedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overflowTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         IDisposable? subscription = null;
         var sendTask = Task.CompletedTask;
         var receiveTask = Task.CompletedTask;
@@ -118,28 +123,17 @@ public static class PtyWebSocketHandler
                 {
                     var length = Math.Min(ReplayChunkSize, chunk.Length - offset);
                     var buffer = ArrayPool<byte>.Shared.Rent(length + 1);
-                    var queued = false;
-                    try
+                    buffer[0] = 0x00;
+                    chunk.Span.Slice(offset, length).CopyTo(buffer.AsSpan(1));
+                    if (!channel.Writer.TryWrite(new(buffer, length + 1)))
                     {
-                        buffer[0] = 0x00;
-                        chunk.Span.Slice(offset, length).CopyTo(buffer.AsSpan(1));
-                        channel.Writer.WriteAsync(new(buffer, length + 1), linkedCts.Token).AsTask().GetAwaiter().GetResult();
-                        queued = true;
-                    }
-                    catch (OperationCanceledException) when (linkedCts.IsCancellationRequested)
-                    {
+                        // Slow-client drop (BUG-10): never block the ring-buffer publisher.
+                        // Overflow marks this subscriber for disconnection; the client
+                        // reconnects with ?replay=true to recover missed output. A failed
+                        // TryWrite on a completed channel (teardown race) is harmless here.
+                        ArrayPool<byte>.Shared.Return(buffer);
+                        overflowTcs.TrySetResult();
                         return;
-                    }
-                    catch (ChannelClosedException) when (linkedCts.IsCancellationRequested)
-                    {
-                        return;
-                    }
-                    finally
-                    {
-                        if (!queued)
-                        {
-                            ArrayPool<byte>.Shared.Return(buffer);
-                        }
                     }
                 }
             }, code =>
@@ -150,20 +144,34 @@ public static class PtyWebSocketHandler
 
             // Acks must be received during replay too, otherwise a full scrollback can
             // exhaust the window before the live pump has even started.
-            receiveTask = ReceiveInboundAsync(webSocket, session, backpressure.Ack, linkedCts.Token);
+            receiveTask = ReceiveInboundAsync(webSocket, session, backpressure.Ack, linkedCts.Token, logger);
             sendTask = PumpOutboundAsync(webSocket, session, replay ? snapshot : null, channel.Reader, exitedTcs.Task, backpressure, linkedCts.Token);
-            var completed = await Task.WhenAny(sendTask, receiveTask).ConfigureAwait(false);
-            await completed.ConfigureAwait(false);
+            var completed = await Task.WhenAny(sendTask, receiveTask, overflowTcs.Task).ConfigureAwait(false);
 
-            if (completed == sendTask && !receiveTask.IsCompleted)
+            if (completed == overflowTcs.Task)
             {
-                try
+                // The per-client delivery queue overflowed: this client stopped reading
+                // or acking. Cancel the pump and drop the connection so the PTY read loop
+                // and co-subscribers are never blocked; the client reconnects with
+                // ?replay=true to recover the missed output from the ring buffer.
+                logger?.LogWarning("Dropped slow PTY subscriber: the delivery queue overflowed; the client must reconnect with ?replay=true.");
+                await linkedCts.CancelAsync().ConfigureAwait(false);
+                webSocket.Abort();
+            }
+            else
+            {
+                await completed.ConfigureAwait(false);
+
+                if (completed == sendTask && !receiveTask.IsCompleted)
                 {
-                    await receiveTask.WaitAsync(TimeSpan.FromSeconds(2), linkedCts.Token).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    // The peer did not answer our close frame within the handshake window.
+                    try
+                    {
+                        await receiveTask.WaitAsync(TimeSpan.FromSeconds(2), linkedCts.Token).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // The peer did not answer our close frame within the handshake window.
+                    }
                 }
             }
         }
@@ -171,11 +179,13 @@ public static class PtyWebSocketHandler
         {
             // A deadline must not look like a successful drain: abort rather than
             // sending exited after discarding undelivered output.
+            logger?.LogWarning(exception, "PTY stream aborted before the output drain completed.");
             webSocket.Abort();
         }
         catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
         {
             // The transport disappeared; the PTY remains available for reattachment.
+            logger?.LogInformation("PTY stream transport closed; the session remains available for reattachment.");
         }
         finally
         {
@@ -184,6 +194,7 @@ public static class PtyWebSocketHandler
             await linkedCts.CancelAsync().ConfigureAwait(false);
             channel.Writer.TryComplete();
             subscription?.Dispose();
+            Exception? teardownFailure = null;
             try
             {
                 await Task.WhenAll(sendTask, receiveTask).ConfigureAwait(false);
@@ -193,6 +204,15 @@ public static class PtyWebSocketHandler
             }
             catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
             {
+            }
+            catch (ObjectDisposedException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
+            {
+            }
+            catch (Exception exception)
+            {
+                // Observe the faulted task so the close handshake below still runs; the
+                // exception is rethrown after cleanup instead of skipping it (BUG-09).
+                teardownFailure = exception;
             }
             finally
             {
@@ -215,6 +235,11 @@ public static class PtyWebSocketHandler
                 catch (WebSocketException) when (webSocket.State is WebSocketState.Aborted or WebSocketState.Closed)
                 {
                 }
+            }
+
+            if (teardownFailure is not null)
+            {
+                ExceptionDispatchInfo.Capture(teardownFailure).Throw();
             }
         }
     }
@@ -272,7 +297,7 @@ public static class PtyWebSocketHandler
         await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "session exited", cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task ReceiveInboundAsync(WebSocket webSocket, IPtySession session, Action<long> onAck, CancellationToken cancellationToken)
+    private static async Task ReceiveInboundAsync(WebSocket webSocket, IPtySession session, Action<long> onAck, CancellationToken cancellationToken, ILogger? logger)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(MaxInboundMessage);
 
@@ -317,7 +342,18 @@ public static class PtyWebSocketHandler
                 }
                 else if (frameType == 0x01)
                 {
-                    DispatchControlFrame(session, buffer.AsSpan(1, filled - 1), onAck);
+                    try
+                    {
+                        DispatchControlFrame(session, buffer.AsSpan(1, filled - 1), onAck);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        // A malformed control frame (bad JSON, out-of-range cols/rows,
+                        // unknown signal, failed native resize) must never tear down the
+                        // stream: log it, ignore the frame and keep the connection alive
+                        // (BUG-09). Cancellation still propagates.
+                        logger?.LogWarning(exception, "Ignoring malformed PTY control frame.");
+                    }
                 }
             }
         }
