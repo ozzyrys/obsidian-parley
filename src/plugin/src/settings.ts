@@ -1,4 +1,11 @@
-import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+import {
+  App,
+  Notice,
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  type TextComponent,
+} from "obsidian";
 import type { SkillInstallStatusDto } from "./protocol";
 import {
   BUILTIN_AGENT_PRESETS,
@@ -28,6 +35,31 @@ export interface ParleySettingsHost {
   removeSkills(): Promise<SkillInstallStatusDto>;
 }
 
+/**
+ * NIT-PLG-4: commit a text setting on blur/Enter instead of every keystroke
+ * (each commit reaches `saveData`, i.e. a disk write). `onCommit` receives the
+ * pending raw value; it owns trimming, guards, and change detection.
+ */
+function bindTextCommit(
+  text: TextComponent,
+  initial: string,
+  onCommit: (pending: string) => void | Promise<void>,
+): void {
+  let pending = initial;
+  text.onChange((value) => {
+    pending = value;
+  });
+  const commit = () => {
+    void Promise.resolve(onCommit(pending));
+  };
+  text.inputEl.addEventListener("blur", commit);
+  text.inputEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      commit();
+    }
+  });
+}
+
 export class ParleySettingTab extends PluginSettingTab {
   private readonly host: ParleySettingsHost;
 
@@ -47,30 +79,33 @@ export class ParleySettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Daemon binary path")
       .setDesc(
-        `Optional explicit path to the 'parley' executable. Leave blank to auto-detect (currently resolved: ${detectedBinary}).`,
+        `Path to the 'parley' executable. Relative paths resolve against the vault root; leave blank for the default (.obsidian/plugins/parley/parley[.exe] beside the plugin). Currently resolved: ${detectedBinary}.`,
       )
-      .addText((text) =>
-        text
-          .setPlaceholder(detectedBinary)
-          .setValue(this.host.getSettings().daemonBinaryPath)
-          .onChange(async (value) => {
-            await this.host.updateSettings({
-              ...this.host.getSettings(),
-              daemonBinaryPath: value.trim(),
-            });
-          }),
-      )
+      .addText((text) => {
+        const configured = this.host.getSettings().daemonBinaryPath;
+        text.setPlaceholder(detectedBinary).setValue(configured);
+        bindTextCommit(text, configured, async (value) => {
+          const trimmed = value.trim();
+          const latest = this.host.getSettings();
+          if (latest.daemonBinaryPath === trimmed) {
+            return;
+          }
+          await this.host.updateSettings({
+            ...latest,
+            daemonBinaryPath: trimmed,
+          });
+        });
+      })
       .addExtraButton((btn) =>
         btn
-          .setIcon("search")
-          .setTooltip("Auto-detect binary path")
+          .setIcon("rotate-ccw")
+          .setTooltip("Reset to default")
           .onClick(async () => {
             await this.host.updateSettings({
               ...this.host.getSettings(),
               daemonBinaryPath: "",
             });
-            const autoDetected = this.host.detectDaemonBinaryPath();
-            new Notice(`Parley binary resolved to: ${autoDetected}`);
+            new Notice(`Parley binary resolved to: ${this.host.detectDaemonBinaryPath()}`);
             this.display();
           }),
       )
@@ -127,41 +162,47 @@ export class ParleySettingTab extends PluginSettingTab {
       );
 
       if (!preset.builtIn) {
-        setting.addText((text) =>
-          text
-            .setPlaceholder("Label")
-            .setValue(preset.label)
-            .onChange(async (value) => {
-              const label = value.trim();
-              if (!label) {
-                return;
-              }
-              const latest = this.host.getSettings();
-              await this.host.updateSettings({
-                ...latest,
-                agentPresets: latest.agentPresets.map((p) =>
-                  p.id === preset.id ? { ...p, label } : p,
-                ),
-              });
-            }),
-        );
-      }
-
-      setting.addText((text) =>
-        text
-          .setPlaceholder("Default OS shell (e.g. pwsh -NoLogo)")
-          .setValue(preset.command ?? "")
-          .onChange(async (value) => {
-            const trimmed = value.trim();
+        setting.addText((text) => {
+          text.setPlaceholder("Label").setValue(preset.label);
+          bindTextCommit(text, preset.label, async (value) => {
+            const label = value.trim();
+            if (!label) {
+              return;
+            }
             const latest = this.host.getSettings();
+            const current = latest.agentPresets.find((p) => p.id === preset.id);
+            if (current?.label === label) {
+              return;
+            }
             await this.host.updateSettings({
               ...latest,
               agentPresets: latest.agentPresets.map((p) =>
-                p.id === preset.id ? { ...p, command: trimmed.length > 0 ? trimmed : null } : p,
+                p.id === preset.id ? { ...p, label } : p,
               ),
             });
-          }),
-      );
+          });
+        });
+      }
+
+      setting.addText((text) => {
+        const initial = preset.command ?? "";
+        text.setPlaceholder("Default OS shell (e.g. pwsh -NoLogo)").setValue(initial);
+        bindTextCommit(text, initial, async (value) => {
+          const trimmed = value.trim();
+          const next = trimmed.length > 0 ? trimmed : null;
+          const latest = this.host.getSettings();
+          const current = latest.agentPresets.find((p) => p.id === preset.id);
+          if (current?.command === next) {
+            return;
+          }
+          await this.host.updateSettings({
+            ...latest,
+            agentPresets: latest.agentPresets.map((p) =>
+              p.id === preset.id ? { ...p, command: next } : p,
+            ),
+          });
+        });
+      });
 
       if (preset.builtIn) {
         const defaultBuiltIn = BUILTIN_AGENT_PRESETS.find((b) => b.id === preset.id);

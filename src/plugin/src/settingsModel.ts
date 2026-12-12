@@ -1,7 +1,4 @@
-import { existsSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { resolveAppDataRoot } from "./daemon/client";
 
 export interface AgentPreset {
   readonly id: string;
@@ -142,65 +139,16 @@ export function mergeParleySettings(raw: unknown): ParleyPluginSettings {
 
 export function resolveDaemonBinaryPath(options: {
   readonly configuredPath?: string;
-  readonly pluginDir?: string | null;
   readonly vaultBasePath?: string | null;
 }): string {
   const configured = options.configuredPath?.trim() ?? "";
-  if (configured.length > 0) {
-    return configured;
-  }
-
-  const envPath = process.env["PARLEY_BINARY_PATH"]?.trim() ?? "";
-  if (envPath.length > 0 && existsSync(envPath)) {
-    return envPath;
-  }
-
+  const vaultBasePath = options.vaultBasePath?.trim() ?? "";
   const exeName = process.platform === "win32" ? "parley.exe" : "parley";
-  const candidatePaths: string[] = [];
+  const defaultRelative = path.join(".obsidian", "plugins", "parley", exeName);
 
-  if (options.pluginDir) {
-    candidatePaths.push(path.join(options.pluginDir, exeName));
-    candidatePaths.push(path.join(options.pluginDir, "bin", exeName));
+  if (vaultBasePath.length === 0) {
+    return configured.length > 0 ? configured : defaultRelative;
   }
 
-  candidatePaths.push(path.join(resolveAppDataRoot(), "bin", exeName));
-  candidatePaths.push(path.join(os.homedir(), ".parley", "bin", exeName));
-
-  const searchRoots = [options.pluginDir, options.vaultBasePath].filter(
-    (p): p is string => typeof p === "string" && p.length > 0,
-  );
-  for (const startDir of searchRoots) {
-    let dir = startDir;
-    for (let depth = 0; depth < 5; depth++) {
-      candidatePaths.push(
-        path.join(dir, "src", "daemon", "Parley.Cli", "bin", "Release", "net10.0", exeName),
-        path.join(dir, "src", "daemon", "Parley.Cli", "bin", "Debug", "net10.0", exeName),
-      );
-      const parent = path.dirname(dir);
-      if (parent === dir) {
-        break;
-      }
-      dir = parent;
-    }
-  }
-
-  const pathEnv = process.env["PATH"] ?? "";
-  for (const dir of pathEnv.split(path.delimiter)) {
-    const trimmed = dir.trim();
-    if (trimmed.length > 0) {
-      candidatePaths.push(path.join(trimmed, exeName));
-    }
-  }
-
-  for (const candidate of candidatePaths) {
-    try {
-      if (existsSync(candidate)) {
-        return candidate;
-      }
-    } catch {
-      // Ignore inaccessible directories on PATH.
-    }
-  }
-
-  return exeName;
+  return path.resolve(vaultBasePath, configured.length > 0 ? configured : defaultRelative);
 }

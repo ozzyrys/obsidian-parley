@@ -1,4 +1,3 @@
-import path from "node:path";
 import type { EditorView } from "@codemirror/view";
 import {
   FileSystemAdapter,
@@ -414,13 +413,8 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
 
   detectDaemonBinaryPath(): string {
     const vaultBasePath = this.getVaultBasePath();
-    const pluginDir =
-      vaultBasePath && this.manifest.dir
-        ? path.join(vaultBasePath, this.manifest.dir)
-        : null;
     return resolveDaemonBinaryPath({
       configuredPath: this.currentSettings.daemonBinaryPath,
-      pluginDir,
       vaultBasePath,
     });
   }

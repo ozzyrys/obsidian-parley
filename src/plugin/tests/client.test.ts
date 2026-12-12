@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeLockInfo } from "../src/protocol";
-import { ParleyDaemonClient } from "../src/daemon/client";
+import { ParleyDaemonClient, parseRuntimeLock, readRuntimeLock } from "../src/daemon/client";
 
 const { requestUrlMock } = vi.hoisted(() => ({ requestUrlMock: vi.fn() }));
 
@@ -11,6 +14,10 @@ vi.mock("obsidian", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, requestUrl: requestUrlMock };
 });
+
+const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
+// SEC-1: the spawn pre-check tests assert spawn is never reached for a missing binary.
+vi.mock("node:child_process", () => ({ spawn: spawnMock }));
 function response(status: number, text: string) {
   return {
     status,
@@ -138,5 +145,168 @@ describe("ParleyDaemonClient HTTP semantics", () => {
     expect(manifest.batch_id).toBe("batch_1");
     expect(manifest.target_pty_session_id).toBe("sess_1");
     expect(manifest.items).toHaveLength(1);
+  });
+});
+
+describe("readRuntimeLock validation (SEC-3)", () => {
+  const validLock = {
+    protocol_version: 1,
+    binary_version: "0.1.0",
+    pid: 123,
+    host: "127.0.0.1",
+    port: 4512,
+    token: "tok",
+    started_at_utc: "2026-01-01T00:00:00Z",
+  };
+
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), "parley-lock-"));
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  function writeLock(overrides: Record<string, unknown>): Promise<void> {
+    return writeFile(
+      path.join(dir, "runtime.json"),
+      JSON.stringify({ ...validLock, ...overrides }),
+      "utf-8",
+    );
+  }
+
+  it("parses a valid loopback lock", async () => {
+    await writeLock({});
+    expect(await readRuntimeLock(dir)).toEqual(validLock);
+  });
+
+  it("accepts localhost as a loopback host", async () => {
+    await writeLock({ host: "localhost" });
+    expect(await readRuntimeLock(dir)).toMatchObject({ host: "localhost" });
+  });
+
+  it("rejects non-loopback hosts", async () => {
+    for (const host of ["evil.example.com", "::1", "", "LOCALHOST"]) {
+      await writeLock({ host });
+      expect(await readRuntimeLock(dir)).toBeNull();
+    }
+  });
+
+  it("rejects invalid ports", async () => {
+    for (const port of [0, 65536, 9.5, "80"]) {
+      await writeLock({ port });
+      expect(await readRuntimeLock(dir)).toBeNull();
+    }
+  });
+
+  it("rejects empty or whitespace tokens", async () => {
+    for (const token of ["", "   ", "\t"]) {
+      await writeLock({ token });
+      expect(await readRuntimeLock(dir)).toBeNull();
+    }
+  });
+
+  it("rejects protocol_version other than 1", async () => {
+    for (const protocolVersion of [0, 2, "1", null]) {
+      await writeLock({ protocol_version: protocolVersion });
+      expect(await readRuntimeLock(dir)).toBeNull();
+    }
+  });
+
+  it("rejects a lock missing protocol_version", async () => {
+    const { protocol_version: _omitted, ...rest } = validLock;
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(rest), "utf-8");
+    expect(await readRuntimeLock(dir)).toBeNull();
+  });
+
+  it("rejects malformed JSON and non-object payloads", async () => {
+    for (const raw of ["{not json", "null", "42", '"hello"', "[1,2]"]) {
+      await writeFile(path.join(dir, "runtime.json"), raw, "utf-8");
+      expect(await readRuntimeLock(dir)).toBeNull();
+    }
+  });
+
+  it("returns null when runtime.json is absent", async () => {
+    expect(await readRuntimeLock(dir)).toBeNull();
+  });
+
+  it("parseRuntimeLock validates in memory too", () => {
+    expect(parseRuntimeLock(validLock)).toEqual(validLock);
+    expect(parseRuntimeLock(undefined)).toBeNull();
+  });
+});
+
+describe("requestJson timeout (MIN-PLG-5)", () => {
+  beforeEach(() => {
+    requestUrlMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("rejects with a timeout error instead of hanging on a live-but-hung daemon", async () => {
+    vi.useFakeTimers();
+    // A promise that never settles models a daemon whose HTTP stack is stuck.
+    requestUrlMock.mockReturnValue(new Promise(() => {}));
+    const client = new ParleyDaemonClient(lock);
+
+    const pending = client.deleteThread("v_test", "thr_a");
+    const assertion = expect(pending).rejects.toThrow(
+      "Parley daemon DELETE /v1/vaults/v_test/threads/thr_a timed out after 10000ms",
+    );
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await assertion;
+  });
+
+  it("isHealthy degrades to false on timeout", async () => {
+    vi.useFakeTimers();
+    requestUrlMock.mockReturnValue(new Promise(() => {}));
+    const client = new ParleyDaemonClient(lock);
+
+    const health = client.isHealthy();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(health).resolves.toBe(false);
+  });
+});
+
+describe("ensureRunning binary pre-check (SEC-1)", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), "parley-spawn-"));
+    spawnMock.mockReset();
+    requestUrlMock.mockReset();
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("rejects with a not-found error and never spawns when the binary is missing", async () => {
+    const missing = path.join(dir, "no-such-parley.exe");
+
+    await expect(
+      ParleyDaemonClient.ensureRunning({ binaryPath: missing, appDataRoot: dir }),
+    ).rejects.toThrow(
+      `Parley daemon binary not found at '${missing}'. Configure "Daemon binary path" in Parley settings or place the binary there.`,
+    );
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("returns an existing healthy daemon before checking the binary", async () => {
+    await writeFile(path.join(dir, "runtime.json"), JSON.stringify(lock), "utf-8");
+    requestUrlMock.mockResolvedValue(response(200, '{"protocol_version":1}'));
+
+    const client = await ParleyDaemonClient.ensureRunning({
+      binaryPath: path.join(dir, "missing.exe"),
+      appDataRoot: dir,
+    });
+
+    expect(client).toBeInstanceOf(ParleyDaemonClient);
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 });

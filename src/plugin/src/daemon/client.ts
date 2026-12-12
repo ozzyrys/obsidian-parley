@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
@@ -24,6 +25,8 @@ import {
   type ThreadSummaryDto,
 } from "../protocol";
 
+const DAEMON_REQUEST_TIMEOUT_MS = 10_000;
+
 export function resolveAppDataRoot(overrideDir?: string): string {
   if (overrideDir && overrideDir.trim().length > 0) {
     return overrideDir;
@@ -46,11 +49,39 @@ export function resolveAppDataRoot(overrideDir?: string): string {
   return path.join(xdgData, "parley");
 }
 
+/**
+ * SEC-3: validate the machine-written `runtime.json` payload before trusting it.
+ * Any violation ⇒ treat the lock as absent so callers spawn a fresh daemon
+ * instead of connecting to a potentially hostile host.
+ */
+export function parseRuntimeLock(value: unknown): RuntimeLockInfo | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate["protocol_version"] !== 1) {
+    return null;
+  }
+  const host = candidate["host"];
+  if (host !== "127.0.0.1" && host !== "localhost") {
+    return null;
+  }
+  const port = candidate["port"];
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  const token = candidate["token"];
+  if (typeof token !== "string" || token.trim().length === 0) {
+    return null;
+  }
+  return value as RuntimeLockInfo;
+}
+
 export async function readRuntimeLock(appDataRoot?: string): Promise<RuntimeLockInfo | null> {
   const lockPath = path.join(resolveAppDataRoot(appDataRoot), "runtime.json");
   try {
     const raw = await readFile(lockPath, "utf-8");
-    return JSON.parse(raw) as RuntimeLockInfo;
+    return parseRuntimeLock(JSON.parse(raw));
   } catch {
     return null;
   }
@@ -101,6 +132,12 @@ export class ParleyDaemonClient {
       if (await client.isHealthy()) {
         return client;
       }
+    }
+
+    if (!existsSync(options.binaryPath)) {
+      throw new Error(
+        `Parley daemon binary not found at '${options.binaryPath}'. Configure "Daemon binary path" in Parley settings or place the binary there.`,
+      );
     }
 
     const args = ["serve"];
@@ -446,24 +483,43 @@ export class ParleyDaemonClient {
       serializedBody = JSON.stringify(body);
     }
 
-    const resp = await requestUrl({
-      url: `${this.baseUrl}${route}`,
-      method,
-      headers,
-      body: serializedBody,
-      throw: false,
-    });
+    // MIN-PLG-5: a live-but-hung daemon must not freeze the connect flow forever.
+    // Promise.race attaches handlers to both branches, so the losing branch's
+    // eventual rejection never surfaces as an unhandled rejection.
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    try {
+      const resp = await Promise.race([
+        requestUrl({
+          url: `${this.baseUrl}${route}`,
+          method,
+          headers,
+          body: serializedBody,
+          throw: false,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(
+              new Error(
+                `Parley daemon ${method} ${route} timed out after ${DAEMON_REQUEST_TIMEOUT_MS}ms`,
+              ),
+            );
+          }, DAEMON_REQUEST_TIMEOUT_MS);
+        }),
+      ]);
 
-    if (resp.status < 200 || resp.status >= 300) {
-      throw new Error(`Parley daemon ${method} ${route} failed (${resp.status}): ${resp.text}`);
+      if (resp.status < 200 || resp.status >= 300) {
+        throw new Error(`Parley daemon ${method} ${route} failed (${resp.status}): ${resp.text}`);
+      }
+
+      // 204 No Content (e.g. DELETE draft comment) carries an empty body;
+      // JSON.parsing it would throw "Unexpected end of JSON input".
+      if (resp.status === 204 || resp.text.length === 0) {
+        return undefined as T;
+      }
+
+      return resp.json as T;
+    } finally {
+      clearTimeout(timeoutHandle);
     }
-
-    // 204 No Content (e.g. DELETE draft comment) carries an empty body;
-    // JSON.parsing it would throw "Unexpected end of JSON input".
-    if (resp.status === 204 || resp.text.length === 0) {
-      return undefined as T;
-    }
-
-    return resp.json as T;
   }
 }

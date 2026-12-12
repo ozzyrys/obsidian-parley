@@ -669,34 +669,65 @@ public sealed class DaemonClient : IDisposable
             return null;
         }
 
-        if (info is null || info.Port <= 0 || string.IsNullOrWhiteSpace(info.Token))
+        // Shared lockfile contract (mirrors the plugin's parseRuntimeLock): a malformed or
+        // non-loopback lockfile is treated as ABSENT — callers spawn fresh or surface the
+        // graceful daemon_unreachable error — never connected to.
+        if (info is null ||
+            !IsLoopbackHost(info.Host) ||
+            info.Port < 1 || info.Port > 65535 ||
+            string.IsNullOrWhiteSpace(info.Token) ||
+            info.ProtocolVersion != 1)
         {
             return null;
         }
 
-        var baseUrl = $"http://{info.Host}:{info.Port}";
-        var client = CreateAuthenticatedClient(baseUrl, info.Token);
+        HttpClient? client = null;
+        var handedOffToCaller = false;
         try
         {
+            client = CreateAuthenticatedClient($"http://{info.Host}:{info.Port}", info.Token);
+
             using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             probeCts.CancelAfter(TimeSpan.FromMilliseconds(800));
 
             using var healthResp = await client.GetAsync("/v1/health", probeCts.Token).ConfigureAwait(false);
 
-            if (healthResp.IsSuccessStatusCode)
+            if (!healthResp.IsSuccessStatusCode)
             {
-                return (client, client.BaseAddress!, info.Token);
+                return null;
             }
+
+            // A 2xx with an unparseable or version-mismatched health body is NOT healthy.
+            await using var healthStream = await healthResp.Content.ReadAsStreamAsync(probeCts.Token).ConfigureAwait(false);
+            var health = await JsonSerializer.DeserializeAsync(healthStream, ParleyJsonContext.Default.HealthResponse, cancellationToken).ConfigureAwait(false);
+
+            if (health is null || health.ProtocolVersion != 1)
+            {
+                return null;
+            }
+
+            handedOffToCaller = true;
+            return (client, client.BaseAddress!, info.Token);
         }
         catch
         {
-            // Daemon dead or stale runtime.json.
+            // Daemon dead, stale runtime.json, or malformed health payload.
+            return null;
         }
-
-        client.Dispose();
-
-        return null;
+        finally
+        {
+            // Every non-handoff exit (exception or in-try return null) must dispose the
+            // client; the spawn poll calls this every 50 ms, so leaks would accumulate fast.
+            if (!handedOffToCaller)
+            {
+                client?.Dispose();
+            }
+        }
     }
+
+    private static bool IsLoopbackHost(string? host)
+        => string.Equals(host, "127.0.0.1", StringComparison.Ordinal) ||
+           string.Equals(host, "localhost", StringComparison.Ordinal);
 
     private static HttpClient CreateAuthenticatedClient(string baseUrl, string bearerToken)
     {

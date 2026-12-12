@@ -4,8 +4,10 @@ namespace Parley.Core.Models;
 
 public sealed record RuntimeLockInfo
 {
+    // required: a lockfile missing protocol_version must fail deserialization (caught and
+    // treated as ABSENT) so the CLI matches the plugin's strict parseRuntimeLock contract.
     [JsonPropertyName("protocol_version")]
-    public int ProtocolVersion { get; init; } = 1;
+    public required int ProtocolVersion { get; init; }
 
     [JsonPropertyName("binary_version")]
     public required string BinaryVersion { get; init; }
