@@ -11,6 +11,10 @@ public sealed class ConPtySession : IPtySession
     private const int ReadBufferSize = 16 * 1024;
     private static readonly byte[] CtrlCByte = [0x03];
 
+    /// <summary>Upper bound on the synchronous SIGINT (Ctrl-C injection) wait so a blocked ConPTY
+    /// input pipe cannot hang the caller indefinitely (MIN-PTY-2).</summary>
+    private const int SigIntWaitSeconds = 5;
+
     private readonly Action<IPtySession> onStateChanged;
     private readonly PtyRingBuffer ringBuffer;
     private readonly Thread readerThread;
@@ -472,15 +476,59 @@ public sealed class ConPtySession : IPtySession
         switch (signalName.ToUpperInvariant())
         {
             case "SIGINT":
-                WriteInputAsync(CtrlCByte).AsTask().GetAwaiter().GetResult();
-
+                SendSigIntBounded();
                 break;
             case "SIGTERM":
             case "SIGHUP":
-                _ = DisposeAsync();
+                // NIT-PTY-5: keep dispose backgrounded (synchronously awaiting it here would deadlock
+                // ClosePseudoConsole, which waits on output drains), but observe the failure instead
+                // of silently swallowing it.
+                _ = ObserveBackgroundDisposeAsync();
                 break;
             default:
                 throw new ArgumentException($"Unsupported signal '{signalName}'.", nameof(signalName));
+        }
+    }
+
+    /// <summary>Delivers SIGINT as an injected Ctrl-C byte with a bounded wait (MIN-PTY-2). A blocked
+    /// ConPTY input pipe — which happens when the child stops draining because a subscriber is slow —
+    /// must not hang the caller (e.g. the WS control-frame dispatch) indefinitely. The wait is bounded
+    /// but NOT escalated to TerminateProcess, which would kill the shell.</summary>
+    private void SendSigIntBounded()
+    {
+        var write = WriteInputAsync(CtrlCByte).AsTask();
+        try
+        {
+            if (!write.Wait(TimeSpan.FromSeconds(SigIntWaitSeconds)))
+            {
+                throw new TimeoutException("Sending SIGINT timed out: the ConPTY input pipe is blocked.");
+            }
+        }
+        catch (AggregateException aggregate) when (aggregate.InnerExceptions.Count == 1)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(aggregate.InnerExceptions[0]).Throw();
+        }
+    }
+
+    /// <summary>Runs a signal-initiated dispose in the background and surfaces failures to stderr
+    /// instead of letting them go unobserved (NIT-PTY-5), matching the daemon's existing pattern of
+    /// logging pty failures to stderr. Never throws, so the fire-and-forget task stays clean.</summary>
+    private async Task ObserveBackgroundDisposeAsync()
+    {
+        try
+        {
+            await DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            try
+            {
+                await Console.Error.WriteLineAsync($"pty: background dispose for session '{SessionId}' failed ({exception.Message})").ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Best-effort diagnostic; a logging failure must not escape into the background task.
+            }
         }
     }
 
@@ -490,12 +538,14 @@ public sealed class ConPtySession : IPtySession
         {
             if (!outputDisposed)
             {
-                return ringBuffer.SubscribeOutput(onOutput, code => onExited?.Invoke(code ?? throw new InvalidOperationException("ConPTY exited without an exit code.")), out replaySnapshot);
+                // NIT-PTY-4: standardize on `code ?? 0` for a null exit code (mirrors PosixPtySession);
+                // throwing here broke late attach when WaitExitLoop faulted before setting ExitCode.
+                return ringBuffer.SubscribeOutput(onOutput, code => onExited?.Invoke(code ?? 0), out replaySnapshot);
             }
 
             // A stream may already hold this session when DELETE removes it from the manager.
             replaySnapshot = [];
-            onExited?.Invoke(ExitCode ?? throw new InvalidOperationException("ConPTY exited without an exit code."));
+            onExited?.Invoke(ExitCode ?? 0);
             return default(CancellationTokenRegistration);
         }
     }

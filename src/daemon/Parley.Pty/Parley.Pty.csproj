@@ -7,4 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Parley.Core\Parley.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Daemon.UnitTests" />
+    <InternalsVisibleTo Include="PosixPtyHarness" />
+  </ItemGroup>
 </Project>

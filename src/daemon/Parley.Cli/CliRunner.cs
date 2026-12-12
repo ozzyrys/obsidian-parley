@@ -98,6 +98,7 @@ public static class CliRunner
     {
         var idleTimeoutSec = 60;
         var appDataDir = options?.AppDataRoot;
+        var detached = false;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -121,9 +122,21 @@ public static class CliRunner
                     appDataDir = RequireOptionValue(args, ref i, "--app-data");
                     break;
 
+                case "--detached":
+                    detached = true;
+                    break;
+
                 default:
                     throw new ParleyValidationException($"Unknown option '{arg}' for 'parley serve'.");
             }
+        }
+
+        // SEC-6b: a detached daemon must not hold the spawner's stdio pipes — reopen /dev/null onto
+        // fds 0, 1, 2 so later writes can't EPIPE/SIGPIPE once the spawner exits, and so clients
+        // reading the spawner's stdout aren't stalled by the daemon holding the pipe write-end.
+        if (detached && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+        {
+            PosixStdioNative.ReopenStdioToDevNull();
         }
 
         var resolvedAppData = ParleyPaths.ResolveAppDataRoot(appDataDir);

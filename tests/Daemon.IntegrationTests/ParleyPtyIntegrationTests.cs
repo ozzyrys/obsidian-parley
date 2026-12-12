@@ -726,6 +726,53 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => handler.WaitAsync(cts.Token)));
     }
 
+    [Fact]
+    public async Task PtySession_SendSignalSigInt_ReturnsWithinBoundedWait()
+    {
+        // MIN-PTY-2: SIGINT is delivered as an injected Ctrl-C with a bounded wait, so even a blocked
+        // ConPTY input pipe must not hang the caller (e.g. the WS control-frame dispatch) forever.
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
+        var session = server.PtyManager.GetSession(sessionId)!;
+
+        // Run on a worker so a regression to an unbounded wait fails via timeout instead of hanging
+        // the whole test run.
+        var sendTask = Task.Run(() => session.SendSignal("SIGINT"));
+        var completed = await Task.WhenAny(sendTask, Task.Delay(TimeSpan.FromSeconds(15))) == sendTask;
+        Assert.True(completed, "SendSignal(\"SIGINT\") did not return within the bounded wait.");
+        await sendTask; // Surface any exception from the signal delivery itself.
+
+        await DeleteSessionAsync(sessionId);
+    }
+
+    [Fact]
+    public async Task PtySession_LateAttachAfterDispose_DeliversExitCodeWithoutThrowing()
+    {
+        // NIT-PTY-4 / MIN-PTY-3: a stream may attach after the session was removed and disposed. The
+        // late-attach path must deliver an empty replay plus the terminal exit code (standardized on
+        // `code ?? 0`) instead of throwing into the WS handler.
+        var vault = await RegisterVaultAsync();
+        var session = await server.PtyManager.CreateSessionAsync(
+            vault.VaultId, vault.CanonicalPath, vaultRoot, ShellCommand, null, 80, 24, null);
+
+        await server.PtyManager.TerminateSessionAsync(session.SessionId);
+
+        int? observedExitCode = null;
+        var threw = false;
+        try
+        {
+            session.SubscribeOutput(_ => { }, code => observedExitCode = code, out var replaySnapshot);
+            Assert.Empty(replaySnapshot);
+        }
+        catch (Exception)
+        {
+            threw = true;
+        }
+
+        Assert.False(threw, "Late attach after dispose must not throw.");
+        Assert.NotNull(observedExitCode); // 0 for a null exit code, otherwise the real terminal code.
+    }
+
     private async Task<VaultRegistrationEntry> RegisterVaultAsync()
     {
         var utf8 = JsonSerializer.SerializeToUtf8Bytes(

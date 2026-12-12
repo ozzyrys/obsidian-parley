@@ -19,7 +19,10 @@ public static class EnvironmentBuilder
         string daemonUrl,
         string daemonToken)
     {
-        var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // NIT-PTY-1: Unix environments are case-sensitive (PATH and Path are distinct keys);
+        // Windows environment names are case-insensitive.
+        var environment = new Dictionary<string, string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
         {

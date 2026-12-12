@@ -10,6 +10,9 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
 {
     private readonly ConcurrentDictionary<string, IPtySession> sessions = new(StringComparer.Ordinal);
 
+    /// <summary>Upper bound on concurrently live PTY sessions (§9.3-4b).</summary>
+    private const int MaxConcurrentSessions = 32;
+
     public event Action<IPtySession>? SessionStateChanged;
 
     public IReadOnlyList<IPtySession> ListSessions(string? vaultId = null)
@@ -47,6 +50,15 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         if (!Directory.Exists(workingDirectory))
         {
             throw new DirectoryNotFoundException($"Working directory '{workingDirectory}' does not exist.");
+        }
+
+        // §9.3-4b: cap concurrent PTY sessions so a runaway client cannot exhaust system PTY /
+        // file-descriptor resources; exceedances fail with a clear conflict error.
+        if (sessions.Count >= MaxConcurrentSessions)
+        {
+            throw new Parley.Core.ParleyConflictException(
+                $"Concurrent PTY session limit ({MaxConcurrentSessions}) reached; terminate a session before creating a new one.",
+                "session_limit_reached");
         }
         var sessionId = IdGenerator.NewPtySessionId();
         var resolvedUrl = daemonUrlProvider?.Invoke() ?? "http://127.0.0.1";
@@ -158,7 +170,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         Dictionary<string, string> environment,
         Action<IPtySession> onStateChanged)
     {
-        var argv = ResolveDefaultArgv(shellOrCommand);
+        var argv = ResolveDefaultArgv(shellOrCommand, environment);
 
         return new PosixPtySession(
             sessionId,
@@ -236,16 +248,18 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         return $"\"{executable}\"{arguments}";
     }
 
-    private static string[] ResolveDefaultArgv(string? shellOrCommand)
+    internal static string[] ResolveDefaultArgv(string? shellOrCommand, Dictionary<string, string> environment)
     {
         if (!string.IsNullOrWhiteSpace(shellOrCommand))
         {
             return SplitCommandLine(shellOrCommand);
         }
 
-        var shell = Environment.GetEnvironmentVariable("SHELL");
-
-        if (!string.IsNullOrWhiteSpace(shell) && File.Exists(shell))
+        // NIT-PTY-2: prefer the merged environment (process SHELL or an explicit override), but only
+        // when it resolves to an actual executable; fall back to /bin/sh when $SHELL is unset or
+        // broken so the session doesn't die instantly with exit code 127.
+        var shell = environment.GetValueOrDefault("SHELL");
+        if (!string.IsNullOrWhiteSpace(shell) && File.Exists(shell) && IsUnixExecutable(shell))
         {
             return [shell, "-l"];
         }
@@ -253,33 +267,90 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         return ["/bin/sh", "-l"];
     }
 
-    private static string[] SplitCommandLine(string commandLine)
+    private static bool IsUnixExecutable(string path)
     {
-        var arguments = new List<string>();
-        var current = new System.Text.StringBuilder();
-        var quoted = false;
-
-        foreach (var c in commandLine)
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
-            if (c == '"')
+            try
             {
-                quoted = !quoted;
+                var mode = File.GetUnixFileMode(path);
+                return (mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0;
             }
-            else if (c == ' ' && !quoted)
+            catch (UnauthorizedAccessException)
             {
-                if (current.Length > 0)
-                {
-                    arguments.Add(current.ToString());
-                    current.Clear();
-                }
+                return false;
             }
-            else
+            catch (IOException)
             {
-                current.Append(c);
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                return false;
             }
         }
 
-        if (current.Length > 0)
+        return File.Exists(path);
+    }
+
+    internal static string[] SplitCommandLine(string commandLine)
+    {
+        // NIT-PTY-3: split on spaces and tabs, honour backslash escapes (so \" embeds a quote instead
+        // of toggling quote state) and single-quoted strings (literal, no escapes inside).
+        var arguments = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var hasArgument = false;
+        var inSingleQuotes = false;
+        var inDoubleQuotes = false;
+        var pendingEscape = false;
+
+        foreach (var c in commandLine)
+        {
+            if (pendingEscape)
+            {
+                current.Append(c);
+                hasArgument = true;
+                pendingEscape = false;
+                continue;
+            }
+
+            if (c == '\\' && !inSingleQuotes)
+            {
+                pendingEscape = true;
+                continue;
+            }
+
+            if (c == '\'' && !inDoubleQuotes)
+            {
+                inSingleQuotes = !inSingleQuotes;
+                hasArgument = true;
+                continue;
+            }
+
+            if (c == '"' && !inSingleQuotes)
+            {
+                inDoubleQuotes = !inDoubleQuotes;
+                hasArgument = true;
+                continue;
+            }
+
+            if ((c == ' ' || c == '\t') && !inSingleQuotes && !inDoubleQuotes)
+            {
+                if (hasArgument)
+                {
+                    arguments.Add(current.ToString());
+                    current.Clear();
+                    hasArgument = false;
+                }
+
+                continue;
+            }
+
+            current.Append(c);
+            hasArgument = true;
+        }
+
+        if (hasArgument)
         {
             arguments.Add(current.ToString());
         }
@@ -287,7 +358,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         return [.. arguments];
     }
 
-    private static string? FindExecutable(string name, string workingDirectory, IReadOnlyDictionary<string, string> environment)
+    internal static string? FindExecutable(string name, string workingDirectory, IReadOnlyDictionary<string, string> environment)
     {
         var extensions = Path.HasExtension(name)
             ? [string.Empty]
@@ -325,7 +396,7 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         {
             foreach (var extension in extensions)
             {
-                var candidate = Path.Combine(workingDirectory, directory, name + extension);
+                var candidate = Path.Combine(directory, name + extension);
 
                 if (File.Exists(candidate))
                 {

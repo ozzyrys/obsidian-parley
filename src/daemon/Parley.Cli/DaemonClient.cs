@@ -798,6 +798,10 @@ public sealed class DaemonClient : IDisposable
         psi.ArgumentList.Add("--app-data");
         psi.ArgumentList.Add(appDataRoot);
 
+        // SEC-6b: tell the detached daemon to reopen /dev/null onto fds 0-2 at startup so it never
+        // holds this (short-lived) process's stdio pipes.
+        psi.ArgumentList.Add("--detached");
+
         var child = Process.Start(psi);
         child?.Dispose();
     }
