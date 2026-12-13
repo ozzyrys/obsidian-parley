@@ -31,6 +31,8 @@ export interface ParleyThreadsController {
   getDefaultAutoSubmit(): boolean;
   openCommentForActiveSelection(): void;
   openFileCommentForActiveNote(): void;
+  /** Opens a vault-root-relative path from a `vault:` link in a rendered message. */
+  openVaultPath(rawPath: string): void;
   /** Creates the pending thread with its first message; no-op when nothing is pending. */
   savePendingNewThread(body: string): Promise<void>;
   cancelPendingNewThread(): void;

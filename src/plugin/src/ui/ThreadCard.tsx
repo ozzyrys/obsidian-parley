@@ -27,6 +27,20 @@ export interface ThreadCardProps {
   readonly inline?: boolean;
 }
 
+/** Click delegation for `vault:` links inside rendered message bodies; other links keep native behavior. */
+function handleVaultLinkClick(
+  event: MouseEvent<HTMLElement>,
+  controller: ParleyThreadsController,
+): void {
+  const anchor = (event.target as HTMLElement | null)?.closest?.("a[data-vault-path]");
+  if (!anchor) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  controller.openVaultPath(anchor.getAttribute("data-vault-path") ?? "");
+}
+
 export function statusDotClass(thread: CommentThread): string {
   if (thread.status === "resolved") {
     return "is-resolved";
@@ -517,6 +531,7 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
                         {/* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */}
                         <span
                           className="parley-message-body"
+                          onClick={(event) => handleVaultLinkClick(event, controller)}
                           dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }}
                         />
                       </div>
@@ -538,6 +553,7 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
                       {/* Output of renderInlineMarkdown is escape-first: only its own tags can appear. */}
                       <span
                         className="parley-message-body"
+                        onClick={(event) => handleVaultLinkClick(event, controller)}
                         dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(message.body) }}
                       />
                     </>

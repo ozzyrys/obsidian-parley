@@ -24,6 +24,10 @@ description: Use when a prompt references a Vault Review Batch (`bat_...`), thre
 ## Core Rule
 NEVER directly edit vault `.md`, `.excalidraw.md`, or image files when answering review threads unless a comment explicitly instructs you to apply changes directly on disk. Use `parley` to post replies and inline edit suggestions so the user can review diffs in Obsidian.
 
+## Linking Files In Messages
+- Vault files: reference them as `[name.md](vault:<path-relative-to-vault-root>)`, e.g. `[game-bible.md](vault:docs/design/game-bible.md)`. Parley renders these as clickable links that open the file inside Obsidian.
+- External sources: standard markdown `[source](https://...)`; Parley opens those in the system browser.
+
 ## Workflow for Review Batches (`bat_...`)
 1. Run `parley batch get <batch-id>` to read all anchored quotes, line context, conversation history, and any annotated image paths.
 2. Read full vault files only when broader document or cross-file context is needed beyond the snippet returned by `batch get`.

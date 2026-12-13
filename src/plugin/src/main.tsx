@@ -1006,6 +1006,17 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.pushEditorThreadsForFile(pending.filePath);
   }
 
+  /** Opens a vault-root-relative path referenced by a `vault:` link in a message. */
+  openVaultPath(rawPath: string): void {
+    const path = decodeURIComponent(rawPath.replace(/^vault:/i, ""));
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice(`Vault file not found: ${path}`);
+      return;
+    }
+    void this.app.workspace.getLeaf(false).openFile(file);
+  }
+
   async jumpToThread(filePath: string, thread: CommentThread): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (!(file instanceof TFile)) {

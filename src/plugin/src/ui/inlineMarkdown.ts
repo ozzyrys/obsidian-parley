@@ -32,7 +32,7 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPE[ch] ?? ch);
 }
 
-const SAFE_URL = /^(https?:\/\/|mailto:)/i;
+const SAFE_URL = /^(https?:\/\/|mailto:|vault:)/i;
 const LINK_RE = /\[([^\]\n]+)\]\(([^()\s]+)\)/g;
 
 // Private-use-area sentinels: inert to the emphasis passes (no * or _), unique per link.
@@ -163,7 +163,12 @@ function renderEmphasis(segment: string): string {
     if (!SAFE_URL.test(url) || url.includes("\uE001")) {
       return match; // unknown/unsafe scheme, or a code sentinel inside the URL → keep as literal text
     }
-    links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${applyEmphasis(label)}</a>`);
+    if (/^vault:/i.test(url)) {
+      // Vault file reference: click delegation opens it inside Obsidian (no browser target).
+      links.push(`<a href="${url}" data-vault-path="${url}" class="parley-vault-link">${applyEmphasis(label)}</a>`);
+    } else {
+      links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${applyEmphasis(label)}</a>`);
+    }
     return PLACEHOLDER(links.length - 1);
   });
 

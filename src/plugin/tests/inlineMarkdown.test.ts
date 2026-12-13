@@ -352,3 +352,23 @@ describe("renderInlineMarkdown — pipe tables", () => {
     expect(html).toContain("<td>open</td>");
   });
 });
+
+describe("renderInlineMarkdown — vault links", () => {
+  it("renders vault: links with data-vault-path and no browser target", () => {
+    const html = renderInlineMarkdown("[game-bible.md](vault:docs/design/game-bible.md)");
+    expect(html).toContain('data-vault-path="vault:docs/design/game-bible.md"');
+    expect(html).toContain("parley-vault-link");
+    expect(html).not.toContain("target=");
+  });
+
+  it("keeps external links as plain browser anchors", () => {
+    const html = renderInlineMarkdown("[source](https://example.com/a)");
+    expect(html).toContain('href="https://example.com/a"');
+    expect(html).toContain('target="_blank"');
+    expect(html).not.toContain("data-vault-path");
+  });
+
+  it("keeps unsafe schemes as literal text", () => {
+    expect(renderInlineMarkdown("[x](javascript:alert(1))")).toBe("[x](javascript:alert(1))");
+  });
+});
