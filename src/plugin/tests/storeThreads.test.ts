@@ -216,6 +216,7 @@ describe("pendingNewThread", () => {
 describe("selectFilteredThreads", () => {
   it("filters by active file in active_file scope and by vault in vault scope", () => {
     const store = createParleyStore();
+    store.getState().setSidebarScope("active_file");
     store.getState().upsertThread("notes/a.md", makeThread({ id: "thr_a" }));
     store.getState().upsertThread("notes/b.md", makeThread({ id: "thr_b" }));
 

@@ -62,6 +62,7 @@ function makeClient() {
   return {
     registerVault: vi.fn().mockResolvedValue({ vault_id: "v_test" }),
     listPtySessions: vi.fn().mockResolvedValue([]),
+    listThreads: vi.fn().mockResolvedValue([]),
     createPtySession: vi.fn(),
     addComment: vi.fn(),
     updateComment: vi.fn(),

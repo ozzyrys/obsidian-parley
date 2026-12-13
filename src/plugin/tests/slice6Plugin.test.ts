@@ -350,8 +350,8 @@ describe("§9.3 decision 3 — eager vault-wide refresh", () => {
     const plugin = createPlugin();
     try {
       await plugin.reconnectDaemonAndSync();
-      // Per-file lazy loading is the default: no vault-wide list on connect.
-      expect(client.listThreads).not.toHaveBeenCalled();
+      // Vault is the default scope: connecting pulls a vault-wide snapshot.
+      expect(client.listThreads).toHaveBeenCalledWith("v_test", { status: "all" });
       // A stale summary under an old path must relocate, not duplicate.
       plugin.store.getState().upsertThread("notes/old.md", draftThread({ id: "thr_a" }));
 
@@ -375,7 +375,11 @@ describe("§9.3 decision 3 — eager vault-wide refresh", () => {
     const client = makeClient();
     const thrC = draftThread({ id: "thr_c" });
     client.listThreads
+      // Boot-time vault sync (Vault is the default scope): harmless empty snapshot.
+      .mockResolvedValueOnce([])
+      // Refresh #1: thr_c absent from the snapshot → must be removed.
       .mockResolvedValueOnce([makeSummary(filePath, draftThread({ id: "thr_a" }))])
+      // Refresh #2: thr_c re-included → re-added.
       .mockResolvedValueOnce([
         makeSummary(filePath, draftThread({ id: "thr_a" })),
         makeSummary(filePath, thrC),
@@ -492,6 +496,9 @@ describe("BUG-14 / MIN-PLG-4 — rename sync", () => {
     const plugin = createPlugin();
     try {
       await plugin.reconnectDaemonAndSync();
+      // The connect-time vault sync (default scope) is not what this test pins:
+      // isolate the rename-failure path below.
+      client.listThreads.mockClear();
       plugin.store.getState().upsertThread("notes/old.md", draftThread({ id: "thr_a" }));
 
       const target = plugin as unknown as {

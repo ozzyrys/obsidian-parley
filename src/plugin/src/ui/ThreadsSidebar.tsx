@@ -69,8 +69,8 @@ export interface ThreadsSidebarProps {
 }
 
 const SCOPE_OPTIONS: ReadonlyArray<{ value: SidebarScope; label: string }> = [
-  { value: "active_file", label: "Active File" },
   { value: "vault", label: "Vault" },
+  { value: "active_file", label: "Active File" },
 ];
 
 const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [

@@ -528,6 +528,27 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       this.store.getState().setConnection(true, vaultId);
       this.startEventStream(client, vaultId, generation);
       this.notifyControllerListeners();
+
+      // Vault is the default sidebar scope, but the store starts empty (threads
+      // load lazily per file); pull a vault-wide snapshot so the default view
+      // is populated on a fresh boot. Calls the client directly — going through
+      // requireClient() would re-enter ensureConnectedAndSynced, which awaits
+      // this still-in-flight connect (deadlock). Silent failure: the next
+      // event, reconnect, gap resync, or manual Refresh retries.
+      if (this.store.getState().sidebarScope === "vault") {
+        try {
+          const bootSummaries = await client.listThreads(vaultId, { status: "all" });
+          if (isCurrent()) {
+            this.applyVaultThreadSnapshot(bootSummaries);
+            const activeFilePath = this.store.getState().activeFilePath;
+            if (activeFilePath !== null) {
+              this.pushEditorThreadsForFile(activeFilePath);
+            }
+          }
+        } catch {
+          // Boot-time sync is non-fatal; Refresh or a later resync retries.
+        }
+      }
     } catch (err) {
       if (!isCurrent()) {
         return;

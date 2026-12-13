@@ -92,7 +92,7 @@ export function createParleyStore(): ParleyStore {
     selectedThreadId: null,
     pendingNewThread: null,
     dispatchingThreadIds: {},
-    sidebarScope: "active_file",
+    sidebarScope: "vault",
     statusFilter: "open",
     excludedDraftIds: {},
     skillStatus: null,
