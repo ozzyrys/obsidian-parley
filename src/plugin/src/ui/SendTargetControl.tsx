@@ -23,7 +23,7 @@ export function buildSendTargetOptions(
   presets: readonly { readonly id: string; readonly label: string }[],
 ): readonly SendTargetOption[] {
   return [
-    { value: "default", label: "Default (auto)" },
+    { value: "default", label: "Default agent" },
     ...ptySessions
       .filter((session) => session.is_running)
       .map((session) => ({
@@ -36,6 +36,21 @@ export function buildSendTargetOptions(
     })),
     { value: "headless", label: "External Watcher / MCP (no terminal)" },
   ];
+}
+
+/**
+ * Resolves the shared "Default agent" pick: first running session, else the
+ * default preset. Used by the per-thread send menus and the batch bar so
+ * every target select agrees on what the first pick means.
+ */
+export function resolveAutoSendTarget(
+  ptySessions: readonly { readonly session_id: string; readonly is_running: boolean }[],
+  defaultPresetId: string,
+): BatchTarget {
+  const running = ptySessions.find((session) => session.is_running);
+  return running
+    ? { kind: "existing", sessionId: running.session_id }
+    : { kind: "spawn", presetId: defaultPresetId };
 }
 
 export function resolveSendTargetValue(value: string): SendTargetSelection | null {

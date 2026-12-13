@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildSendTargetOptions, resolveSendTargetValue } from "../src/ui/SendTargetControl";
+import {
+  buildSendTargetOptions,
+  resolveAutoSendTarget,
+  resolveSendTargetValue,
+} from "../src/ui/SendTargetControl";
 
 const sessions = [
   { session_id: "pty_1", label: "Agent 1", is_running: true },
@@ -10,7 +14,7 @@ const presets = [{ id: "custom_aider", label: "Aider" }];
 describe("buildSendTargetOptions", () => {
   it("leads with the default option and ends with headless", () => {
     const options = buildSendTargetOptions(sessions, presets);
-    expect(options[0]).toEqual({ value: "default", label: "Default (auto)" });
+    expect(options[0]).toEqual({ value: "default", label: "Default agent" });
     expect(options[options.length - 1]?.value).toBe("headless");
   });
 
@@ -39,5 +43,20 @@ describe("resolveSendTargetValue", () => {
   it("rejects malformed values instead of dispatching empty ids", () => {
     expect(resolveSendTargetValue("existing:")).toBeNull();
     expect(resolveSendTargetValue("garbage")).toBeNull();
+  });
+});
+
+describe("resolveAutoSendTarget", () => {
+  it("prefers a running session and falls back to the default preset", () => {
+    expect(
+      resolveAutoSendTarget([{ session_id: "pty_1", is_running: true }], "omp"),
+    ).toEqual({ kind: "existing", sessionId: "pty_1" });
+    expect(
+      resolveAutoSendTarget([{ session_id: "pty_2", is_running: false }], "omp"),
+    ).toEqual({ kind: "spawn", presetId: "omp" });
+    expect(resolveAutoSendTarget([], "omp")).toEqual({
+      kind: "spawn",
+      presetId: "omp",
+    });
   });
 });

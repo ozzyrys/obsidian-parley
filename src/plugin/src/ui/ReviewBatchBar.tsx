@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { formatAnchorRange } from "./anchorLabel";
 import { SendIcon } from "./icons";
+import { buildSendTargetOptions } from "./SendTargetControl";
 import { stageDrafts } from "../state/store";
 import type { BatchTarget, ParleyThreadsController } from "./ThreadsSidebar";
 
@@ -36,28 +37,26 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
     return null;
   }
 
-  const runningSessions = ptySessions.filter((s) => s.is_running);
-  const presets = controller.getPresets();
-  const options: Array<{ value: string; label: string }> = [
-    ...runningSessions.map((session) => ({ value: `existing:${session.session_id}`, label: session.label })),
-    ...presets.map((preset) => ({ value: `spawn:${preset.id}`, label: `New: ${preset.label}` })),
-    { value: "headless", label: "External Watcher / MCP (no terminal)" },
-  ];
+  // Shared option set + order (slice 50 follow-up): identical to the
+  // per-thread send menus, default agent first.
+  const options = buildSendTargetOptions(ptySessions, controller.getPresets());
 
-  const firstOption = options.length > 0 ? options[0] : undefined;
   const resolvedTargetValue =
     targetValue !== null && options.some((option) => option.value === targetValue)
       ? targetValue
-      : (firstOption?.value ?? "");
+      : (options[0]?.value ?? "default");
 
   const isHeadless = resolvedTargetValue === "headless";
   const handleSend = async () => {
-    if (resolvedTargetValue.length === 0 || staged.items.length === 0) {
+    if (staged.items.length === 0) {
       return;
     }
     // MIN-PLG-11: a malformed option value must never dispatch an empty
     // sessionId/presetId to the daemon.
-    const target = parseBatchTargetValue(resolvedTargetValue);
+    const target =
+      resolvedTargetValue === "default"
+        ? controller.resolveDefaultSendTarget()
+        : parseBatchTargetValue(resolvedTargetValue);
     if (target === null) {
       new Notice("Batch target is no longer valid — pick another session or preset.");
       return;

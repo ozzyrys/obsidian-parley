@@ -53,6 +53,7 @@ import {
   type BatchTarget,
   type ParleyThreadsController,
 } from "./ui/ThreadsSidebar";
+import { resolveAutoSendTarget } from "./ui/SendTargetControl";
 
 export const PARLEY_THREADS_VIEW_TYPE = "parley-threads-view";
 export { PARLEY_TERMINAL_VIEW_TYPE };
@@ -1100,19 +1101,19 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   }
 
   async sendThreadBatch(threadId: string, targetOverride?: BatchTarget): Promise<void> {
-    const target: BatchTarget =
-      targetOverride ??
-      (() => {
-        const running = this.store.getState().ptySessions.find((s) => s.is_running);
-        return running
-          ? { kind: "existing", sessionId: running.session_id }
-          : { kind: "spawn", presetId: this.getDefaultPreset().id };
-      })();
+    const target: BatchTarget = targetOverride ?? this.resolveDefaultSendTarget();
     try {
       await this.dispatchBatch([threadId], target, this.currentSettings.autoSubmitBatch);
     } catch (err) {
       new Notice(`Send failed: ${this.errorMessage(err)}`);
     }
+  }
+
+  resolveDefaultSendTarget(): BatchTarget {
+    return resolveAutoSendTarget(
+      this.store.getState().ptySessions,
+      this.getDefaultPreset().id,
+    );
   }
 
   /**
