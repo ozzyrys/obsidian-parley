@@ -85,15 +85,7 @@ public sealed class PosixContainerFixture : IAsyncLifetime
     {
         if (Container is not null)
         {
-            try
-            {
-                await Container.StopAsync(CancellationToken.None);
-            }
-            catch (Exception)
-            {
-                // The container may already be gone; auto-remove handles cleanup.
-            }
-
+            await DisposeBoundedAsync(Container);
             Container = null;
         }
 
@@ -109,6 +101,28 @@ public sealed class PosixContainerFixture : IAsyncLifetime
             }
 
             _stagingDirectory = null;
+        }
+    }
+
+    /// <summary>Designed cleanup per testcontainers-dotnet discussion #410: with the default
+    /// <c>WithCleanUp(true)</c>, <c>DisposeAsync</c> stops AND removes the container — no manual
+    /// stop/remove needed. Bounded only so a sick Docker daemon cannot freeze the test host after
+    /// the tests already passed; on timeout the container is left to the Ryuk reaper, which deletes
+    /// it seconds after this process exits.</summary>
+    private static async Task DisposeBoundedAsync(IContainer container)
+    {
+        var dispose = container.DisposeAsync().AsTask();
+        var completed = await Task.WhenAny(dispose, Task.Delay(TimeSpan.FromSeconds(60)));
+        if (completed == dispose)
+        {
+            try
+            {
+                await dispose;
+            }
+            catch (Exception)
+            {
+                // Best effort: Ryuk reaps anything left when the process exits.
+            }
         }
     }
 
@@ -129,7 +143,7 @@ public sealed class PosixContainerFixture : IAsyncLifetime
 
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await container.StartAsync(cts.Token);
-            await container.StopAsync(CancellationToken.None);
+            await DisposeBoundedAsync(container);
             return true;
         }
         catch (Exception exception) when (IsDockerUnavailability(exception))
