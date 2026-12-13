@@ -18,7 +18,7 @@ describe("buildSendTargetOptions", () => {
     expect(options[options.length - 1]?.value).toBe("headless");
     expect(buildSendTargetOptions(sessions, presets, "custom_aider")[0]).toEqual({
       value: "default",
-      label: "Default agent (Aider)",
+      label: "Default agent: Aider",
     });
   });
 

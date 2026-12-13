@@ -27,7 +27,7 @@ export function buildSendTargetOptions(
   return [
     {
       value: "default",
-      label: defaultPreset ? `Default agent (${defaultPreset.label})` : "Default agent",
+      label: defaultPreset ? `Default agent: ${defaultPreset.label}` : "Default agent",
     },
     ...ptySessions
       .filter((session) => session.is_running)
