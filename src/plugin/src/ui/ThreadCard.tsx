@@ -2,7 +2,7 @@ import { useEffect, useState, type MouseEvent } from "react";
 import { useStore } from "zustand";
 import type { CommentThread, ThreadSummaryDto } from "../protocol";
 import { agentActivityState } from "./agentActivity";
-import { formatAnchorRange, isAnchorUnhealthy } from "./anchorLabel";
+import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "./anchorLabel";
 import { formatMessageTimestamp } from "./formatTimestamp";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
@@ -43,12 +43,12 @@ export function statusDotClass(thread: CommentThread): string {
   return "is-open";
 }
 
-function quoteLabel(thread: CommentThread): string {
+function quoteLabel(thread: CommentThread, filePath: string): string {
   if (thread.anchor.kind === "markdown_text") {
     return `“${thread.anchor.exact}”`;
   }
   if (thread.anchor.kind === "file") {
-    return "File note";
+    return shortFilePath(filePath);
   }
   return thread.anchor.kind;
 }
@@ -229,8 +229,15 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
             }}
           >
             <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
-            <span className="parley-thread-quote" title={quoteLabel(thread)}>
-              {quoteLabel(thread)}
+            <span
+              className="parley-thread-quote"
+              title={
+                thread.anchor.kind === "file"
+                  ? summary.file_path
+                  : quoteLabel(thread, summary.file_path)
+              }
+            >
+              {quoteLabel(thread, summary.file_path)}
             </span>
           </button>
           <button

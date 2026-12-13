@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useStore } from "zustand";
-import { formatAnchorRange, isAnchorUnhealthy } from "./anchorLabel";
+import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "./anchorLabel";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { AgentActivityBadge, ThreadCard, statusDotClass } from "./ThreadCard";
 import { AlertTriangleIcon, CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
@@ -59,7 +59,10 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
       <div className="parley-inline-thread-card-header">
         <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
         <span className="parley-inline-thread-card-title">
-          Thread · {formatAnchorRange(thread.anchor)}
+          Thread ·{" "}
+          {thread.anchor.kind === "file"
+            ? shortFilePath(summary.file_path)
+            : formatAnchorRange(thread.anchor)}
         </span>
         <AgentActivityBadge summary={summary} controller={controller} />
         {unhealthy && (

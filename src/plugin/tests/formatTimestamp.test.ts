@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadAnchor } from "../src/protocol";
-import { formatAnchorRange, isAnchorUnhealthy } from "../src/ui/anchorLabel";
+import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "../src/ui/anchorLabel";
 import { formatMessageTimestamp } from "../src/ui/formatTimestamp";
 
 describe("formatMessageTimestamp", () => {
@@ -67,5 +67,22 @@ describe("formatAnchorRange & isAnchorUnhealthy", () => {
     expect(isAnchorUnhealthy(makeMdAnchor({ status: "drifted" }))).toBe(true);
     expect(isAnchorUnhealthy(makeMdAnchor({ status: "orphaned" }))).toBe(true);
     expect(isAnchorUnhealthy({ kind: "file", status: "drifted" })).toBe(false);
+  });
+});
+
+describe("shortFilePath", () => {
+  it("keeps the last two segments for nested vault paths", () => {
+    expect(shortFilePath("gamedev/automation-builder-game/04-narrative/README.md")).toBe(
+      "04-narrative/README.md",
+    );
+  });
+
+  it("returns the bare file name for vault-root files", () => {
+    expect(shortFilePath("README.md")).toBe("README.md");
+  });
+
+  it("normalizes Windows separators and leading slashes", () => {
+    expect(shortFilePath("vault\\sub\\file.md")).toBe("sub/file.md");
+    expect(shortFilePath("/a/b/c.md")).toBe("b/c.md");
   });
 });

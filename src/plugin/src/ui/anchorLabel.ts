@@ -17,6 +17,19 @@ export function formatAnchorRange(anchor: ThreadAnchor): string {
 }
 
 /**
+ * Compact display path for file-note threads: the last two path segments
+ * (e.g. `04-narrative/README.md`), or the bare file name for files at the
+ * vault root. Accepts both `/` and `\` separators.
+ */
+export function shortFilePath(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter((part) => part.length > 0);
+  if (parts.length <= 1) {
+    return filePath;
+  }
+  return parts.slice(-2).join("/");
+}
+
+/**
  * True when a markdown text anchor has drifted or become orphaned after edits.
  */
 export function isAnchorUnhealthy(anchor: ThreadAnchor): boolean {
