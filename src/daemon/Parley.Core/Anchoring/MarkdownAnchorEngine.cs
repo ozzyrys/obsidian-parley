@@ -647,10 +647,10 @@ public static class MarkdownAnchorEngine
             return;
         }
 
-        string[] compTokens = WordDiffEngine.Tokenizer.Chunk(composite);
-        string[] winTokens = WordDiffEngine.Tokenizer.Chunk(windowText);
+        IReadOnlyList<string> compTokens = WordDiffEngine.Tokenizer.Chunk(composite);
+        IReadOnlyList<string> winTokens = WordDiffEngine.Tokenizer.Chunk(windowText);
 
-        if (compTokens.Length == 0 || winTokens.Length == 0)
+        if (compTokens.Count == 0 || winTokens.Count == 0)
         {
             return;
         }
@@ -706,7 +706,7 @@ public static class MarkdownAnchorEngine
             bIdx = block.InsertStartB + block.InsertCountB;
         }
 
-        while (aIdx < compTokens.Length && bIdx < winTokens.Length)
+        while (aIdx < compTokens.Count && bIdx < winTokens.Count)
         {
             RecordAlignedToken(
                 aIdx,
@@ -895,7 +895,7 @@ public static class MarkdownAnchorEngine
             ignoreCase: false,
             WordChunker.Instance);
 
-        var totalTokens = diff.PiecesOld.Length + diff.PiecesNew.Length;
+        var totalTokens = diff.PiecesOld.Count + diff.PiecesNew.Count;
 
         if (totalTokens == 0)
         {
@@ -909,7 +909,7 @@ public static class MarkdownAnchorEngine
             deleted += block.DeleteCountA;
         }
 
-        var unchanged = diff.PiecesOld.Length - deleted;
+        var unchanged = diff.PiecesOld.Count - deleted;
 
         return (2.0 * unchanged) / totalTokens;
     }
@@ -1271,12 +1271,12 @@ public static class MarkdownAnchorEngine
         return (start, end);
     }
 
-    private static int[] ComputeTokenOffsets(string[] tokens)
+    private static int[] ComputeTokenOffsets(IReadOnlyList<string> tokens)
     {
-        var offsets = new int[tokens.Length];
+        var offsets = new int[tokens.Count];
         var running = 0;
 
-        for (var i = 0; i < tokens.Length; i++)
+        for (var i = 0; i < tokens.Count; i++)
         {
             offsets[i] = running;
             running += tokens[i].Length;
@@ -1285,9 +1285,9 @@ public static class MarkdownAnchorEngine
         return offsets;
     }
 
-    private static int FindTokenAtOrAfter(int[] offsets, string[] tokens, int charPos)
+    private static int FindTokenAtOrAfter(int[] offsets, IReadOnlyList<string> tokens, int charPos)
     {
-        for (var i = 0; i < tokens.Length; i++)
+        for (var i = 0; i < tokens.Count; i++)
         {
             if (offsets[i] + tokens[i].Length > charPos)
             {
@@ -1295,12 +1295,12 @@ public static class MarkdownAnchorEngine
             }
         }
 
-        return tokens.Length;
+        return tokens.Count;
     }
 
-    private static int FindTokenEndAtOrBefore(int[] offsets, string[] tokens, int charEnd)
+    private static int FindTokenEndAtOrBefore(int[] offsets, IReadOnlyList<string> tokens, int charEnd)
     {
-        for (var i = tokens.Length - 1; i >= 0; i--)
+        for (var i = tokens.Count - 1; i >= 0; i--)
         {
             if (offsets[i] < charEnd)
             {

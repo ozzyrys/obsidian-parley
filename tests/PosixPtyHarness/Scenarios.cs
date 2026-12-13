@@ -14,7 +14,7 @@ namespace PosixPtyHarness;
 internal static class Scenarios
 {
     /// <summary>BUG-07: openpty must resolve through the soname fallback chain
-    /// (libutil.so.1 → libc.so.6 → libc). The runtime:10.0 image ships libutil.so.1, so this
+    /// (libutil.so.1 → libc.so.6 → libc). The runtime:11.0 image ships libutil.so.1, so this
     /// exercises the primary candidate; a broken resolver would raise DllNotFoundException here.</summary>
     public static Task OpenPtySonameProbeAsync(HarnessContext context)
     {

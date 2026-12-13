@@ -11,7 +11,7 @@ Obsidian vaults hold prose notes (`.md`), architecture diagrams (`.excalidraw.md
 3. **Locked-in SDK execution**: Embedding a single LLM provider SDK inside Electron prevents users from running their own authenticated, tool-equipped CLI agents in a real shell environment.
 4. **Fragile plugin lifecycle**: Hosting child processes directly inside Obsidian's renderer process kills active agent turns whenever the user reloads plugins, switches workspaces, or restarts the UI.
 
-**Parley** solves this by pairing a **thin Obsidian UI + editor integration layer** with an **out-of-process, single-file .NET 10 daemon and PTY host (`parley`)**. Users annotate any vault artifact, dispatch review batches to any interactive CLI agent running in an integrated terminal tab, and review structured replies and diff suggestions live in place.
+**Parley** solves this by pairing a **thin Obsidian UI + editor integration layer** with an **out-of-process, single-file .NET 11 daemon and PTY host (`parley`)**. Users annotate any vault artifact, dispatch review batches to any interactive CLI agent running in an integrated terminal tab, and review structured replies and diff suggestions live in place.
 
 ---
 
@@ -30,7 +30,7 @@ Obsidian vaults hold prose notes (`.md`), architecture diagrams (`.excalidraw.md
    - The daemon transitions those items to `pending_agent`, writes a batch manifest, and injects a compact structured prompt into the selected PTY session.
    - Equipped with an Agent Skill, the CLI agent inspects the batch (`parley batch get <id>`) and posts replies, diff suggestions, and resolutions back through `parley` over loopback HTTP—updating Obsidian overlays in real time via WebSocket without touching vault files.
 5. **Process Isolation Across UI Reloads**:
-   - The `.NET 10` daemon runs independently of Electron's renderer lifecycle. Reloading **Parley** reconnects to the existing daemon and replays terminal scrollback buffers without interrupting running agent turns.
+   - The `.NET 11` daemon runs independently of Electron's renderer lifecycle. Reloading **Parley** reconnects to the existing daemon and replays terminal scrollback buffers without interrupting running agent turns.
 
 ---
 
@@ -53,7 +53,7 @@ flowchart LR
         XTERM["Terminal View\n(@xterm/xterm + WebGL)"]
     end
 
-    subgraph Backend["Thick .NET 10 Single-File Executable (parley)"]
+    subgraph Backend["Thick .NET 11 Single-File Executable (parley)"]
         direction TB
         KESTREL["Kestrel Loopback Server\n(127.0.0.1 HTTP + WebSocket)"]
         STORE["ICommentStore & Anchor Engine\n(System.Text.Json + DiffPlex)"]
@@ -97,17 +97,17 @@ flowchart LR
 | Responsibility | Owner | Rationale |
 | :--- | :--- | :--- |
 | Editor decorations, viewport pin geometry, React thread cards, xterm canvas | **Obsidian Plugin (TS)** | Must run in Obsidian's DOM and bind directly to host-provided CodeMirror 6 instances and workspace leaves. |
-| Sidecar persistence, atomic file writes, schema validation, vault ID mapping | **.NET 10 Daemon (`parley`)** | Single writer eliminates race conditions between Obsidian UI edits and concurrent CLI agent replies. |
-| Fuzzy text re-anchoring, line/word diffing, suggestion patch verification | **.NET 10 Daemon (`parley`)** | `DiffPlex` in compiled C# keeps fuzzy matching and diff computation off the Electron UI thread. |
-| PTY process spawning, ConPTY/POSIX lifecycle, scrollback ring buffering | **.NET 10 Daemon (`parley`)** | Avoids native Node C++ addon (`node-pty`) Electron ABI mismatches across Obsidian updates and survives plugin reloads. |
-| Agent tool execution (`batch get`, `thread reply`, `thread suggest`, `thread resolve`, `mcp`) | **.NET 10 CLI (`parley`)** | Same self-contained binary acts as both background daemon and sub-15ms CLI client invoked by agents inside the PTY. Thread resolution is authorship-gated: an agent may only resolve threads it created; user-created threads are resolved from the Obsidian UI. |
+| Sidecar persistence, atomic file writes, schema validation, vault ID mapping | **.NET 11 Daemon (`parley`)** | Single writer eliminates race conditions between Obsidian UI edits and concurrent CLI agent replies. |
+| Fuzzy text re-anchoring, line/word diffing, suggestion patch verification | **.NET 11 Daemon (`parley`)** | `DiffPlex` in compiled C# keeps fuzzy matching and diff computation off the Electron UI thread. |
+| PTY process spawning, ConPTY/POSIX lifecycle, scrollback ring buffering | **.NET 11 Daemon (`parley`)** | Avoids native Node C++ addon (`node-pty`) Electron ABI mismatches across Obsidian updates and survives plugin reloads. |
+| Agent tool execution (`batch get`, `thread reply`, `thread suggest`, `thread resolve`, `mcp`) | **.NET 11 CLI (`parley`)** | Same self-contained binary acts as both background daemon and sub-15ms CLI client invoked by agents inside the PTY. Thread resolution is authorship-gated: an agent may only resolve threads it created; user-created threads are resolved from the Obsidian UI. |
 
 ---
 
 ## 4. Technology Stack
 
 ### Backend / Daemon / CLI / MCP (`src/daemon`)
-- **Runtime**: C# / .NET 10 (`net10.0`), compiled per target RID (`win-x64`, `win-arm64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`) with `PublishSingleFile=true`, `SelfContained=true`, and `PublishReadyToRun=true`.
+- **Runtime**: C# / .NET 11 (`net11.0`), compiled per target RID (`win-x64`, `win-arm64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`) with `PublishSingleFile=true`, `SelfContained=true`, and `PublishReadyToRun=true`.
 - **Transport**: ASP.NET Core Kestrel bound strictly to `127.0.0.1:0` (ephemeral port) with per-instance random bearer token persisted to `runtime.json`.
 - **Serialization**: `System.Text.Json` source-generated serialization contexts (`JsonSerializerContext`) with explicit `[JsonPropertyName]` on every wire and storage DTO. No reflection conventions or implicit casing assumptions.
 - **Diff & Anchoring**: `DiffPlex` for line/word diff generation and fuzzy `TextQuoteSelector` recovery when vault notes are edited externally.
@@ -135,7 +135,7 @@ parley/
 │   ├── 02-daemon-and-pty-host.md          # Single-binary modes, Kestrel lockfile, ConPTY/Unix PTY, WS bus
 │   └── 03-handoff-and-agent-protocol.md   # Batch state machine, PTY prompt injection, CLI verbs, skills & MCP
 ├── src/
-│   ├── daemon/                            # .NET 10 solution & projects
+│   ├── daemon/                            # .NET 11 solution & projects
 │   │   ├── Cli/                           # Entrypoint: `serve`, CLI verbs, `mcp` command routing
 │   │   ├── Core/                          # Domain models, ICommentStore, DiffPlex anchoring, batch engine
 │   │   ├── Pty/                           # ConPTY (Windows) & POSIX PTY (macOS/Linux) + ring buffer

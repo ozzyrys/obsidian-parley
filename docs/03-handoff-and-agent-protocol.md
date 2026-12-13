@@ -13,7 +13,7 @@ Rather than firing an LLM request on every individual comment keystroke, v1 uses
 
 1. **Asynchronous Drafting**: The user reads notes, diagrams, and images at their own pace, queuing `1..N` comments or follow-up replies across one or multiple files (`pending_state = "draft"`).
 2. **Single-Shot Dispatch**: Clicking **Send Batch to Agent** packages those drafts into an addressable batch (`bat_<ulid>`) and injects a compact pointer prompt into an interactive CLI agent terminal (`omp`, `pi`, `copilot`, `claude`, `codex`, etc.) hosted in the plugin's PTY panel.
-3. **Structured In-Place Responses**: The CLI agent inspects the batch and posts replies, inline edit suggestions, or new threads through `parley` subcommands talking to the local .NET 10 daemon — **never mutating vault files directly** for review comments.
+3. **Structured In-Place Responses**: The CLI agent inspects the batch and posts replies, inline edit suggestions, or new threads through `parley` subcommands talking to the local .NET 11 daemon — **never mutating vault files directly** for review comments.
 4. **Live Bi-Directional UI**: Daemon WebSocket events update Obsidian's sidebar cards and CodeMirror 6 / Excalidraw / Image overlays in real time.
 
 ---
@@ -25,7 +25,7 @@ sequenceDiagram
     autonumber
     actor User
     participant UI as Obsidian Plugin<br/>(React + CM6 + xterm.js)
-    participant Daemon as .NET 10 Daemon<br/>(Kestrel + Batch + PTY)
+    participant Daemon as .NET 11 Daemon<br/>(Kestrel + Batch + PTY)
     participant Store as ICommentStore<br/>(.threads.json)
     participant Agent as CLI Agent in PTY<br/>(omp / pi / claude / copilot / codex)
 
@@ -92,7 +92,7 @@ Interactive TUIs (`omp`, Ink/React-based `claude` / `copilot`, Ratatui-based `co
 
 ## 3. Companion `parley` CLI Protocol & Reference
 
-The single-file .NET 10 executable serves as both the background daemon (`parley serve ...`) and the fast loopback client invoked by CLI agents (`parley batch ...`, `parley thread ...`).
+The single-file .NET 11 executable serves as both the background daemon (`parley serve ...`) and the fast loopback client invoked by CLI agents (`parley batch ...`, `parley thread ...`).
 
 ### Zero-Config Daemon Discovery & Auth
 

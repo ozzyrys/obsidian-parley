@@ -9,7 +9,7 @@ Related specifications:
 
 ## 1. Single-Executable Operating Modes
 
-The backend ships as a single self-contained `.NET 10` executable (`parley` / `parley.exe`) compiled with `PublishSingleFile=true` and `PublishReadyToRun=true`. Using one binary eliminates version skew between the background daemon, the CLI commands invoked by terminal agents, and the optional MCP server.
+The backend ships as a single self-contained `.NET 11` executable (`parley` / `parley.exe`) compiled with `PublishSingleFile=true` and `PublishReadyToRun=true`. Using one binary eliminates version skew between the background daemon, the CLI commands invoked by terminal agents, and the optional MCP server.
 
 | Invocation | Mode | Transport | Lifecycle |
 | :--- | :--- | :--- | :--- |

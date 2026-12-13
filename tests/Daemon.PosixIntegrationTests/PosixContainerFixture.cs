@@ -9,7 +9,7 @@ namespace Parley.Daemon.PosixIntegrationTests;
 
 /// <summary>
 /// Brings up one keep-alive Linux container for the whole test class: publishes the POSIX PTY
-/// harness (framework-dependent linux-x64 — the image carries the .NET 10 runtime) and the parley
+/// harness (framework-dependent linux-x64 — the image carries the .NET 11 runtime) and the parley
 /// CLI (self-contained linux-x64 — the runtime image has no ASP.NET Core shared framework, which
 /// Parley.Server requires), copies both into the container, and tears everything down on dispose.
 /// When the Docker daemon is genuinely unreachable (not running / endpoint not resolvable),
@@ -18,7 +18,7 @@ namespace Parley.Daemon.PosixIntegrationTests;
 /// </summary>
 public sealed class PosixContainerFixture : IAsyncLifetime
 {
-    private const string Image = "mcr.microsoft.com/dotnet/runtime:10.0";
+    private const string Image = "mcr.microsoft.com/dotnet/runtime:11.0";
     private const string HarnessContainerPath = "/app/harness";
     private const string CliContainerPath = "/app/cli";
 

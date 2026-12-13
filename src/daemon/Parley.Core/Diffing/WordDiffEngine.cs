@@ -9,7 +9,7 @@ public static class WordDiffEngine
 {
     private sealed class WordWhitespacePunctuationChunker : IChunker
     {
-        public string[] Chunk(string text)
+        public IReadOnlyList<string> Chunk(string text)
         {
             if (string.IsNullOrEmpty(text))
             {
@@ -80,7 +80,7 @@ public static class WordDiffEngine
                 }
             }
 
-            return tokens.ToArray();
+            return tokens;
         }
 
         private static bool IsWordChar(char ch) => char.IsLetterOrDigit(ch) || ch == '_';
@@ -120,8 +120,8 @@ public static class WordDiffEngine
             ignoreCase: false,
             Tokenizer);
 
-        string[] oldPieces = diff.PiecesOld;
-        string[] newPieces = diff.PiecesNew;
+        IReadOnlyList<string> oldPieces = diff.PiecesOld;
+        IReadOnlyList<string> newPieces = diff.PiecesNew;
         IList<DiffBlock> blocks = diff.DiffBlocks;
 
         var spans = new List<DiffSpan>(blocks.Count * 3 + 1);
@@ -151,7 +151,7 @@ public static class WordDiffEngine
             }
         }
 
-        while (oldIndex < oldPieces.Length)
+        while (oldIndex < oldPieces.Count)
         {
             AppendToken(DiffSpanKind.Equal, oldPieces[oldIndex]);
             oldIndex++;

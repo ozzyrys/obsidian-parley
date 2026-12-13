@@ -13,7 +13,7 @@ $pluginDir = Join-Path $vault ".obsidian/plugins/parley"
 New-Item -ItemType Directory -Path $pluginDir, (Join-Path $vault "notes"), $profile, (Join-Path $root "daemon-data") -Force | Out-Null
 
 Copy-Item (Join-Path $repoRoot "src/plugin/main.js"), (Join-Path $repoRoot "src/plugin/styles.css"), (Join-Path $repoRoot "src/plugin/manifest.json") -Destination $pluginDir
-Copy-Item (Join-Path $repoRoot "src/daemon/Parley.Cli/bin/Debug/net10.0/*") -Destination $pluginDir -Recurse
+Copy-Item (Join-Path $repoRoot "src/daemon/Parley.Cli/bin/Debug/net11.0/*") -Destination $pluginDir -Recurse
 Set-Content (Join-Path $vault ".obsidian/community-plugins.json") '["parley"]'
 
 $note = "# Hello Parley`n`nThis is a smoke note.`n`nSecond line of content.`n`nThird line for anchors.`n"

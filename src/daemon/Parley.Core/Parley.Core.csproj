@@ -4,6 +4,6 @@
     <AssemblyName>Parley.Core</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="DiffPlex" Version="1.7.2" />
+    <PackageReference Include="DiffPlex" Version="1.9.0" />
   </ItemGroup>
 </Project>
