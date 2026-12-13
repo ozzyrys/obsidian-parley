@@ -16,6 +16,10 @@ describe("buildSendTargetOptions", () => {
     const options = buildSendTargetOptions(sessions, presets);
     expect(options[0]).toEqual({ value: "default", label: "Default agent" });
     expect(options[options.length - 1]?.value).toBe("headless");
+    expect(buildSendTargetOptions(sessions, presets, "custom_aider")[0]).toEqual({
+      value: "default",
+      label: "Default agent (Aider)",
+    });
   });
 
   it("lists only running sessions and one spawn entry per preset", () => {

@@ -21,9 +21,14 @@ export function buildSendTargetOptions(
     readonly is_running: boolean;
   }[],
   presets: readonly { readonly id: string; readonly label: string }[],
+  defaultPresetId?: string,
 ): readonly SendTargetOption[] {
+  const defaultPreset = presets.find((preset) => preset.id === defaultPresetId);
   return [
-    { value: "default", label: "Default agent" },
+    {
+      value: "default",
+      label: defaultPreset ? `Default agent (${defaultPreset.label})` : "Default agent",
+    },
     ...ptySessions
       .filter((session) => session.is_running)
       .map((session) => ({
@@ -144,7 +149,11 @@ export function SendTargetControl({
   const openMenu = () => {
     const rect = caretRef.current?.getBoundingClientRect();
     if (rect) {
-      const optionCount = buildSendTargetOptions(ptySessions, presets).length;
+      const optionCount = buildSendTargetOptions(
+        ptySessions,
+        presets,
+        controller.getDefaultPreset().id,
+      ).length;
       const height = Math.min(optionCount * 34 + 8, 260);
       const below = rect.bottom + 4;
       // Flip above the caret when the menu would run off the viewport bottom.
@@ -196,13 +205,15 @@ export function SendTargetControl({
             ref={menuRef}
             style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
           >
-            {buildSendTargetOptions(ptySessions, presets).map((option) => (
-              <li key={option.value}>
-                <button type="button" role="menuitem" onClick={() => void send(option.value)}>
-                  {option.label}
-                </button>
-              </li>
-            ))}
+            {buildSendTargetOptions(ptySessions, presets, controller.getDefaultPreset().id).map(
+              (option) => (
+                <li key={option.value}>
+                  <button type="button" role="menuitem" onClick={() => void send(option.value)}>
+                    {option.label}
+                  </button>
+                </li>
+              ),
+            )}
           </ul>,
           document.body,
         )}

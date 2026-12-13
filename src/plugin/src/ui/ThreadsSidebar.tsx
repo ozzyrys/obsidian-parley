@@ -28,6 +28,7 @@ export type BatchTarget =
 export interface ParleyThreadsController {
   readonly store: ParleyStore;
   getPresets(): readonly AgentPreset[];
+  getDefaultPreset(): AgentPreset;
   getDefaultAutoSubmit(): boolean;
   openCommentForActiveSelection(): void;
   openFileCommentForActiveNote(): void;

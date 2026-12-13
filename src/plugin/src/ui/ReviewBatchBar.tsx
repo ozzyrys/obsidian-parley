@@ -39,7 +39,11 @@ export function ReviewBatchBar({ controller }: ReviewBatchBarProps) {
 
   // Shared option set + order (slice 50 follow-up): identical to the
   // per-thread send menus, default agent first.
-  const options = buildSendTargetOptions(ptySessions, controller.getPresets());
+  const options = buildSendTargetOptions(
+    ptySessions,
+    controller.getPresets(),
+    controller.getDefaultPreset().id,
+  );
 
   const resolvedTargetValue =
     targetValue !== null && options.some((option) => option.value === targetValue)
