@@ -19,6 +19,18 @@ export const IMAGE_FILE_EXTENSIONS: readonly string[] = [
 /** A pointer drag must travel at least this many client pixels to become a region selection. */
 export const MIN_REGION_DRAG_PX = 8;
 
+/**
+ * Whether a thread's region rect renders on the image overlay: open threads
+ * always; resolved threads only while their thread is the selected one
+ * (reveal-on-select from the sidebar resolved section).
+ */
+export function isRegionRectVisible(
+  thread: { readonly id: string; readonly status: string },
+  selectedThreadId: string | null,
+): boolean {
+  return thread.status === "open" || thread.id === selectedThreadId;
+}
+
 export interface Point {
   readonly x: number;
   readonly y: number;

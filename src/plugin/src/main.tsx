@@ -394,6 +394,29 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       this.syncAgentActivityPolling();
     });
     this.syncAgentActivityPolling();
+    // Selecting a resolved image-region thread in the sidebar reveals its
+    // region on the image: jump to the file (tab-aware) and let the overlay
+    // draw the rect only while that thread stays selected.
+    let prevRevealSelection: string | null = null;
+    this.store.subscribe((state) => {
+      const selected = state.selectedThreadId;
+      if (selected === prevRevealSelection) {
+        return;
+      }
+      prevRevealSelection = selected;
+      if (selected === null) {
+        return;
+      }
+      const summary = state.vaultThreadSummaries.find((s) => s.thread.id === selected);
+      if (
+        summary === undefined ||
+        summary.thread.status !== "resolved" ||
+        summary.thread.anchor.kind !== "image_region"
+      ) {
+        return;
+      }
+      void this.jumpToThread(summary.file_path, summary.thread);
+    });
     // Image view-header toggle: mirror imageSelectionMode into aria-pressed/
     // is-active/title without waiting for a leaf event (the click itself only
     // changes the store).

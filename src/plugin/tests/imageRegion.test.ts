@@ -9,6 +9,7 @@ import {
   isImageFilePath,
   isRegionDragBeyondThreshold,
   isRegionDragStartPointer,
+  isRegionRectVisible,
   MIN_REGION_DRAG_PX,
   pendingImageRegion,
   placePopoverBelowRegion,
@@ -326,5 +327,18 @@ describe("placePopoverBelowRegion", () => {
   it("keeps the left edge at the 8px margin for far-left regions", () => {
     const farLeft: Rect = { left: -50, top: 200, width: 80, height: 40 };
     expect(placePopoverBelowRegion(farLeft, 340, 220, 1280, 800).left).toBe(8);
+  });
+});
+
+describe("isRegionRectVisible", () => {
+  it("shows open threads regardless of selection", () => {
+    expect(isRegionRectVisible({ id: "t1", status: "open" }, null)).toBe(true);
+    expect(isRegionRectVisible({ id: "t1", status: "open" }, "other")).toBe(true);
+  });
+
+  it("hides resolved threads until they are the selected thread", () => {
+    expect(isRegionRectVisible({ id: "t1", status: "resolved" }, null)).toBe(false);
+    expect(isRegionRectVisible({ id: "t1", status: "resolved" }, "other")).toBe(false);
+    expect(isRegionRectVisible({ id: "t1", status: "resolved" }, "t1")).toBe(true);
   });
 });
