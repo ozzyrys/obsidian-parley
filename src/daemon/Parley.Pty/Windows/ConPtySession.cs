@@ -112,6 +112,7 @@ public sealed class ConPtySession : IPtySession
     public int? ExitCode { get; private set; }
 
     public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? LastOutputUtc => ringBuffer.LastOutputUtc;
     public CancellationToken Stopping => stoppingToken;
 
     private unsafe void Spawn(string commandLine, IReadOnlyDictionary<string, string> environment)

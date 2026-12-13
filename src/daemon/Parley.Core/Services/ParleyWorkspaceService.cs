@@ -314,6 +314,19 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             }
         }
 
+        var batchTargets = await LoadBatchSessionTargetsAsync(vault.VaultId, list, cancellationToken).ConfigureAwait(false);
+
+        if (batchTargets is not null)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (list[i].Thread.ActiveBatchId is string batchId && batchTargets.TryGetValue(batchId, out var targetSessionId))
+                {
+                    list[i] = list[i] with { TargetPtySessionId = targetSessionId };
+                }
+            }
+        }
+
         return list;
     }
 
@@ -358,7 +371,7 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             }
         }
 
-        return new()
+        var summary = new ThreadSummaryDto
         {
             FilePath = doc.FilePath,
             Thread = thread,
@@ -366,6 +379,53 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             ContextStartLine = contextStartLine,
             ContextEndLine = contextEndLine
         };
+
+        var batchTargets = await LoadBatchSessionTargetsAsync(vault.VaultId, [summary], cancellationToken).ConfigureAwait(false);
+
+        if (batchTargets is not null && thread.ActiveBatchId is string batchId && batchTargets.TryGetValue(batchId, out var targetSessionId))
+        {
+            summary = summary with { TargetPtySessionId = targetSessionId };
+        }
+
+        return summary;
+    }
+
+    /// <summary>
+    /// Builds a batchId → target PTY session id map from the vault's persisted batch manifests,
+    /// so thread listings can report which session a pending thread was dispatched to. Returns
+    /// null when no summary carries an active batch, letting callers skip the manifest load
+    /// entirely; headless manifests (no PTY target) are omitted from the map.
+    /// </summary>
+    private async Task<Dictionary<string, string>?> LoadBatchSessionTargetsAsync(string vaultId, IReadOnlyList<ThreadSummaryDto> summaries, CancellationToken cancellationToken)
+    {
+        var anyActiveBatch = false;
+
+        foreach (var summary in summaries)
+        {
+            if (summary.Thread.ActiveBatchId is not null)
+            {
+                anyActiveBatch = true;
+                break;
+            }
+        }
+
+        if (!anyActiveBatch)
+        {
+            return null;
+        }
+
+        var manifests = await store.ReadAllBatchManifestsAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var targets = new Dictionary<string, string>(manifests.Count, StringComparer.Ordinal);
+
+        foreach (var manifest in manifests)
+        {
+            if (manifest.TargetPtySessionId is not null)
+            {
+                targets[manifest.BatchId] = manifest.TargetPtySessionId;
+            }
+        }
+
+        return targets;
     }
 
     public async Task<ThreadSummaryDto> CreateThreadAsync(string vaultId, CreateThreadRequest request, CancellationToken cancellationToken = default)

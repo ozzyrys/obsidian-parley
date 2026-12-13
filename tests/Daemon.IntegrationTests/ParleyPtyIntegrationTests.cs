@@ -107,6 +107,34 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         await CompleteCloseHandshakeAsync(ws, ct);
     }
 
+    [Fact]
+    public async Task PtySession_ListExposesLastOutputUtc_AfterFirstOutputBytes()
+    {
+        var vault = await RegisterVaultAsync();
+        var sessionId = await CreatePtySessionAsync(vault.VaultId);
+        using var ws = ConnectPtyStream(sessionId, replay: false);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        await SendPtyInputAsync(ws, "Write-Output ('ACTIVITY_' + 'READY')\r", cts.Token);
+        await ReadUntilContainsAsync(ws, "ACTIVITY_READY", 4000, cts.Token);
+
+        using HttpRequestMessage req = new(HttpMethod.Get, $"/v1/pty/sessions?vault_id={Uri.EscapeDataString(vault.VaultId)}");
+        req.Headers.Authorization = new("Bearer", server.BearerToken);
+        req.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+        using var resp = await httpClient.SendAsync(req, cts.Token);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token));
+        var session = doc.RootElement.EnumerateArray().Single(s => s.GetProperty("session_id").GetString() == sessionId);
+
+        // The property must be present on the wire, and stamped once real output has flowed.
+        var lastOutput = session.GetProperty("last_output_utc");
+        Assert.Equal(JsonValueKind.String, lastOutput.ValueKind);
+        Assert.True(DateTimeOffset.Parse(lastOutput.GetString()!) > DateTimeOffset.UnixEpoch);
+
+        await DeleteSessionAsync(sessionId);
+    }
+
     [Theory]
     [InlineData(".cmd")]
     [InlineData(".bat")]
@@ -1058,6 +1086,7 @@ public sealed class ParleyPtyIntegrationTests : IAsyncLifetime
         public bool IsRunning { get; private set; } = true;
         public int? ExitCode { get; private set; }
         public DateTimeOffset CreatedAtUtc => DateTimeOffset.UnixEpoch;
+        public DateTimeOffset? LastOutputUtc => buffer.LastOutputUtc;
         public CancellationToken Stopping => stoppingCts.Token;
         public Exception? InputFailure { get; init; }
         public TaskCompletionSource Resized { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

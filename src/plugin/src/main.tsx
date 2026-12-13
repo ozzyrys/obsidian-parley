@@ -47,6 +47,7 @@ import {
   ParleyTerminalView,
   type ParleyTerminalController,
 } from "./terminal/TerminalView";
+import { SESSION_POLL_INTERVAL_MS } from "./ui/agentActivity";
 import {
   ThreadsSidebar,
   type BatchTarget,
@@ -120,6 +121,12 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   private activeFileFetch: { readonly path: string; readonly promise: Promise<void> } | null = null;
   /** Serializes escalation handlers so overlapping reconnect failures cannot double-spawn (slice-6 P3). */
   private escalationInFlight = false;
+  /** Polls PTY sessions while pending_agent threads exist, driving the agent-activity indicator. */
+  private activityPollTimer: NodeJS.Timeout | null = null;
+  /** Bumped whenever polling starts/stops so in-flight poll callbacks can self-retire. */
+  private activityPollGeneration = 0;
+  /** Unsubscribes the store watcher that drives agent-activity polling (set in onload). */
+  private activityPollUnsubscribe: (() => void) | null = null;
 
   getClient(): ParleyDaemonClient | null {
     return this.daemonClient;
@@ -358,6 +365,12 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       }),
     );
 
+    // Agent-activity liveness: keep PTY session freshness updated while any
+    // thread is pending_agent so the "agent is working…" indicator stays honest.
+    this.activityPollUnsubscribe = this.store.subscribe(() => {
+      this.syncAgentActivityPolling();
+    });
+    this.syncAgentActivityPolling();
     void this.ensureConnectedAndSynced().catch(() => {
       // Connection failure is surfaced in store.connectionStatus / connectionError banner.
     });
@@ -377,6 +390,13 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.eventSocket = null;
     this.daemonClient = null;
     this.controllerListeners.clear();
+    if (this.activityPollTimer !== null) {
+      clearInterval(this.activityPollTimer);
+      this.activityPollTimer = null;
+    }
+    this.activityPollGeneration += 1;
+    this.activityPollUnsubscribe?.();
+    this.activityPollUnsubscribe = null;
   }
 
   async spawnSession(preset?: AgentPreset): Promise<PtySessionInfoDto> {
@@ -714,6 +734,58 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       if (this.refreshPromise === task) {
         this.refreshPromise = null;
       }
+    }
+  }
+
+  /**
+   * Starts/stops the agent-activity poll based on whether any vault thread
+   * summary is pending_agent. Polling doubles as the indicator's re-render
+   * tick: each upsert installs a fresh session object, so age-based
+   * working/stale transitions surface within one interval.
+   */
+  private syncAgentActivityPolling(): void {
+    const hasPending = this.store
+      .getState()
+      .vaultThreadSummaries.some((s) => s.thread.pending_state === "pending_agent");
+    if (hasPending && this.activityPollTimer === null) {
+      this.activityPollGeneration += 1;
+      const generation = this.activityPollGeneration;
+      // Immediate refresh when polling starts, then every interval.
+      void this.pollAgentActivity(generation);
+      this.activityPollTimer = setInterval(() => {
+        void this.pollAgentActivity(generation);
+      }, SESSION_POLL_INTERVAL_MS);
+    } else if (!hasPending && this.activityPollTimer !== null) {
+      clearInterval(this.activityPollTimer);
+      this.activityPollTimer = null;
+      this.activityPollGeneration += 1;
+    }
+  }
+
+  private async pollAgentActivity(generation: number): Promise<void> {
+    if (this.unloaded || generation !== this.activityPollGeneration) {
+      return;
+    }
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (!client || !vaultId) {
+      return;
+    }
+    try {
+      const sessions = await client.listPtySessions(vaultId);
+      if (
+        this.unloaded ||
+        generation !== this.activityPollGeneration ||
+        this.daemonClient !== client
+      ) {
+        return;
+      }
+      const state = this.store.getState();
+      for (const session of sessions) {
+        state.refreshPtySession(session);
+      }
+    } catch {
+      // Transient failure; the next tick retries.
     }
   }
 

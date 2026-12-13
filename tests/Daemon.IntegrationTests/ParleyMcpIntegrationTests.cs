@@ -1397,6 +1397,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
         public bool IsRunning { get; private set; } = true;
         public int? ExitCode { get; private set; }
         public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
+        public DateTimeOffset? LastOutputUtc => null;
         public CancellationToken Stopping => stoppingCts.Token;
 
         public List<(string PromptText, bool AutoSubmit)> InjectedPrompts { get; } = [];

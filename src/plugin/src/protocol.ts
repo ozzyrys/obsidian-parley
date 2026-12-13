@@ -145,6 +145,7 @@ export interface ThreadSummaryDto {
   readonly surrounding_context: string | null;
   readonly context_start_line: number | null;
   readonly context_end_line: number | null;
+  readonly target_pty_session_id: string | null;
 }
 
 export interface AddCommentRequestDto {
@@ -226,6 +227,7 @@ export interface PtySessionInfoDto {
   readonly is_running: boolean;
   readonly exit_code: number | null;
   readonly created_at_utc: string;
+  readonly last_output_utc: string | null;
 }
 
 export interface CreatePtySessionRequestDto {

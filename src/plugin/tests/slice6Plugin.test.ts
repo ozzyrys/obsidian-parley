@@ -62,6 +62,7 @@ function session(id: string): PtySessionInfoDto {
     is_running: true,
     exit_code: null,
     created_at_utc: "2026-12-12T10:00:00Z",
+    last_output_utc: null,
   };
 }
 
@@ -97,6 +98,7 @@ function makeSummary(path: string, thread: CommentThread): ThreadSummaryDto {
     surrounding_context: null,
     context_start_line: null,
     context_end_line: null,
+    target_pty_session_id: null,
   };
 }
 

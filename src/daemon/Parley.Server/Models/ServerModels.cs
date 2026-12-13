@@ -30,6 +30,9 @@ public sealed record PtySessionInfoDto
 
     [JsonPropertyName("created_at_utc")]
     public required DateTimeOffset CreatedAtUtc { get; init; }
+
+    [JsonPropertyName("last_output_utc")]
+    public DateTimeOffset? LastOutputUtc { get; init; }
 }
 
 public sealed record OkStatusResponse

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { formatAnchorRange, isAnchorUnhealthy } from "./anchorLabel";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
-import { ThreadCard, statusDotClass } from "./ThreadCard";
+import { AgentActivityBadge, ThreadCard, statusDotClass } from "./ThreadCard";
 import { AlertTriangleIcon, CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
 
 export interface InlineThreadCardProps {
@@ -61,6 +61,7 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
         <span className="parley-inline-thread-card-title">
           Thread · {formatAnchorRange(thread.anchor)}
         </span>
+        <AgentActivityBadge summary={summary} controller={controller} />
         {unhealthy && (
           <span
             className="parley-inline-anchor-warning"

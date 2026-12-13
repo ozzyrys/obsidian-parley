@@ -1,6 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { useStore } from "zustand";
 import type { CommentThread, ThreadSummaryDto } from "../protocol";
+import { agentActivityState } from "./agentActivity";
 import { formatAnchorRange, isAnchorUnhealthy } from "./anchorLabel";
 import { formatMessageTimestamp } from "./formatTimestamp";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
@@ -50,6 +51,47 @@ function quoteLabel(thread: CommentThread): string {
     return "File note";
   }
   return thread.anchor.kind;
+}
+
+/**
+ * "agent is working…" liveness badge for pending_agent threads. Derived from
+ * the target PTY session's last-output timestamp (see agentActivity.ts);
+ * renders nothing when the thread is not pending or has no PTY target.
+ * Re-renders on every session poll (new session object ⇒ new selector
+ * result), so working→stale transitions surface within one poll interval.
+ */
+export function AgentActivityBadge({
+  summary,
+  controller,
+}: {
+  readonly summary: ThreadSummaryDto;
+  readonly controller: ParleyThreadsController;
+}) {
+  const sessionId = summary.target_pty_session_id;
+  const session = useStore(
+    controller.store,
+    (s) => (sessionId === null ? undefined : s.ptySessions.find((p) => p.session_id === sessionId)),
+  );
+  const activity = agentActivityState(summary.thread.pending_state, sessionId, session);
+  if (activity === null) {
+    return null;
+  }
+  const working = activity === "working";
+  return (
+    <span
+      className={`parley-agent-activity${working ? " is-working" : " is-stale"}`}
+      title={
+        working
+          ? "The agent's terminal has produced output recently (rough estimate)"
+          : "No recent output from the agent's terminal (rough estimate)"
+      }
+    >
+      <span className="parley-agent-activity-dot" aria-hidden="true" />
+      <span className="parley-agent-activity-label">
+        {working ? "agent is working…" : "no recent activity"}
+      </span>
+    </span>
+  );
 }
 
 export function ThreadCard({ summary, isSelected, controller, inline = false }: ThreadCardProps) {
@@ -205,6 +247,7 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
           </button>
           {thread.pending_state === "pending_agent" && (
             <>
+              <AgentActivityBadge summary={summary} controller={controller} />
               <button
                 type="button"
                 className="parley-btn parley-pending-action-btn"

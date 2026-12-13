@@ -230,6 +230,7 @@ public sealed class PtyManagerHelperTests
         public bool IsRunning { get; set; } = true;
         public int? ExitCode => null;
         public DateTimeOffset CreatedAtUtc => DateTimeOffset.UtcNow;
+        public DateTimeOffset? LastOutputUtc => null;
         public CancellationToken Stopping => CancellationToken.None;
 
         public ValueTask WriteInputAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;

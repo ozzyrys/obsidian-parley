@@ -15,6 +15,13 @@ public interface IPtySession : IAsyncDisposable
     int? ExitCode { get; }
     DateTimeOffset CreatedAtUtc { get; }
 
+    /// <summary>
+    /// UTC time of the most recent output byte written into the session's ring buffer, or
+    /// null when no output has arrived yet. Rough liveness signal only: per-session
+    /// granularity, shell noise included.
+    /// </summary>
+    DateTimeOffset? LastOutputUtc { get; }
+
     /// <summary>Signals disposal or child exit before the remaining native output is drained.</summary>
     CancellationToken Stopping { get; }
 

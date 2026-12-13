@@ -742,7 +742,8 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                     Rows = s.Rows,
                     IsRunning = s.IsRunning,
                     ExitCode = s.ExitCode,
-                    CreatedAtUtc = s.CreatedAtUtc
+                    CreatedAtUtc = s.CreatedAtUtc,
+                    LastOutputUtc = s.LastOutputUtc
                 };
             }
 
@@ -802,7 +803,8 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                 Rows = session.Rows,
                 IsRunning = session.IsRunning,
                 ExitCode = session.ExitCode,
-                CreatedAtUtc = session.CreatedAtUtc
+                CreatedAtUtc = session.CreatedAtUtc,
+                LastOutputUtc = session.LastOutputUtc
             };
 
             return Results.Json(created, ParleyServerJsonContext.Default.PtySessionInfoDto, statusCode: StatusCodes.Status201Created);

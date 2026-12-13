@@ -74,6 +74,7 @@ function makeSummary(filePath = "docs/spec.md", thread = makeThread()): ThreadSu
     surrounding_context: null,
     context_start_line: null,
     context_end_line: null,
+    target_pty_session_id: null,
   };
 }
 

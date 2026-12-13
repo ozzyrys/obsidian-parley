@@ -82,6 +82,7 @@ function makeSession(overrides: Partial<PtySessionInfoDto> & { session_id: strin
     is_running: overrides.is_running ?? true,
     exit_code: overrides.exit_code ?? null,
     created_at_utc: overrides.created_at_utc ?? "2026-11-11T10:00:00.000Z",
+    last_output_utc: overrides.last_output_utc ?? null,
   };
 }
 
@@ -405,6 +406,48 @@ describe("Store PTY session transitions & /v1/events sync", () => {
     store.getState().removePtySession("pty_01");
     expect(store.getState().activePtySessionId).toBe("pty_03");
     store.getState().removePtySession("pty_03");
+    expect(store.getState().activePtySessionId).toBeNull();
+  });
+
+  it("refreshPtySession updates freshness without activating sessions", () => {
+    const store = createParleyStore();
+
+    // A background poll introduces a new session while nothing is active:
+    // refresh must NOT adopt it as the active terminal (unlike upsert's fallback).
+    const s1 = makeSession({
+      session_id: "pty_01",
+      label: "OMP (omp)",
+      created_at_utc: "2026-11-11T10:00:00.000Z",
+    });
+    store.getState().refreshPtySession(s1);
+    expect(store.getState().ptySessions.map((s) => s.session_id)).toEqual(["pty_01"]);
+    expect(store.getState().activePtySessionId).toBeNull();
+
+    // Refreshing an existing session replaces it with the fresh object and
+    // leaves the active selection untouched.
+    const refreshed = {
+      ...s1,
+      is_running: true,
+      last_output_utc: "2026-12-13T10:00:00.000Z",
+    };
+    store.getState().refreshPtySession(refreshed);
+    expect(store.getState().ptySessions).toHaveLength(1);
+    expect(store.getState().ptySessions[0]!.last_output_utc).toBe(
+      "2026-12-13T10:00:00.000Z",
+    );
+    expect(store.getState().activePtySessionId).toBeNull();
+
+    // A second session appended by a later refresh also stays inactive.
+    const s2 = makeSession({
+      session_id: "pty_02",
+      label: "Claude Code (claude)",
+      created_at_utc: "2026-11-11T10:01:00.000Z",
+    });
+    store.getState().refreshPtySession(s2);
+    expect(store.getState().ptySessions.map((s) => s.session_id)).toEqual([
+      "pty_01",
+      "pty_02",
+    ]);
     expect(store.getState().activePtySessionId).toBeNull();
   });
 

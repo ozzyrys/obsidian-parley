@@ -55,6 +55,7 @@ export interface ParleyClientState {
   replaceThreadsByFile(fileThreads: Readonly<Record<string, readonly CommentThread[]>>): void;
   setPtySessions(sessions: readonly PtySessionInfoDto[]): void;
   upsertPtySession(session: PtySessionInfoDto, activate?: boolean): void;
+  refreshPtySession(session: PtySessionInfoDto): void;
   applyPtySessionChanged(change: PtySessionChangedPayloadDto): boolean;
   markPtySessionExited(sessionId: string, exitCode: number | null): void;
   removePtySession(sessionId: string): void;
@@ -151,6 +152,20 @@ export function createParleyStore(): ParleyStore {
           activePtySessionId: activate
             ? session.session_id
             : (prev.activePtySessionId ?? session.session_id),
+        };
+      }),
+    refreshPtySession: (session) =>
+      set((prev) => {
+        const existingIndex = prev.ptySessions.findIndex(
+          (s) => s.session_id === session.session_id,
+        );
+        if (existingIndex < 0) {
+          return { ptySessions: [...prev.ptySessions, session] };
+        }
+        return {
+          ptySessions: prev.ptySessions.map((item, idx) =>
+            idx === existingIndex ? session : item,
+          ),
         };
       }),
     applyPtySessionChanged: (change) => {
@@ -279,6 +294,7 @@ export function createParleyStore(): ParleyStore {
                 surrounding_context: null,
                 context_start_line: null,
                 context_end_line: null,
+                target_pty_session_id: null,
               },
             ];
 

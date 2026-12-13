@@ -18,6 +18,30 @@ public sealed class PtyRingBufferTests
     }
 
     [Fact]
+    public async Task LastOutputUtc_NullUntilFirstWrite_ThenStampsAndAdvances()
+    {
+        using var buffer = new PtyRingBuffer(64);
+        Assert.Null(buffer.LastOutputUtc);
+
+        // An empty write carries no bytes and must not stamp an activity time.
+        buffer.Write(ReadOnlyMemory<byte>.Empty);
+        Assert.Null(buffer.LastOutputUtc);
+
+        var before = DateTimeOffset.UtcNow;
+        buffer.Write(Encoding.ASCII.GetBytes("first"));
+        var first = buffer.LastOutputUtc;
+        Assert.NotNull(first);
+        Assert.InRange(first!.Value, before, DateTimeOffset.UtcNow);
+
+        // Cross the system clock tick so a re-stamp stays observable on coarse clocks.
+        await Task.Delay(25);
+        buffer.Write(Encoding.ASCII.GetBytes("second"));
+        var second = buffer.LastOutputUtc;
+        Assert.NotNull(second);
+        Assert.True(second > first, "LastOutputUtc must advance on every write.");
+    }
+
+    [Fact]
     public void Write_WrapAround_KeepsMostRecentBytes()
     {
         using var buffer = new PtyRingBuffer(8);
@@ -313,6 +337,7 @@ public sealed class PtyRingBufferTests
         public bool IsRunning => true;
         public int? ExitCode => null;
         public DateTimeOffset CreatedAtUtc => DateTimeOffset.UnixEpoch;
+        public DateTimeOffset? LastOutputUtc => null;
         public CancellationToken Stopping => CancellationToken.None;
         public List<(byte[] Bytes, long Timestamp)> Writes { get; } = [];
         public Action? AfterWrite { get; init; }

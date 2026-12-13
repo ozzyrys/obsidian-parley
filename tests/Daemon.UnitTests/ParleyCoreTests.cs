@@ -665,6 +665,35 @@ public sealed class ParleyCoreTests : IDisposable
         Assert.DoesNotContain(updatedEvents, e => e.ThreadId == d.Thread.Id);
     }
 
+    [Fact]
+    public async Task ListThreads_AndGetThreadById_ResolveTargetPtySessionId_FromActiveBatchManifests()
+    {
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "join-a.md"), "# A\n\nFirst anchored line.\n");
+        await File.WriteAllTextAsync(Path.Combine(vaultDir, "join-b.md"), "# B\n\nSecond anchored line.\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var a = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "join-a.md", Quote = "First anchored line.", Body = "A pending on pty." });
+        var b = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "join-b.md", Quote = "Second anchored line.", Body = "B headless batch." });
+        var c = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "join-a.md", Quote = "First anchored line.", Body = "C never batched." });
+
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [a.Thread.Id], TargetPtySessionId = "pty_alpha" });
+        _ = await svc.CreateBatchAsync(vault.VaultId, new() { ThreadIds = [b.Thread.Id] });
+
+        var listed = await svc.ListThreadsAsync(vault.VaultId, null, null, false);
+        Assert.Equal("pty_alpha", Assert.Single(listed, s => s.Thread.Id == a.Thread.Id).TargetPtySessionId);
+        Assert.Null(Assert.Single(listed, s => s.Thread.Id == b.Thread.Id).TargetPtySessionId);
+        Assert.Null(Assert.Single(listed, s => s.Thread.Id == c.Thread.Id).TargetPtySessionId);
+
+        var aSingle = (await svc.GetThreadByIdAsync(vault.VaultId, a.Thread.Id))!;
+        Assert.Equal("pty_alpha", aSingle.TargetPtySessionId);
+        var bSingle = (await svc.GetThreadByIdAsync(vault.VaultId, b.Thread.Id))!;
+        Assert.Null(bSingle.TargetPtySessionId);
+        var cSingle = (await svc.GetThreadByIdAsync(vault.VaultId, c.Thread.Id))!;
+        Assert.Null(cSingle.TargetPtySessionId);
+    }
+
     // ---- Slice 2 (2026-12-11 review) regression tests ----
 
     [Fact]

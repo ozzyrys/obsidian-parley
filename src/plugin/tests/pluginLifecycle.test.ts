@@ -48,6 +48,7 @@ function session(id: string): PtySessionInfoDto {
     is_running: true,
     exit_code: null,
     created_at_utc: "2026-11-11T10:00:00Z",
+    last_output_utc: null,
   };
 }
 
@@ -223,6 +224,7 @@ describe("draft comment editing and thread batch send", () => {
       surrounding_context: null,
       context_start_line: null,
       context_end_line: null,
+      target_pty_session_id: null,
     };
   }
 

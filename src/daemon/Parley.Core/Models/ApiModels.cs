@@ -296,6 +296,9 @@ public sealed record ThreadSummaryDto
 
     [JsonPropertyName("context_end_line")]
     public int? ContextEndLine { get; init; }
+
+    [JsonPropertyName("target_pty_session_id")]
+    public string? TargetPtySessionId { get; init; }
 }
 
 public sealed record SetThreadUnreadRequest

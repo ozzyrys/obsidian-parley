@@ -39,9 +39,24 @@ public sealed class PtyRingBuffer : IDisposable
     private int prefixEscapeState;
     private bool exited;
     private int? exitCode;
+    private long lastOutputTicks;
     private bool disposed;
 
     private int Capacity { get; }
+
+    /// <summary>
+    /// UTC time of the most recent non-empty output write into the buffer, or null before
+    /// the first byte arrives. Written under <see cref="syncLock"/> and read lock-free via
+    /// a volatile tick value, so polling never contends with the output pump.
+    /// </summary>
+    public DateTimeOffset? LastOutputUtc
+    {
+        get
+        {
+            var ticks = Volatile.Read(ref lastOutputTicks);
+            return ticks == 0 ? null : new DateTimeOffset(ticks, TimeSpan.Zero);
+        }
+    }
 
     private sealed record Subscriber(Action<ReadOnlyMemory<byte>> OnOutput, Action<int?>? OnExited);
 
@@ -70,6 +85,8 @@ public sealed class PtyRingBuffer : IDisposable
             {
                 throw new InvalidOperationException("Cannot write output after the stream has exited.");
             }
+
+            Volatile.Write(ref lastOutputTicks, DateTimeOffset.UtcNow.UtcTicks);
 
             var data = chunk.Span;
             var evicted = (int)Math.Min(count, Math.Max(0L, (long)count + data.Length - Capacity));

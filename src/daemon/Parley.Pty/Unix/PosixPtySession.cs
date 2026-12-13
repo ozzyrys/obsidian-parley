@@ -187,6 +187,7 @@ public sealed partial class PosixPtySession : IPtySession
     public bool IsRunning => isRunning;
     public int? ExitCode => exitCode;
     public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? LastOutputUtc => ringBuffer.LastOutputUtc;
     public CancellationToken Stopping => stoppingCts.Token;
 
     private static ProcessStartInfo CreateTrampolineStartInfo(
