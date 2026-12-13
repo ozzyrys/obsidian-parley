@@ -6,6 +6,7 @@ import {
   imageRegionToClientRect,
   isRegionDragBeyondThreshold,
   isRegionDragStartPointer,
+  pendingImageRegion,
   type Point,
   type Rect,
 } from "../anchors/imageRegion";
@@ -31,9 +32,11 @@ const PULSE_MS = 650;
  * drag-to-select interaction. The fixed container is synced to the <img>
  * element's bounding rect every animation frame (zoom/pan/scroll safe);
  * thread rects are percentage-positioned inside it, so they track Obsidian's
- * zoom without per-rect math. Selection: sidebar toggle arms plain drags,
- * Ctrl/Cmd+drag works any time; a drag past MIN_REGION_DRAG_PX opens the
- * composer popover below the region. Escape cancels an in-flight drag.
+ * zoom without per-rect math. Selection: the image view-header toggle arms
+ * plain drags, Ctrl/Cmd+drag works any time; a drag past MIN_REGION_DRAG_PX
+ * opens the composer popover below the region and keeps a dashed draft rect
+ * visible over the selection until the thread is created or the composer is
+ * cancelled. Escape cancels an in-flight drag.
  */
 export function ImageRegionOverlay({
   controller,
@@ -72,13 +75,7 @@ export function ImageRegionOverlay({
     onDetachedRef.current = onDetached;
   }, [onDetached]);
 
-  const composerPending =
-    pendingNewThread !== null &&
-    pendingNewThread.location === "image" &&
-    pendingNewThread.filePath === filePath &&
-    pendingNewThread.anchor?.kind === "image_region"
-      ? pendingNewThread
-      : null;
+  const pendingRegion = pendingImageRegion(pendingNewThread, filePath);
 
   /** Shows/hides and places the live drag rect in container-local pixels. */
   const syncDraftRect = (): void => {
@@ -122,17 +119,11 @@ export function ImageRegionOverlay({
     syncDraftRect();
 
     const anchorEl = composerRef.current;
-    const pending = controller.store.getState().pendingNewThread;
-    if (
-      anchorEl === null ||
-      pending === null ||
-      pending.location !== "image" ||
-      pending.filePath !== filePath ||
-      pending.anchor?.kind !== "image_region"
-    ) {
+    const region = pendingImageRegion(controller.store.getState().pendingNewThread, filePath);
+    if (anchorEl === null || region === null) {
       return;
     }
-    const regionRect = imageRegionToClientRect(pending.anchor, content);
+    const regionRect = imageRegionToClientRect(region, content);
     const width = anchorEl.offsetWidth || 340;
     const height = anchorEl.offsetHeight || 220;
     let top = regionRect.top + regionRect.height + 8;
@@ -342,8 +333,19 @@ export function ImageRegionOverlay({
           );
         })}
         <div className="parley-image-region-draft" ref={draftRef} style={{ display: "none" }} />
+        {pendingRegion !== null && (
+          <div
+            className="parley-image-region-draft is-pending"
+            style={{
+              left: `${pendingRegion.x * 100}%`,
+              top: `${pendingRegion.y * 100}%`,
+              width: `${pendingRegion.w * 100}%`,
+              height: `${pendingRegion.h * 100}%`,
+            }}
+          />
+        )}
       </div>
-      {composerPending !== null && (
+      {pendingRegion !== null && (
         <div
           className="parley-image-region-composer-anchor"
           ref={composerRef}

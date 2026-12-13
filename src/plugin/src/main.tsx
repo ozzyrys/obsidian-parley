@@ -60,6 +60,7 @@ import {
 } from "./ui/ThreadsSidebar";
 import { resolveAutoSendTarget } from "./ui/SendTargetControl";
 import { ImageRegionOverlay } from "./ui/ImageRegionOverlay";
+import { IMAGE_REGION_SELECT_ICON_SVG } from "./ui/icons";
 import {
   IMAGE_OVERLAY_RETRY_DELAY_MS,
   isImageFilePath,
@@ -139,6 +140,8 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   private activityPollGeneration = 0;
   /** Unsubscribes the store watcher that drives agent-activity polling (set in onload). */
   private activityPollUnsubscribe: (() => void) | null = null;
+  /** Unsubscribes the store watcher that keeps the image view-header toggle's active state in sync. */
+  private imageSelectModeUnsubscribe: (() => void) | null = null;
   /** React root for the image-region overlay (raw image leaves only; transient). */
   private imageOverlayRoot: Root | null = null;
   private imageOverlayEl: HTMLElement | null = null;
@@ -367,14 +370,17 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
         this.syncFileNoteButtons();
+        this.syncImageSelectButtons();
         this.syncImageOverlay();
       }),
     );
     this.app.workspace.onLayoutReady?.(() => {
       this.syncFileNoteButtons();
+      this.syncImageSelectButtons();
       this.syncImageOverlay();
     });
     this.syncFileNoteButtons();
+    this.syncImageSelectButtons();
     this.syncImageOverlay();
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
@@ -388,6 +394,14 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       this.syncAgentActivityPolling();
     });
     this.syncAgentActivityPolling();
+    // Image view-header toggle: mirror imageSelectionMode into aria-pressed/
+    // is-active/title without waiting for a leaf event (the click itself only
+    // changes the store).
+    this.imageSelectModeUnsubscribe = this.store.subscribe((state, prev) => {
+      if (state.imageSelectionMode !== prev.imageSelectionMode) {
+        this.syncImageSelectButtons();
+      }
+    });
     void this.ensureConnectedAndSynced().catch(() => {
       // Connection failure is surfaced in store.connectionStatus / connectionError banner.
     });
@@ -397,7 +411,9 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.unloaded = true;
     this.connectionGeneration += 1;
     if (typeof document !== "undefined") {
-      for (const el of document.querySelectorAll("[data-parley-add-file-note]")) {
+      for (const el of document.querySelectorAll(
+        "[data-parley-add-file-note], [data-parley-image-select]",
+      )) {
         el.remove();
       }
       document.body.style.removeProperty("--parley-thread-font-size");
@@ -415,6 +431,8 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.activityPollGeneration += 1;
     this.activityPollUnsubscribe?.();
     this.activityPollUnsubscribe = null;
+    this.imageSelectModeUnsubscribe?.();
+    this.imageSelectModeUnsubscribe = null;
   }
 
   async spawnSession(preset?: AgentPreset): Promise<PtySessionInfoDto> {
@@ -1815,6 +1833,59 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   }
 
   /**
+   * Injects the image-region select toggle into every raw-image leaf's view
+   * header (mirrors syncFileNoteButtons): prepended into
+   * `.view-header .view-actions`, marked with `data-parley-image-select`,
+   * re-synced (never duplicated) on the same leaf events. The click toggles
+   * the transient imageSelectionMode; Ctrl/Cmd+drag on the image works with
+   * or without the toggle armed.
+   */
+  private syncImageSelectButtons(): void {
+    if (
+      typeof document === "undefined" ||
+      typeof this.app?.workspace?.iterateAllLeaves !== "function"
+    ) {
+      return;
+    }
+    const armed = this.store.getState().imageSelectionMode;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view as unknown as {
+        file?: { path?: string };
+        containerEl?: HTMLElement;
+      };
+      const filePath = view.file?.path;
+      if (filePath === undefined || !isImageFilePath(filePath)) {
+        return;
+      }
+      const actionsEl = view.containerEl?.querySelector<HTMLElement>(
+        ".view-header .view-actions",
+      );
+      if (!actionsEl) {
+        return;
+      }
+      let btn = actionsEl.querySelector<HTMLButtonElement>("[data-parley-image-select]");
+      if (btn === null) {
+        btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "parley-image-select-btn";
+        btn.setAttribute("data-parley-image-select", "true");
+        btn.innerHTML = IMAGE_REGION_SELECT_ICON_SVG;
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          this.setImageSelectionMode(!this.store.getState().imageSelectionMode);
+        });
+        actionsEl.prepend(btn);
+      }
+      btn.classList.toggle("is-active", armed);
+      btn.setAttribute("aria-pressed", String(armed));
+      btn.setAttribute("aria-label", "Toggle image region selection");
+      btn.title = armed
+        ? "Image region selection is on — drag on the image to anchor a thread (Ctrl+drag works any time)"
+        : "Select an image region to start a thread — or Ctrl+drag any time";
+    });
+  }
+
+  /**
    * Finds any workspace leaf already showing a file, regardless of view type.
    * Image leaves are not of type "markdown", so jumpToThread must not fall
    * through to openFile for them (duplicate tab).
@@ -1916,6 +1987,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
 
   private async onActiveFileChanged(): Promise<void> {
     this.syncFileNoteButtons();
+    this.syncImageSelectButtons();
     this.syncImageOverlay();
     const file = this.app.workspace.getActiveFile();
     const filePath = file?.path ?? null;

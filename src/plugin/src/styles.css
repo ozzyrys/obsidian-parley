@@ -1708,6 +1708,9 @@ select.parley-select option {
 /* Slice 50 follow-up 3 — auto-sync toggle in the sidebar header. */
 button.parley-sidebar-autosync {
   flex-shrink: 0;
+  /* The removed image-select toggle used to carry this; keeps the header
+     buttons right-pinned instead of spread by space-between. */
+  margin-left: auto;
   height: auto;
   border: 1px solid var(--background-modifier-border);
   border-radius: 4px;
@@ -1734,35 +1737,29 @@ button.parley-sidebar-autosync.is-active {
   background: var(--background-modifier-hover);
 }
 
-/* Image region selection: sidebar toggle + overlay on raw image leaves. */
-button.parley-sidebar-image-select {
-  flex-shrink: 0;
-  height: auto;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 4px;
+/* Image region selection: view-header toggle on raw image leaves + overlay. */
+button.parley-image-select-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 3px 5px;
-  margin-left: auto;
+  padding: 2px 6px;
+  margin-right: 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
   color: var(--text-muted);
   cursor: pointer;
   background-color: transparent;
   box-shadow: none;
 }
 
-button.parley-sidebar-image-select:hover:not(:disabled) {
+button.parley-image-select-btn:hover {
   color: var(--text-normal);
   background-color: var(--background-modifier-hover);
 }
 
-button.parley-sidebar-image-select.is-active {
+button.parley-image-select-btn.is-active {
   color: var(--interactive-accent);
-}
-
-button.parley-sidebar-image-select:disabled {
-  cursor: default;
-  opacity: 0.45;
+  border-color: color-mix(in srgb, var(--interactive-accent) 75%, transparent);
 }
 
 .parley-image-overlay {

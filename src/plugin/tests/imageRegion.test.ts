@@ -10,6 +10,7 @@ import {
   isRegionDragBeyondThreshold,
   isRegionDragStartPointer,
   MIN_REGION_DRAG_PX,
+  pendingImageRegion,
   shouldRetryImageOverlaySync,
   type Rect,
 } from "../src/anchors/imageRegion";
@@ -239,5 +240,56 @@ describe("isRegionDragStartPointer", () => {
   it("rejects non-left buttons", () => {
     expect(isRegionDragStartPointer({ button: 2, isPrimary: true })).toBe(false);
     expect(isRegionDragStartPointer({ button: 1, isPrimary: true })).toBe(false);
+  });
+});
+
+describe("pendingImageRegion", () => {
+  const pending = {
+    filePath: "images/probe.png",
+    location: "image" as const,
+    anchor: { kind: "image_region", status: "attached", x: 0.2, y: 0.25, w: 0.5, h: 0.35 },
+  };
+
+  it("returns the region for a matching pending image thread", () => {
+    expect(pendingImageRegion(pending, "images/probe.png")).toEqual({
+      x: 0.2,
+      y: 0.25,
+      w: 0.5,
+      h: 0.35,
+    });
+  });
+
+  it("returns null when nothing is pending", () => {
+    expect(pendingImageRegion(null, "images/probe.png")).toBeNull();
+  });
+
+  it("rejects pending threads for other files", () => {
+    expect(pendingImageRegion(pending, "images/other.png")).toBeNull();
+  });
+
+  it("rejects sidebar/inline pending threads even on the same file", () => {
+    expect(
+      pendingImageRegion({ ...pending, location: "sidebar" }, "images/probe.png"),
+    ).toBeNull();
+    expect(pendingImageRegion({ ...pending, location: "inline" }, "images/probe.png")).toBeNull();
+  });
+
+  it("rejects null or markdown anchors", () => {
+    expect(pendingImageRegion({ ...pending, anchor: null }, "images/probe.png")).toBeNull();
+    expect(
+      pendingImageRegion(
+        { ...pending, anchor: { kind: "markdown_text", lines: [[1, 2]] } },
+        "images/probe.png",
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects image_region anchors with non-numeric coordinates", () => {
+    expect(
+      pendingImageRegion(
+        { ...pending, anchor: { kind: "image_region", status: "attached", x: "0.2", y: 0, w: 1, h: 1 } },
+        "images/probe.png",
+      ),
+    ).toBeNull();
   });
 });

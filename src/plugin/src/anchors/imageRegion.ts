@@ -185,3 +185,44 @@ export function imageRegionCropStyle(region: NormalizedRegion): RegionCropStyle 
     backgroundPosition: `${(x / (1 - w)) * 100}% ${(y / (1 - h)) * 100}%`,
   };
 }
+
+/**
+ * The pending image-region thread for `filePath`, or null: the composer is
+ * open on this image leaf while `pendingNewThread.location === "image"` with
+ * an `image_region` anchor. Structurally typed so callers can pass the
+ * store's `PendingNewThread` without importing it here; usable from render
+ * paths and rAF callbacks alike.
+ */
+export function pendingImageRegion(
+  pending: {
+    readonly filePath: string;
+    readonly location: string;
+    readonly anchor: unknown;
+  } | null,
+  filePath: string,
+): NormalizedRegion | null {
+  if (pending === null || pending.location !== "image" || pending.filePath !== filePath) {
+    return null;
+  }
+  const anchor = pending.anchor;
+  if (anchor === null || typeof anchor !== "object") {
+    return null;
+  }
+  const region = anchor as {
+    readonly kind?: unknown;
+    readonly x?: unknown;
+    readonly y?: unknown;
+    readonly w?: unknown;
+    readonly h?: unknown;
+  };
+  if (
+    region.kind !== "image_region" ||
+    typeof region.x !== "number" ||
+    typeof region.y !== "number" ||
+    typeof region.w !== "number" ||
+    typeof region.h !== "number"
+  ) {
+    return null;
+  }
+  return { x: region.x, y: region.y, w: region.w, h: region.h };
+}

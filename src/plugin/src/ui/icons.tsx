@@ -140,11 +140,13 @@ export function FileSyncIcon(props: IconProps) {
   );
 }
 
-export function ImageRegionSelectIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <rect x="3" y="5" width="18" height="14" rx="2" strokeDasharray="4 3" />
-      <rect x="13" y="12" width="7" height="7" rx="1" fill="currentColor" stroke="none" />
-    </Icon>
-  );
-}
+/**
+ * SVG markup for the image-region select icon, for non-React DOM injection
+ * (the image view-header toggle built in main.tsx): a dashed selection rect
+ * with a filled corner region.
+ */
+export const IMAGE_REGION_SELECT_ICON_SVG =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="3" y="5" width="18" height="14" rx="2" stroke-dasharray="4 3"></rect>' +
+  '<rect x="13" y="12" width="7" height="7" rx="1" fill="currentColor" stroke="none"></rect>' +
+  "</svg>";
