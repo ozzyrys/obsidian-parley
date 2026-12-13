@@ -7,6 +7,12 @@
     <!-- MEAI001: AIParameterName is [Experimental] in Microsoft.Extensions.AI.Abstractions 10.11; required to pin MCP tool
          parameter wire names (snake_case) that predate the camelCase C# rename. -->
     <NoWarn>MEAI001</NoWarn>
+    <!-- Opt-in single-file publish: scripts/publish-singlefile.ps1 passes -p:ParleySingleFile=true.
+         Default publish stays multi-file — the POSIX test fixture publishes this project directly
+         and expects the plain apphost layout. -->
+    <ParleySingleFile Condition="'$(ParleySingleFile)' == ''">false</ParleySingleFile>
+    <PublishSingleFile Condition="'$(ParleySingleFile)' == 'true'">true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(ParleySingleFile)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Parley.Core\Parley.Core.csproj" />

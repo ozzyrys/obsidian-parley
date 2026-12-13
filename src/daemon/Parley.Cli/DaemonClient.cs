@@ -779,7 +779,11 @@ public sealed class DaemonClient : IDisposable
 
         if (string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase))
         {
-            var entryDll = typeof(DaemonClient).Assembly.Location;
+            // Multi-file layouts only: a single-file bundle's apphost never reports "dotnet" as
+            // ProcessPath, so this branch is unreachable there — and Assembly.Location would be an
+            // IL3000 error under single-file publish anyway. BaseDirectory + assembly name is the
+            // equivalent path for the framework-dependent multi-file case.
+            var entryDll = Path.Combine(AppContext.BaseDirectory, typeof(DaemonClient).Assembly.GetName().Name + ".dll");
 
             if (string.IsNullOrWhiteSpace(entryDll) || !File.Exists(entryDll))
             {
