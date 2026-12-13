@@ -1025,6 +1025,13 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
 
     this.store.getState().clearPendingNewThread();
+    // Finishing an image-region composer disarms the selection toggle so the
+    // next click/drag on the image does not immediately start another region.
+    // Failures keep it armed (pending survives for retry); re-dragging while a
+    // composer is open replaces the pending region and stays armed.
+    if (pending.location === "image") {
+      this.setImageSelectionMode(false);
+    }
     // Re-push after clearing so CM6 drops the composer widget (createThread's
     // own push ran while the pending state was still set).
     this.pushEditorThreadsForFile(pending.filePath);
@@ -1043,6 +1050,9 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
     this.store.getState().clearPendingNewThread();
+    if (pending.location === "image") {
+      this.setImageSelectionMode(false);
+    }
     this.pushEditorThreadsForFile(pending.filePath);
   }
 
@@ -1067,6 +1077,9 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
     this.store.getState().clearPendingNewThread();
+    if (pending.location === "image") {
+      this.setImageSelectionMode(false);
+    }
     this.store.getState().setSelectedThread(threadId);
     await this.sendThreadBatch(threadId, target);
   }

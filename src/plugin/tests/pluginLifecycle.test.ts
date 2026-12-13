@@ -434,6 +434,59 @@ describe("draft comment editing and thread batch send", () => {
     }
   });
 
+  it("image pending: save success and cancel disarm the image selection toggle", async () => {
+    const client = makeClient();
+    client.createThreadSummary.mockResolvedValue(
+      summaryOf(draftThread({ messages: [draftMessage("region note")], pending_state: "idle" })),
+    );
+    const plugin = createConnectedPlugin(client);
+    const imageAnchor = { kind: "image_region", status: "attached", x: 0.1, y: 0.2, w: 0.3, h: 0.4 } as const;
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().setImageSelectionMode(true);
+      plugin.store.getState().setPendingNewThread({
+        filePath,
+        anchor: imageAnchor,
+        quote: null,
+        location: "image",
+      });
+      await plugin.savePendingNewThread("region note");
+      expect(plugin.store.getState().imageSelectionMode).toBe(false);
+
+      plugin.store.getState().setImageSelectionMode(true);
+      plugin.store.getState().setPendingNewThread({
+        filePath,
+        anchor: imageAnchor,
+        quote: null,
+        location: "image",
+      });
+      plugin.cancelPendingNewThread();
+      expect(plugin.store.getState().imageSelectionMode).toBe(false);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("image pending: creation failure keeps the image selection toggle armed", async () => {
+    const client = makeClient();
+    client.createThreadSummary.mockRejectedValue(new Error("boom"));
+    const plugin = createConnectedPlugin(client);
+    try {
+      await plugin.reconnectDaemonAndSync();
+      plugin.store.getState().setImageSelectionMode(true);
+      plugin.store.getState().setPendingNewThread({
+        filePath,
+        anchor: { kind: "image_region", status: "attached", x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+        quote: null,
+        location: "image",
+      });
+      await plugin.savePendingNewThread("region note");
+      expect(plugin.store.getState().imageSelectionMode).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
   it("replyToThread always adds a draft and never dispatches", async () => {
     const client = makeClient();
     client.addComment.mockResolvedValue(summaryOf(draftThread()));
