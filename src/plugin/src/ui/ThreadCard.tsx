@@ -212,7 +212,13 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
     if (inline) {
       return;
     }
+    const expanding = !isSelected;
     controller.store.getState().setSelectedThread(isSelected ? null : thread.id);
+    // Auto-sync (sidebar header toggle): expanding a card opens its file and
+    // scrolls to the thread, same behaviour as clicking the line-number pill.
+    if (expanding && controller.store.getState().autosyncOpenThreads) {
+      void controller.jumpToThread(summary.file_path, thread);
+    }
   };
 
   const handleCardClick = () => {

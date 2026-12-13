@@ -128,3 +128,14 @@ export function ChevronDownIcon(props: IconProps) {
     </Icon>
   );
 }
+
+export function FileSyncIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7" />
+      <path d="M14 3v3a2 2 0 0 0 2 2h3v4" />
+      <path d="M21 17a4 4 0 1 1-4-4" />
+      <polyline points="17 9 17 13 21 13" />
+    </Icon>
+  );
+}

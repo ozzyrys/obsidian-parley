@@ -45,6 +45,7 @@ export interface ParleyClientState {
   readonly dispatchingThreadIds: Readonly<Record<string, true>>;
   readonly sidebarScope: SidebarScope;
   readonly statusFilter: StatusFilter;
+  readonly autosyncOpenThreads: boolean;
   readonly excludedDraftIds: Readonly<Record<string, true>>;
   readonly skillStatus: SkillInstallStatusDto | null;
   setConnection(connected: boolean, vaultId: string | null): void;
@@ -67,6 +68,7 @@ export interface ParleyClientState {
   clearThreadDispatching(threadId: string): void;
   setSidebarScope(scope: SidebarScope): void;
   setStatusFilter(filter: StatusFilter): void;
+  setAutosyncOpenThreads(enabled: boolean): void;
   toggleDraftStaged(threadId: string, staged?: boolean): void;
   setVaultThreadSummaries(summaries: readonly ThreadSummaryDto[]): void;
   upsertThread(filePath: string, thread: CommentThread): void;
@@ -94,6 +96,7 @@ export function createParleyStore(): ParleyStore {
     dispatchingThreadIds: {},
     sidebarScope: "vault",
     statusFilter: "open",
+    autosyncOpenThreads: false,
     excludedDraftIds: {},
     skillStatus: null,
     setConnection: (connected, vaultId) =>
@@ -248,6 +251,7 @@ export function createParleyStore(): ParleyStore {
       }),
     setSidebarScope: (scope) => set({ sidebarScope: scope }),
     setStatusFilter: (filter) => set({ statusFilter: filter }),
+    setAutosyncOpenThreads: (enabled) => set({ autosyncOpenThreads: enabled }),
     toggleDraftStaged: (threadId, staged) =>
       set((prev) => {
         const excluded = { ...prev.excludedDraftIds };

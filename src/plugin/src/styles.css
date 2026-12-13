@@ -1692,6 +1692,31 @@ select.parley-select option {
   cursor: pointer;
 }
 
+/* Slice 50 follow-up 3 — auto-sync toggle in the sidebar header. */
+button.parley-sidebar-autosync {
+  flex-shrink: 0;
+  height: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+button.parley-sidebar-autosync:hover:not(:disabled) {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-sidebar-autosync.is-active {
+  color: var(--interactive-accent);
+}
+
 .parley-send-target-menu button:hover {
   background: var(--background-modifier-hover);
 }

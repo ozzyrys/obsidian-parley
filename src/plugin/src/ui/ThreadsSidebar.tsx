@@ -13,7 +13,7 @@ import {
 import { ReviewBatchBar } from "./ReviewBatchBar";
 import { ThreadCard } from "./ThreadCard";
 import { NewThreadComposer } from "./NewThreadComposer";
-import { RefreshIcon } from "./icons";
+import { FileSyncIcon, RefreshIcon } from "./icons";
 
 export type BatchTarget =
   | { kind: "existing"; sessionId: string }
@@ -97,6 +97,10 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
   const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
   const [refreshing, setRefreshing] = useState(false);
+  const autosyncOpenThreads = useStore(
+    controller.store,
+    (s) => s.autosyncOpenThreads,
+  );
   const [resolvedExpanded, setResolvedExpanded] = useState(false);
 
   const runRefresh = () => {
@@ -136,6 +140,22 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
             {staged.fileCount} file{staged.fileCount === 1 ? "" : "s"}
           </span>
         )}
+        <button
+          type="button"
+          className={`parley-sidebar-autosync${autosyncOpenThreads ? " is-active" : ""}`}
+          title={
+            autosyncOpenThreads
+              ? "Auto-sync on: selecting a thread opens its file and scrolls to it"
+              : "Auto-sync off: selecting a thread only expands it here"
+          }
+          aria-label="Toggle auto-sync of selected thread"
+          aria-pressed={autosyncOpenThreads}
+          onClick={() =>
+            controller.store.getState().setAutosyncOpenThreads(!autosyncOpenThreads)
+          }
+        >
+          <FileSyncIcon />
+        </button>
         <button
           type="button"
           className={`parley-sidebar-refresh${refreshing ? " is-refreshing" : ""}`}
