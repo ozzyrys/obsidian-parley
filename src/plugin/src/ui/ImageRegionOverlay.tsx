@@ -7,11 +7,14 @@ import {
   isRegionDragBeyondThreshold,
   isRegionDragStartPointer,
   pendingImageRegion,
+  placePopoverBelowRegion,
   type Point,
   type Rect,
 } from "../anchors/imageRegion";
 import type { CommentThread } from "../protocol";
 import { ImageRegionComposer } from "./ImageRegionComposer";
+import { InlineThreadCard } from "./InlineThreadCard";
+import { createRoot } from "react-dom/client";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 
 interface ImageRegionOverlayProps {
@@ -24,19 +27,32 @@ interface ImageRegionOverlayProps {
   readonly onDetached: () => void;
 }
 
-/** How long a clicked rect keeps its pulse highlight. */
-const PULSE_MS = 650;
+/**
+ * Events that must not bubble out of the open inline card, mirroring the
+ * CM6 InlineThreadCardWidget isolation: mousedown/click would reach
+ * Obsidian-level handlers, and keydown/beforeinput/input would reach the
+ * editor behind the overlay. Stopping the bubble (without preventDefault)
+ * keeps native behavior intact: textarea focus and button clicks still work.
+ */
+const CARD_STOP_EVENTS = ["mousedown", "click", "keydown", "beforeinput", "input"] as const;
+
+const stopCardEvent = (event: Event): void => {
+  event.stopPropagation();
+};
 
 /**
  * Overlays image-region thread rects on a raw image leaf and hosts the
- * drag-to-select interaction. The fixed container is synced to the <img>
- * element's bounding rect every animation frame (zoom/pan/scroll safe);
- * thread rects are percentage-positioned inside it, so they track Obsidian's
- * zoom without per-rect math. Selection: the image view-header toggle arms
- * plain drags, Ctrl/Cmd+drag works any time; a drag past MIN_REGION_DRAG_PX
- * opens the composer popover below the region and keeps a dashed draft rect
- * visible over the selection until the thread is created or the composer is
- * cancelled. Escape cancels an in-flight drag.
+ * drag-to-select interaction plus inline thread cards. The fixed container is
+ * synced to the <img> element's bounding rect every animation frame
+ * (zoom/pan/scroll safe); thread rects are percentage-positioned inside it,
+ * so they track Obsidian's zoom without per-rect math. Selection: the image
+ * view-header toggle arms plain drags, Ctrl/Cmd+drag works any time; a drag
+ * past MIN_REGION_DRAG_PX opens the composer popover below the region and
+ * keeps a dashed draft rect visible over the selection until the thread is
+ * created or the composer is cancelled. Clicking an OPEN thread's rect
+ * toggles its InlineThreadCard just below the rect (parity with text-anchor
+ * inline cards); resolved threads' rects stay muted and inert. Opening the
+ * composer closes any open card. Escape cancels an in-flight drag.
  */
 export function ImageRegionOverlay({
   controller,
@@ -62,8 +78,23 @@ export function ImageRegionOverlay({
   const composerRef = useRef<HTMLDivElement>(null);
   const contentRectRef = useRef<Rect | null>(null);
   const dragRef = useRef<{ start: Point; current: Point } | null>(null);
-  const [pulsingThreadId, setPulsingThreadId] = useState<string | null>(null);
-  const pulseTimerRef = useRef<number | null>(null);
+
+  // Inline card for a clicked rect (parity with the CM6 inline card): one
+  // open card at a time, per-leaf state, never persisted. Reset on leaf
+  // switch/unmount in the drag effect's cleanup below.
+  const [cardThreadId, setCardThreadId] = useState<string | null>(null);
+  const cardNodeRef = useRef<HTMLDivElement | null>(null);
+  const cardIdRef = useRef<string | null>(null);
+  // Empty React-managed div the imperative card root mounts into (the card
+  // gets its own React root; see the card mount effect below).
+  const cardLayerRef = useRef<HTMLDivElement>(null);
+
+  // The rAF positioning loop captures positionOverlays once per imgEl; keep
+  // the file path fresh via ref so a reused instance never reads a stale one.
+  const pathRef = useRef(filePath);
+  useEffect(() => {
+    pathRef.current = filePath;
+  }, [filePath]);
 
   // Refs so stable-listener effects never read stale render state.
   const modeRef = useRef(imageSelectionMode);
@@ -76,6 +107,17 @@ export function ImageRegionOverlay({
   }, [onDetached]);
 
   const pendingRegion = pendingImageRegion(pendingNewThread, filePath);
+
+  /** Summary whose rect has the open card, only while the thread is still open. */
+  const openCard = useMemo(() => {
+    if (cardThreadId === null) {
+      return null;
+    }
+    const summary = regions.find((s) => s.thread.id === cardThreadId);
+    return summary !== undefined && summary.thread.status === "open" ? summary : null;
+  }, [regions, cardThreadId]);
+
+  const openCardThreadId = openCard?.thread.id ?? null;
 
   /** Shows/hides and places the live drag rect in container-local pixels. */
   const syncDraftRect = (): void => {
@@ -102,10 +144,10 @@ export function ImageRegionOverlay({
 
   /**
    * Places the container over the image CONTENT box (letterbox-corrected, so
-   * percentage-positioned rects agree with the drag math) and positions the
-   * composer popover below its region (flipped above near the viewport
-   * bottom, clamped inside the viewport). Reads the pending state fresh from
-   * the store so rAF ticks never act on stale closures.
+   * percentage-positioned rects agree with the drag math), then positions the
+   * open inline card and the composer popover below their regions (flipped
+   * above near the viewport bottom, clamped inside the viewport). Reads the
+   * store fresh so rAF ticks never act on stale closures.
    */
   const positionOverlays = (elementRect: Rect): void => {
     const content = imageContentRect(elementRect, imgEl.naturalWidth, imgEl.naturalHeight);
@@ -118,6 +160,38 @@ export function ImageRegionOverlay({
     }
     syncDraftRect();
 
+    // Inline card: lives inside the overlay container (already translated to
+    // the image content origin), so viewport coords convert back to
+    // container-local. Hidden until placed so it never flashes at 0,0.
+    const cardEl = cardNodeRef.current;
+    const cardId = cardIdRef.current;
+    if (cardEl !== null && cardId !== null) {
+      const summary = controller.store
+        .getState()
+        .vaultThreadSummaries.find(
+          (s) => s.file_path === pathRef.current && s.thread.id === cardId,
+        );
+      if (
+        summary !== undefined &&
+        summary.thread.status === "open" &&
+        summary.thread.anchor.kind === "image_region"
+      ) {
+        const regionRect = imageRegionToClientRect(summary.thread.anchor, content);
+        const width = cardEl.offsetWidth || 340;
+        const height = cardEl.offsetHeight || 220;
+        const placed = placePopoverBelowRegion(
+          regionRect,
+          width,
+          height,
+          window.innerWidth,
+          window.innerHeight,
+        );
+        cardEl.style.top = `${placed.top - content.top}px`;
+        cardEl.style.left = `${placed.left - content.left}px`;
+        cardEl.style.visibility = "visible";
+      }
+    }
+
     const anchorEl = composerRef.current;
     const region = pendingImageRegion(controller.store.getState().pendingNewThread, filePath);
     if (anchorEl === null || region === null) {
@@ -126,17 +200,15 @@ export function ImageRegionOverlay({
     const regionRect = imageRegionToClientRect(region, content);
     const width = anchorEl.offsetWidth || 340;
     const height = anchorEl.offsetHeight || 220;
-    let top = regionRect.top + regionRect.height + 8;
-    if (top + height > window.innerHeight - 8) {
-      top = regionRect.top - height - 8;
-    }
-    top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - height - 8));
-    const left = Math.min(
-      Math.max(8, regionRect.left),
-      Math.max(8, window.innerWidth - width - 8),
+    const placed = placePopoverBelowRegion(
+      regionRect,
+      width,
+      height,
+      window.innerWidth,
+      window.innerHeight,
     );
-    anchorEl.style.top = `${top}px`;
-    anchorEl.style.left = `${left}px`;
+    anchorEl.style.top = `${placed.top}px`;
+    anchorEl.style.left = `${placed.left}px`;
     anchorEl.style.visibility = "visible";
   };
 
@@ -168,22 +240,79 @@ export function ImageRegionOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imgEl]);
 
-  // Position before paint on every render so a freshly opened composer (or a
-  // re-resolved img) is never visible at 0,0.
+  // Position before paint on every render so a freshly opened composer or
+  // card (or a re-resolved img) is never visible at 0,0.
   useLayoutEffect(() => {
     if (imgEl.isConnected) {
       positionOverlays(imgEl.getBoundingClientRect());
     }
   });
 
-  useEffect(
-    () => () => {
-      if (pulseTimerRef.current !== null) {
-        window.clearTimeout(pulseTimerRef.current);
+  // Mount the open inline card into its own React root inside the layer div,
+  // mirroring the CM6 InlineThreadCardWidget: the container-level stop
+  // listeners (CARD_STOP_EVENTS) must not block React's event delegation,
+  // which lives on the overlay's root container — a nested root keeps
+  // delegation intact while isolating Obsidian/the editor from everything
+  // inside the card. Unmounts on close, resolve/delete, leaf switch, or
+  // overlay unmount (effect cleanup covers all three).
+  useEffect(() => {
+    const layer = cardLayerRef.current;
+    if (layer === null || openCardThreadId === null) {
+      return;
+    }
+    const container = document.createElement("div");
+    container.className = "parley-image-region-card";
+    container.style.visibility = "hidden";
+    container.setAttribute("data-parley-inline-card", openCardThreadId);
+    for (const name of CARD_STOP_EVENTS) {
+      container.addEventListener(name, stopCardEvent);
+    }
+    const root = createRoot(container);
+    root.render(
+      <InlineThreadCard
+        filePath={filePath}
+        threadId={openCardThreadId}
+        controller={controller}
+        onCloseRequest={() => setCardThreadId(null)}
+      />,
+    );
+    layer.appendChild(container);
+    cardNodeRef.current = container;
+    cardIdRef.current = openCardThreadId;
+    // Place before the browser paints the appended container. The immediate
+    // call may use fallback dimensions until the card tree commits; the rAF
+    // reposition (retried while uncommitted) and the per-render layout effect
+    // correct it afterwards.
+    if (imgEl.isConnected) {
+      positionOverlays(imgEl.getBoundingClientRect());
+    }
+    let raf = 0;
+    let tries = 0;
+    const reposition = (): void => {
+      if (cardNodeRef.current !== container || !imgEl.isConnected) {
+        return;
       }
-    },
-    [],
-  );
+      positionOverlays(imgEl.getBoundingClientRect());
+      if (container.offsetWidth === 0 && tries < 10) {
+        tries += 1;
+        raf = requestAnimationFrame(reposition);
+      }
+    };
+    raf = requestAnimationFrame(reposition);
+    return () => {
+      cancelAnimationFrame(raf);
+      for (const name of CARD_STOP_EVENTS) {
+        container.removeEventListener(name, stopCardEvent);
+      }
+      root.unmount();
+      container.remove();
+      if (cardNodeRef.current === container) {
+        cardNodeRef.current = null;
+      }
+      cardIdRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openCardThreadId, filePath, controller, imgEl]);
 
   // Drag-to-select on the image: plain drag while the sidebar toggle is on,
   // Ctrl/Cmd+drag any time. Window-level move/up listeners avoid pointer
@@ -218,6 +347,10 @@ export function ImageRegionOverlay({
       if (region === null) {
         return;
       }
+      // Opening the composer closes any open inline card: the two popovers
+      // must never stack on the same leaf.
+      setCardThreadId(null);
+      cardIdRef.current = null;
       controller.store.getState().setPendingNewThread({
         filePath,
         anchor: { kind: "image_region", status: "attached", ...region },
@@ -276,30 +409,19 @@ export function ImageRegionOverlay({
       imgEl.removeEventListener("pointerdown", onPointerDown);
       detachListeners();
       // The same component instance can be reused for a different imgEl /
-      // filePath: drop any in-flight drag so no phantom draft rect survives
-      // the switch.
+      // filePath: drop any in-flight drag and the open inline card so no
+      // phantom draft rect or card survives the switch.
       dragRef.current = null;
+      setCardThreadId(null);
+      cardIdRef.current = null;
       syncDraftRect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imgEl, controller, filePath]);
 
-  /** Click on a region rect: pulse it, expand+jump to its card via the shared helper. */
+  /** Click on a region rect: toggle its inline card (parity with text anchors). */
   const handleRegionClick = (thread: CommentThread): void => {
-    if (pulseTimerRef.current !== null) {
-      window.clearTimeout(pulseTimerRef.current);
-    }
-    setPulsingThreadId(thread.id);
-    pulseTimerRef.current = window.setTimeout(() => {
-      pulseTimerRef.current = null;
-      setPulsingThreadId((current) => (current === thread.id ? null : current));
-    }, PULSE_MS);
-    void controller.jumpToThread(filePath, thread);
-    requestAnimationFrame(() => {
-      document
-        .querySelector(`[data-thread-id="${CSS.escape(thread.id)}"]`)
-        ?.scrollIntoView({ block: "nearest" });
-    });
+    setCardThreadId((current) => (current === thread.id ? null : thread.id));
   };
 
   return (
@@ -310,25 +432,25 @@ export function ImageRegionOverlay({
           if (anchor.kind !== "image_region") {
             return null;
           }
-          const className = [
-            "parley-image-region-rect",
-            summary.thread.status === "resolved" ? "is-resolved" : "",
-            pulsingThreadId === summary.thread.id ? "is-pulsing" : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
+          // Resolved threads stay muted and inert (parity: text resolved
+          // anchors carry no decoration and no card).
+          const isOpen = summary.thread.status === "open";
+          const className = isOpen
+            ? "parley-image-region-rect"
+            : "parley-image-region-rect is-resolved";
           return (
             <div
               key={summary.thread.id}
               className={className}
+              data-parley-thread-id={summary.thread.id}
               style={{
                 left: `${anchor.x * 100}%`,
                 top: `${anchor.y * 100}%`,
                 width: `${anchor.w * 100}%`,
                 height: `${anchor.h * 100}%`,
               }}
-              title="Open thread in sidebar"
-              onClick={() => handleRegionClick(summary.thread)}
+              title={isOpen ? "Open thread inline" : undefined}
+              onClick={isOpen ? () => handleRegionClick(summary.thread) : undefined}
             />
           );
         })}
@@ -344,6 +466,10 @@ export function ImageRegionOverlay({
             }}
           />
         )}
+        {/* Empty React-managed host: the open inline card mounts into it as
+            its own React root (see the card mount effect), so the container's
+            event-stopping listeners never block React's own delegation. */}
+        <div ref={cardLayerRef} className="parley-image-region-card-layer" />
       </div>
       {pendingRegion !== null && (
         <div
