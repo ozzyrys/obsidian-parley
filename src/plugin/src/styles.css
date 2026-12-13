@@ -705,17 +705,27 @@ button.parley-pill.is-active {
   background-color: var(--background-modifier-active-hover, var(--background-primary-alt));
 }
 
-/* Labeled divider separating resolved threads from active ones in the All tab. */
-.parley-resolved-divider {
+/* Collapsible labeled divider for the resolved section in the All tab
+   (button element; hairlines via ::before/::after below). */
+button.parley-resolved-divider {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   margin: 12px 8px 4px;
+  padding: 0;
+  border: none;
+  background: none;
   color: var(--text-muted);
   font-size: 0.78em;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+button.parley-resolved-divider:hover {
+  color: var(--text-normal);
 }
 
 .parley-resolved-divider::before,

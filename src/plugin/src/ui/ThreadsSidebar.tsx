@@ -92,6 +92,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
   const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
   const [refreshing, setRefreshing] = useState(false);
+  const [resolvedExpanded, setResolvedExpanded] = useState(false);
 
   const runRefresh = () => {
     setRefreshing(true);
@@ -105,7 +106,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const sorted = useMemo(() => sortByDocumentOrder(filtered), [filtered]);
 
   // The All tab always shows resolved threads as a separate section below
-  // the active ones, separated by a labeled divider.
+  // the active ones, behind a collapsible labeled divider (collapsed by default).
   const unresolved = useMemo(
     () => sorted.filter((s) => s.thread.status !== "resolved"),
     [sorted],
@@ -207,11 +208,18 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
               />
             ))}
             {showResolvedSection && (
-              <div className="parley-resolved-divider">
-                <span>Resolved</span>
-              </div>
+              <button
+                type="button"
+                className="parley-resolved-divider"
+                aria-expanded={resolvedExpanded}
+                onClick={() => setResolvedExpanded((value) => !value)}
+              >
+                <span>
+                  {resolvedExpanded ? "▾" : "▸"} Resolved ({resolved.length})
+                </span>
+              </button>
             )}
-            {showResolvedSection &&
+            {showResolvedSection && resolvedExpanded &&
               resolved.map((summary) => (
                 <ThreadCard
                   key={summary.thread.id}
