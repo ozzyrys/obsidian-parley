@@ -1607,3 +1607,91 @@ select.parley-select option {
   align-items: center;
   gap: 4px;
 }
+
+/* Slice 50 — segmented send / target-picker group (sidebar reply + inline header). */
+.parley-send-group {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-secondary);
+}
+
+.parley-send-group-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.parley-send-group-btn:first-child {
+  border-radius: 5px 0 0 5px;
+}
+
+.parley-send-group-btn + .parley-send-group-btn {
+  border-left: 1px solid var(--background-modifier-border);
+}
+
+.parley-send-group-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.parley-send-group-btn.mod-cta {
+  background: transparent;
+  color: var(--interactive-accent);
+}
+
+.parley-send-group-btn.mod-cta:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  color: var(--interactive-accent);
+}
+
+.parley-send-group-btn:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.parley-send-group-caret {
+  padding: 4px 6px;
+}
+
+.parley-send-target-menu {
+  position: fixed;
+  z-index: 100;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  min-width: 240px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.parley-send-target-menu button {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  text-align: left;
+  cursor: pointer;
+}
+
+.parley-send-target-menu button:hover {
+  background: var(--background-modifier-hover);
+}

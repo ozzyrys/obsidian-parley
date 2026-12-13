@@ -7,6 +7,7 @@ import { formatMessageTimestamp } from "./formatTimestamp";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
 import { renderInlineMarkdown } from "./inlineMarkdown";
+import { SendTargetControl } from "./SendTargetControl";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -145,15 +146,19 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
     }
   };
 
-  const handleReply = () => {
+  const saveReplyDraft = (): Promise<void> => {
     const body = replyBody.trim();
     if (body.length === 0) {
-      return;
+      return Promise.resolve();
     }
-    void runAction("reply", async () => {
+    return runAction("reply", async () => {
       await controller.replyToThread(summary.file_path, thread.id, body);
       setReplyBody("");
     });
+  };
+
+  const handleReply = () => {
+    void saveReplyDraft();
   };
 
   const beginDraftEdit = (messageId: string, body: string) => {
@@ -602,16 +607,34 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
               }}
             />
             <div className="parley-thread-reply-actions">
-              <button
-                type="button"
-                className="parley-btn parley-save-draft-btn"
-                title="Save reply as draft (Ctrl+Enter)"
-                aria-label="Save Draft"
-                disabled={busyAction !== null || replyBody.trim().length === 0}
-                onClick={handleReply}
-              >
-                <SaveIcon size={13} /> Save Draft
-              </button>
+              <SendTargetControl
+                controller={controller}
+                disabled={
+                  busyAction !== null ||
+                  (replyBody.trim().length === 0 &&
+                    !thread.messages.some((m) => m.delivery_state === "draft"))
+                }
+                title="Send all drafts in this thread to the agent"
+                onSend={async (target) => {
+                  await saveReplyDraft();
+                  await controller.sendThreadBatch(
+                    thread.id,
+                    target === "default" ? undefined : target,
+                  );
+                }}
+                saveSlot={
+                  <button
+                    type="button"
+                    className="parley-send-group-btn parley-save-draft-btn"
+                    title="Save reply (Ctrl+Enter)"
+                    aria-label="Save"
+                    disabled={busyAction !== null || replyBody.trim().length === 0}
+                    onClick={() => void saveReplyDraft()}
+                  >
+                    <SaveIcon size={13} /> Save
+                  </button>
+                }
+              />
             </div>
           </div>
         </>

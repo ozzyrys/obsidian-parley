@@ -1099,11 +1099,15 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     await this.refreshFileThreads(filePath);
   }
 
-  async sendThreadBatch(threadId: string): Promise<void> {
-    const running = this.store.getState().ptySessions.find((s) => s.is_running);
-    const target: BatchTarget = running
-      ? { kind: "existing", sessionId: running.session_id }
-      : { kind: "spawn", presetId: this.getDefaultPreset().id };
+  async sendThreadBatch(threadId: string, targetOverride?: BatchTarget): Promise<void> {
+    const target: BatchTarget =
+      targetOverride ??
+      (() => {
+        const running = this.store.getState().ptySessions.find((s) => s.is_running);
+        return running
+          ? { kind: "existing", sessionId: running.session_id }
+          : { kind: "spawn", presetId: this.getDefaultPreset().id };
+      })();
     try {
       await this.dispatchBatch([threadId], target, this.currentSettings.autoSubmitBatch);
     } catch (err) {

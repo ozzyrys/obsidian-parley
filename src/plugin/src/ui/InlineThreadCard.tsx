@@ -4,6 +4,7 @@ import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "./anchorLab
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { AgentActivityBadge, ThreadCard, statusDotClass } from "./ThreadCard";
 import { AlertTriangleIcon, CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
+import { SendTargetControl } from "./SendTargetControl";
 
 export interface InlineThreadCardProps {
   readonly filePath: string;
@@ -75,16 +76,17 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
         )}
         <div className="parley-inline-thread-card-actions">
           {hasDrafts && (
-            <button
-              type="button"
-              className="parley-icon-btn parley-send-btn mod-cta parley-inline-thread-card-send"
-              title="Send all drafts in this thread to the agent"
-              aria-label="Send thread to agent"
+            <SendTargetControl
+              controller={controller}
               disabled={thread.pending_state === "pending_agent" || isDispatching}
-              onClick={() => void controller.sendThreadBatch(thread.id)}
-            >
-              <SendIcon size={14} />
-            </button>
+              title="Send all drafts in this thread to the agent"
+              onSend={(target) =>
+                controller.sendThreadBatch(
+                  thread.id,
+                  target === "default" ? undefined : target,
+                )
+              }
+            />
           )}
           <button
             type="button"

@@ -40,7 +40,7 @@ export interface ParleyThreadsController {
   replyToThread(filePath: string, threadId: string, body: string): Promise<void>;
   updateComment(filePath: string, threadId: string, commentId: string, body: string): Promise<void>;
   deleteComment(filePath: string, threadId: string, commentId: string): Promise<void>;
-  sendThreadBatch(threadId: string): Promise<void>;
+  sendThreadBatch(threadId: string, targetOverride?: BatchTarget): Promise<void>;
   /** Reverts a pending_agent thread back to draft via the daemon unsend endpoint. */
   unsendThread(threadId: string): Promise<void>;
   /** Unsends a pending thread and re-dispatches it to the batch's original terminal. */
