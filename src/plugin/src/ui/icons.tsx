@@ -139,3 +139,12 @@ export function FileSyncIcon(props: IconProps) {
     </Icon>
   );
 }
+
+export function ImageRegionSelectIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="3" y="5" width="18" height="14" rx="2" strokeDasharray="4 3" />
+      <rect x="13" y="12" width="7" height="7" rx="1" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}

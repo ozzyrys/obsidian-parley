@@ -2,13 +2,16 @@ import type { ThreadAnchor } from "../protocol";
 
 /**
  * Compact line-range or anchor label for cards and checklists (e.g. `L12–14`,
- * `L21`, `file`).
+ * `L21`, `image`, `file`).
  */
 export function formatAnchorRange(anchor: ThreadAnchor): string {
   if (anchor.kind === "markdown_text") {
     return anchor.end_line > anchor.start_line
       ? `L${anchor.start_line}–${anchor.end_line}`
       : `L${anchor.start_line}`;
+  }
+  if (anchor.kind === "image_region") {
+    return "image";
   }
   if (anchor.kind === "file") {
     return "file";

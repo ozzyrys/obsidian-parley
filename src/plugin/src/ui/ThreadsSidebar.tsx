@@ -13,7 +13,8 @@ import {
 import { ReviewBatchBar } from "./ReviewBatchBar";
 import { ThreadCard } from "./ThreadCard";
 import { NewThreadComposer } from "./NewThreadComposer";
-import { FileSyncIcon, RefreshIcon } from "./icons";
+import { FileSyncIcon, ImageRegionSelectIcon, RefreshIcon } from "./icons";
+import { isImageFilePath } from "../anchors/imageRegion";
 
 export type BatchTarget =
   | { kind: "existing"; sessionId: string }
@@ -34,6 +35,12 @@ export interface ParleyThreadsController {
   openFileCommentForActiveNote(): void;
   /** Opens a vault-root-relative path from a `vault:` link in a rendered message. */
   openVaultPath(rawPath: string): void;
+  /**
+   * Resolves a vault-root-relative path to a CSS/img-usable resource URL
+   * (desktop `app://` URL), or null when the file is missing or the adapter
+   * cannot serve one. Used for image-region card thumbnails.
+   */
+  resolveVaultResourcePath(filePath: string): string | null;
   /** Creates the pending thread with its first message; no-op when nothing is pending. */
   savePendingNewThread(body: string): Promise<void>;
   cancelPendingNewThread(): void;
@@ -44,6 +51,10 @@ export interface ParleyThreadsController {
   sendThreadBatch(threadId: string, targetOverride?: BatchTarget): Promise<void>;
   /** Resolves the "Default agent" pick shared by all target selects. */
   resolveDefaultSendTarget(): BatchTarget;
+  /** Creates the pending thread and dispatches it to the target (default agent when omitted). */
+  sendPendingNewThread(body: string, target?: BatchTarget): Promise<void>;
+  /** Toggles transient image-region selection mode (sidebar header button; not a persisted setting). */
+  setImageSelectionMode(enabled: boolean): void;
   /** Persists the sidebar auto-sync toggle (settings + live store mirror). */
   setAutosyncOpenThreads(enabled: boolean): void;
   /** Persists the sidebar scope pill selection (settings + live store mirror). */
@@ -107,6 +118,9 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
     controller.store,
     (s) => s.autosyncOpenThreads,
   );
+  const imageSelectionMode = useStore(controller.store, (s) => s.imageSelectionMode);
+  const imageSelectionAvailable =
+    activeFilePath !== null && isImageFilePath(activeFilePath);
   const [resolvedExpanded, setResolvedExpanded] = useState(false);
 
   const runRefresh = () => {
@@ -146,6 +160,23 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
             {staged.fileCount} file{staged.fileCount === 1 ? "" : "s"}
           </span>
         )}
+        <button
+          type="button"
+          className={`parley-sidebar-image-select${imageSelectionMode ? " is-active" : ""}`}
+          disabled={!imageSelectionAvailable}
+          title={
+            !imageSelectionAvailable
+              ? "Open an image file to select regions"
+              : imageSelectionMode
+                ? "Image region selection is on — drag on the image to anchor a thread (Ctrl+drag works any time)"
+                : "Select an image region to start a thread"
+          }
+          aria-label="Toggle image region selection"
+          aria-pressed={imageSelectionMode}
+          onClick={() => controller.setImageSelectionMode(!imageSelectionMode)}
+        >
+          <ImageRegionSelectIcon />
+        </button>
         <button
           type="button"
           className={`parley-sidebar-autosync${autosyncOpenThreads ? " is-active" : ""}`}

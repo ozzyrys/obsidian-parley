@@ -4,6 +4,7 @@ import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "./anchorLab
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { AgentActivityBadge, ThreadCard, statusDotClass } from "./ThreadCard";
 import { AlertTriangleIcon, CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
+import { ImageRegionThumb } from "./ImageRegionThumb";
 import { SendTargetControl } from "./SendTargetControl";
 
 export interface InlineThreadCardProps {
@@ -59,6 +60,13 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
     <>
       <div className="parley-inline-thread-card-header">
         <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
+        {thread.anchor.kind === "image_region" && (
+          <ImageRegionThumb
+            controller={controller}
+            filePath={summary.file_path}
+            anchor={thread.anchor}
+          />
+        )}
         <span className="parley-inline-thread-card-title">
           Thread ·{" "}
           {thread.anchor.kind === "file"

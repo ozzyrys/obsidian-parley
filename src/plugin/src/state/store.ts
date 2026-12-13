@@ -26,7 +26,7 @@ export interface PendingNewThread {
   readonly filePath: string;
   readonly anchor: ThreadAnchor | null;
   readonly quote: string | null;
-  readonly location: "sidebar" | "inline";
+  readonly location: "sidebar" | "inline" | "image";
 }
 
 export interface ParleyClientState {
@@ -46,6 +46,8 @@ export interface ParleyClientState {
   readonly sidebarScope: SidebarScope;
   readonly statusFilter: StatusFilter;
   readonly autosyncOpenThreads: boolean;
+  /** Transient image-region selection toggle (sidebar header button); never persisted. */
+  readonly imageSelectionMode: boolean;
   readonly excludedDraftIds: Readonly<Record<string, true>>;
   readonly skillStatus: SkillInstallStatusDto | null;
   setConnection(connected: boolean, vaultId: string | null): void;
@@ -69,6 +71,7 @@ export interface ParleyClientState {
   setSidebarScope(scope: SidebarScope): void;
   setStatusFilter(filter: StatusFilter): void;
   setAutosyncOpenThreads(enabled: boolean): void;
+  setImageSelectionMode(enabled: boolean): void;
   toggleDraftStaged(threadId: string, staged?: boolean): void;
   setVaultThreadSummaries(summaries: readonly ThreadSummaryDto[]): void;
   upsertThread(filePath: string, thread: CommentThread): void;
@@ -97,6 +100,7 @@ export function createParleyStore(): ParleyStore {
     sidebarScope: "vault",
     statusFilter: "open",
     autosyncOpenThreads: false,
+    imageSelectionMode: false,
     excludedDraftIds: {},
     skillStatus: null,
     setConnection: (connected, vaultId) =>
@@ -252,6 +256,7 @@ export function createParleyStore(): ParleyStore {
     setSidebarScope: (scope) => set({ sidebarScope: scope }),
     setStatusFilter: (filter) => set({ statusFilter: filter }),
     setAutosyncOpenThreads: (enabled) => set({ autosyncOpenThreads: enabled }),
+    setImageSelectionMode: (enabled) => set({ imageSelectionMode: enabled }),
     toggleDraftStaged: (threadId, staged) =>
       set((prev) => {
         const excluded = { ...prev.excludedDraftIds };

@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 import type { CommentThread, ThreadSummaryDto } from "../protocol";
 import { agentActivityState } from "./agentActivity";
 import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "./anchorLabel";
+import { ImageRegionThumb } from "./ImageRegionThumb";
 import { formatMessageTimestamp } from "./formatTimestamp";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
@@ -62,7 +63,9 @@ function quoteLabel(thread: CommentThread, filePath: string): string {
   if (thread.anchor.kind === "markdown_text") {
     return `“${thread.anchor.exact}”`;
   }
-  if (thread.anchor.kind === "file") {
+  if (thread.anchor.kind === "file" || thread.anchor.kind === "image_region") {
+    // Image-region threads are anchored to the image file itself; the label
+    // is its path (the region rect is conveyed by the card thumbnail).
     return shortFilePath(filePath);
   }
   return thread.anchor.kind;
@@ -254,10 +257,17 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
             }}
           >
             <span className={`parley-thread-dot ${statusDotClass(thread)}`} />
+            {thread.anchor.kind === "image_region" && (
+              <ImageRegionThumb
+                controller={controller}
+                filePath={summary.file_path}
+                anchor={thread.anchor}
+              />
+            )}
             <span
               className="parley-thread-quote"
               title={
-                thread.anchor.kind === "file"
+                thread.anchor.kind === "file" || thread.anchor.kind === "image_region"
                   ? summary.file_path
                   : quoteLabel(thread, summary.file_path)
               }

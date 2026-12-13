@@ -857,6 +857,19 @@ button.parley-thread-header-toggle:hover {
   background-color: var(--text-success, #3fb950);
 }
 
+/* Image-region card thumbnail: CSS-cropped view of the source image so the
+   anchor rect fills the box (background props set inline by ImageRegionThumb). */
+.parley-image-region-thumb {
+  display: inline-block;
+  width: 40px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-modifier-hover);
+  background-repeat: no-repeat;
+}
+
 .parley-thread-quote {
   flex: 1 1 auto;
   min-width: 0;
@@ -1702,7 +1715,6 @@ button.parley-sidebar-autosync {
   align-items: center;
   justify-content: center;
   padding: 3px 5px;
-  margin-left: auto;
   color: var(--text-muted);
   cursor: pointer;
   background-color: transparent;
@@ -1720,4 +1732,91 @@ button.parley-sidebar-autosync.is-active {
 
 .parley-send-target-menu button:hover {
   background: var(--background-modifier-hover);
+}
+
+/* Image region selection: sidebar toggle + overlay on raw image leaves. */
+button.parley-sidebar-image-select {
+  flex-shrink: 0;
+  height: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  margin-left: auto;
+  color: var(--text-muted);
+  cursor: pointer;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+button.parley-sidebar-image-select:hover:not(:disabled) {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-sidebar-image-select.is-active {
+  color: var(--interactive-accent);
+}
+
+button.parley-sidebar-image-select:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.parley-image-overlay {
+  position: fixed;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 60;
+}
+
+.parley-image-region-rect {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: auto;
+  cursor: pointer;
+  border: 2px solid var(--interactive-accent);
+  border-radius: 2px;
+  background-color: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+}
+
+.parley-image-region-rect.is-resolved {
+  border-color: var(--text-success, #3fb950);
+  background-color: color-mix(in srgb, var(--text-success, #3fb950) 8%, transparent);
+}
+
+.parley-image-region-rect.is-pulsing {
+  animation: parley-region-pulse 0.65s ease-out;
+}
+
+@keyframes parley-region-pulse {
+  0% {
+    background-color: color-mix(in srgb, var(--interactive-accent) 40%, transparent);
+  }
+  100% {
+    background-color: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+  }
+}
+
+.parley-image-region-draft {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px dashed var(--interactive-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+}
+
+.parley-image-region-composer-anchor {
+  position: fixed;
+  z-index: 70;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+}
+
+.parley-image-region-composer {
+  margin: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
 }

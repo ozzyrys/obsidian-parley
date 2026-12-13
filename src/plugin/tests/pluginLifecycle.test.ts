@@ -761,12 +761,18 @@ describe("jumpToThread anchor navigation", () => {
     openFile: (...args: unknown[]) => Promise<unknown>,
     leaves: readonly unknown[] = [],
     setActiveLeaf: (...args: unknown[]) => Promise<unknown> = async () => {},
+    vaultPath: string = filePath,
   ) {
     const app = {
-      vault: { getAbstractFileByPath: (p: string) => (p === filePath ? file : null) },
+      vault: { getAbstractFileByPath: (p: string) => (p === vaultPath ? file : null) },
       workspace: {
         getLeaf: () => ({ openFile }),
         getLeavesOfType: () => leaves,
+        iterateAllLeaves: (callback: (leaf: unknown) => void) => {
+          for (const leaf of leaves) {
+            callback(leaf);
+          }
+        },
         setActiveLeaf,
         getActiveViewOfType: () => ({ editor }),
       },
@@ -849,6 +855,40 @@ describe("jumpToThread anchor navigation", () => {
       expect(openFile).not.toHaveBeenCalled();
       const messages = mockNotices.instances.map((n) => String(n.message));
       expect(messages.some((m) => m.includes("File not found"))).toBe(true);
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("reuses the open image leaf for image_region threads instead of opening a tab", async () => {
+    const editor = makeEditor();
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const setActiveLeaf = vi.fn().mockResolvedValue(undefined);
+    const imageLeaf = { view: { file: { path: "img/a.png" } } };
+    const plugin = makePlugin(
+      editor,
+      new TFile("img/a.png"),
+      openFile,
+      [imageLeaf],
+      setActiveLeaf,
+      "img/a.png",
+    );
+    try {
+      await plugin.jumpToThread(
+        "img/a.png",
+        threadWithAnchor({
+          kind: "image_region",
+          status: "attached",
+          x: 0.1,
+          y: 0.2,
+          w: 0.3,
+          h: 0.4,
+        }),
+      );
+      expect(setActiveLeaf).toHaveBeenCalledWith(imageLeaf, { focus: true });
+      expect(openFile).not.toHaveBeenCalled();
+      expect(editor.setCursor).not.toHaveBeenCalled();
+      expect(plugin.store.getState().selectedThreadId).toBe("thr_a");
     } finally {
       plugin.onunload();
     }

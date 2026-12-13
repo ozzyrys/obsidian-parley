@@ -38,6 +38,8 @@ NEVER directly edit vault `.md`, `.excalidraw.md`, or image files when answering
    Pass ONLY the exact replacement for the `Anchored Quote` span on stdin (not the whole file or surrounding lines).
 5. Resolve ONLY threads you created yourself (e.g. a question the user has now answered): `parley thread resolve <thread-id>`. Never resolve a thread the user created — the daemon rejects it.
 
+Note: user-created image threads carry an `image_region` anchor — normalized [0..1] `x`/`y`/`w`/`h` of the image's natural size, plus the image's vault path. The rect only locates the region of interest; read the whole image file for context.
+
 ## Proactive Document Review
 When asked to review a vault file and leave inline comments:
 `parley thread add --file "<vault-relpath>" --quote "<exact-unique-substring>" --body "<comment>" [--suggest "<replacement>"]`

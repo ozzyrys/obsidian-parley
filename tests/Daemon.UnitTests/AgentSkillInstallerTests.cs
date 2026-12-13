@@ -66,6 +66,7 @@ public sealed class AgentSkillInstallerTests : IDisposable
         Assert.StartsWith("---\nname: parley\n", content, StringComparison.Ordinal);
         Assert.Contains("<!-- skill-version: 1.2.3 -->", content, StringComparison.Ordinal);
         Assert.Contains("parley batch get <batch-id>", content, StringComparison.Ordinal);
+        Assert.Contains("image_region", content, StringComparison.Ordinal);
     }
 
     [Fact]

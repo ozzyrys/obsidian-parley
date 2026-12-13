@@ -59,6 +59,12 @@ import {
   type ParleyThreadsController,
 } from "./ui/ThreadsSidebar";
 import { resolveAutoSendTarget } from "./ui/SendTargetControl";
+import { ImageRegionOverlay } from "./ui/ImageRegionOverlay";
+import {
+  IMAGE_OVERLAY_RETRY_DELAY_MS,
+  isImageFilePath,
+  shouldRetryImageOverlaySync,
+} from "./anchors/imageRegion";
 
 export const PARLEY_THREADS_VIEW_TYPE = "parley-threads-view";
 export { PARLEY_TERMINAL_VIEW_TYPE };
@@ -133,6 +139,12 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   private activityPollGeneration = 0;
   /** Unsubscribes the store watcher that drives agent-activity polling (set in onload). */
   private activityPollUnsubscribe: (() => void) | null = null;
+  /** React root for the image-region overlay (raw image leaves only; transient). */
+  private imageOverlayRoot: Root | null = null;
+  private imageOverlayEl: HTMLElement | null = null;
+  /** Bounded retry while an image leaf's <img> has not mounted yet (finding: overlay never mounts). */
+  private imageOverlayRetryTimer: number | null = null;
+  private imageOverlayRetriesUsed = 0;
 
   getClient(): ParleyDaemonClient | null {
     return this.daemonClient;
@@ -355,12 +367,15 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
         this.syncFileNoteButtons();
+        this.syncImageOverlay();
       }),
     );
     this.app.workspace.onLayoutReady?.(() => {
       this.syncFileNoteButtons();
+      this.syncImageOverlay();
     });
     this.syncFileNoteButtons();
+    this.syncImageOverlay();
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         void this.onFileRenamed(file.path, oldPath);
@@ -386,6 +401,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
         el.remove();
       }
       document.body.style.removeProperty("--parley-thread-font-size");
+      this.unmountImageOverlay();
     }
     // Cleanly detach WebSockets WITHOUT terminating `parley serve` so running PTY sessions survive reloads.
     this.eventSocket?.stop();
@@ -1012,6 +1028,31 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.pushEditorThreadsForFile(pending.filePath);
   }
 
+  setImageSelectionMode(enabled: boolean): void {
+    this.store.getState().setImageSelectionMode(enabled);
+  }
+
+  /**
+   * Creates the pending image-region thread (image composer Send): the thread
+   * is created with its first message, then dispatched to the picked target
+   * (default agent resolution when omitted), mirroring the per-thread Send.
+   */
+  async sendPendingNewThread(body: string, target?: BatchTarget): Promise<void> {
+    const pending = this.store.getState().pendingNewThread;
+    if (!pending || body.trim().length === 0) {
+      return;
+    }
+    // On failure createThread notifies and returns null; the pending state is
+    // kept so the composer stays open for a retry.
+    const threadId = await this.createThread(pending.filePath, pending.anchor ?? undefined, body);
+    if (threadId === null) {
+      return;
+    }
+    this.store.getState().clearPendingNewThread();
+    this.store.getState().setSelectedThread(threadId);
+    await this.sendThreadBatch(threadId, target);
+  }
+
   /** Opens a vault-root-relative path referenced by a `vault:` link in a message. */
   openVaultPath(rawPath: string): void {
     const path = decodeURIComponent(rawPath.replace(/^vault:/i, ""));
@@ -1023,6 +1064,23 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     void this.app.workspace.getLeaf(false).openFile(file);
   }
 
+  /**
+   * Resolves a vault-root-relative path to a resource URL for CSS/img use
+   * (image-region card thumbnails). Returns null when the file is missing or
+   * the active adapter cannot serve resource URLs (never throws).
+   */
+  resolveVaultResourcePath(filePath: string): string | null {
+    const file = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(file instanceof TFile)) {
+      return null;
+    }
+    try {
+      return this.app.vault.adapter.getResourcePath(file.path);
+    } catch {
+      return null;
+    }
+  }
+
   async jumpToThread(filePath: string, thread: CommentThread): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(filePath);
     if (!(file instanceof TFile)) {
@@ -1032,11 +1090,15 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
 
     // Same file: scroll in place. Different file: switch to the tab that
     // already shows it, else open a new tab — never replace the current pane.
-    const existingLeaf = this.app.workspace
-      .getLeavesOfType("markdown")
-      .find(
-        (leaf) => leaf.view instanceof MarkdownView && leaf.view.file?.path === filePath,
-      );
+    const existingLeaf =
+      this.app.workspace
+        .getLeavesOfType("markdown")
+        .find(
+          (leaf) => leaf.view instanceof MarkdownView && leaf.view.file?.path === filePath,
+        ) ??
+      // Non-markdown file views (image leaves are not type "markdown"): reuse
+      // the open leaf instead of opening a duplicate tab.
+      this.findLeafShowingFile(filePath);
     if (existingLeaf) {
       await this.app.workspace.setActiveLeaf(existingLeaf, { focus: true });
     } else {
@@ -1752,8 +1814,109 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     }
   }
 
+  /**
+   * Finds any workspace leaf already showing a file, regardless of view type.
+   * Image leaves are not of type "markdown", so jumpToThread must not fall
+   * through to openFile for them (duplicate tab).
+   */
+  private findLeafShowingFile(filePath: string): WorkspaceLeaf | null {
+    const matches: WorkspaceLeaf[] = [];
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view as unknown as { file?: { path?: string } };
+      if (view.file?.path === filePath) {
+        matches.push(leaf);
+      }
+    });
+    return matches[0] ?? null;
+  }
+
+  /**
+   * Mounts/unmounts the image-region overlay for the active raw image leaf.
+   * Driven by file-open/active-leaf-change (via onActiveFileChanged) and
+   * layout-change; the overlay re-resolves itself when its <img> detaches.
+   */
+  private syncImageOverlay(): void {
+    if (typeof document === "undefined") {
+      return;
+    }
+    this.cancelImageOverlayRetry();
+    const file = this.app.workspace.getActiveFile();
+    const filePath = file?.path ?? null;
+    if (filePath === null || !isImageFilePath(filePath)) {
+      this.unmountImageOverlay();
+      return;
+    }
+    const imgEl = this.findImageElForFile(filePath);
+    if (imgEl === null) {
+      this.unmountImageOverlay();
+      // The <img> may not be in the DOM yet (async image render): retry a few
+      // times on short timeouts instead of never mounting the overlay.
+      if (shouldRetryImageOverlaySync(this.imageOverlayRetriesUsed)) {
+        this.imageOverlayRetriesUsed += 1;
+        this.imageOverlayRetryTimer = window.setTimeout(() => {
+          this.imageOverlayRetryTimer = null;
+          this.syncImageOverlay();
+        }, IMAGE_OVERLAY_RETRY_DELAY_MS);
+      }
+      return;
+    }
+    this.imageOverlayRetriesUsed = 0;
+    this.mountImageOverlay(filePath, imgEl);
+  }
+
+  /** Cancels a pending overlay-sync retry timer, if any. */
+  private cancelImageOverlayRetry(): void {
+    const timer = this.imageOverlayRetryTimer;
+    this.imageOverlayRetryTimer = null;
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+  }
+
+  private findImageElForFile(filePath: string): HTMLImageElement | null {
+    const leaf = this.findLeafShowingFile(filePath);
+    const imgEl = leaf?.view.containerEl?.querySelector<HTMLImageElement>("img") ?? null;
+    if (imgEl !== null) {
+      return imgEl;
+    }
+    // Image-viewer leaves may not expose `file`; fall back to the focused
+    // leaf when it is showing the active image file.
+    const activeLeaf = this.app.workspace.activeLeaf;
+    return activeLeaf?.view.containerEl?.querySelector<HTMLImageElement>("img") ?? null;
+  }
+
+  private mountImageOverlay(filePath: string, imgEl: HTMLImageElement): void {
+    if (this.imageOverlayRoot === null) {
+      this.imageOverlayEl = document.createElement("div");
+      this.imageOverlayEl.className = "parley-image-overlay-mount";
+      document.body.appendChild(this.imageOverlayEl);
+      this.imageOverlayRoot = createRoot(this.imageOverlayEl);
+    }
+    this.imageOverlayRoot.render(
+      <ImageRegionOverlay
+        controller={this}
+        filePath={filePath}
+        imgEl={imgEl}
+        onDetached={() => this.syncImageOverlay()}
+      />,
+    );
+  }
+
+  private unmountImageOverlay(): void {
+    this.cancelImageOverlayRetry();
+    const root = this.imageOverlayRoot;
+    const el = this.imageOverlayEl;
+    this.imageOverlayRoot = null;
+    this.imageOverlayEl = null;
+    if (root !== null) {
+      root.unmount();
+      el?.remove();
+    }
+  }
+
   private async onActiveFileChanged(): Promise<void> {
     this.syncFileNoteButtons();
+    this.syncImageOverlay();
     const file = this.app.workspace.getActiveFile();
     const filePath = file?.path ?? null;
     if (filePath !== null && filePath.endsWith(".md")) {
@@ -1763,7 +1926,10 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       this.store.getState().setActiveFilePath(filePath);
     }
 
-    if (filePath === null || !filePath.endsWith(".md")) {
+    // Image files participate too: the overlay reads thread summaries from the
+    // store, and per-file navigation must load them even when the vault-wide
+    // boot snapshot was skipped (scope != vault at startup).
+    if (filePath === null || (!filePath.endsWith(".md") && !isImageFilePath(filePath))) {
       return;
     }
 

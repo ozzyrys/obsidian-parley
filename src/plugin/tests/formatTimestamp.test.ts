@@ -59,7 +59,7 @@ describe("formatAnchorRange & isAnchorUnhealthy", () => {
         w: 10,
         h: 10,
       }),
-    ).toBe("image_region");
+    ).toBe("image");
   });
 
   it("detects drifted and orphaned markdown anchors", () => {
