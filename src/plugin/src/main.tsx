@@ -167,6 +167,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
         getSettings: () => this.currentSettings,
         updateSettings: async (next) => {
           this.currentSettings = next;
+          this.applySidePanelFontSize();
           this.refreshAgentDetection(next.agentPresets);
           await this.saveData(next);
           this.notifyControllerListeners();
@@ -369,6 +370,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       for (const el of document.querySelectorAll("[data-parley-add-file-note]")) {
         el.remove();
       }
+      document.body.style.removeProperty("--parley-thread-font-size");
     }
     // Cleanly detach WebSockets WITHOUT terminating `parley serve` so running PTY sessions survive reloads.
     this.eventSocket?.stop();
@@ -1897,6 +1899,22 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     const preliminary = mergeParleySettings(raw);
     const detection = this.refreshAgentDetection(preliminary.agentPresets);
     this.currentSettings = mergeParleySettings(raw, detection);
+    this.applySidePanelFontSize();
+  }
+
+  /**
+   * Publishes the sidebar thread text size as a CSS variable consumed by
+   * styles.css (.parley-sidebar-root .parley-thread-card). The sidebar-scoped
+   * selector keeps the inline editor cards on their own sizing.
+   */
+  private applySidePanelFontSize(): void {
+    if (typeof document === "undefined") {
+      return;
+    }
+    document.body.style.setProperty(
+      "--parley-thread-font-size",
+      `${this.currentSettings.sidePanelFontSize}px`,
+    );
   }
 
   private getVaultBasePath(): string | null {

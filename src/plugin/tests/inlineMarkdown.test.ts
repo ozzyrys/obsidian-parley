@@ -241,3 +241,114 @@ describe("renderInlineMarkdown — block syntax (headings + lists)", () => {
     expect(renderInlineMarkdown("-- item")).toBe("-- item");
   });
 });
+
+describe("renderInlineMarkdown — emphasis spanning code spans", () => {
+  it("bolds text with a code span inside (agent heading pattern)", () => {
+    expect(renderInlineMarkdown("**2. Home — new `dir/file.md` (skeleton)**")).toBe(
+      "<strong>2. Home — new <code>dir/file.md</code> (skeleton)</strong>",
+    );
+  });
+
+  it("bolds mid-sentence text with a code span inside", () => {
+    expect(renderInlineMarkdown("the **Cradle host `core.md` §3** stays vague")).toBe(
+      "the <strong>Cradle host <code>core.md</code> §3</strong> stays vague",
+    );
+  });
+
+  it("handles multiple code spans inside one bold", () => {
+    expect(renderInlineMarkdown("**a `x` b `y` c**")).toBe(
+      "<strong>a <code>x</code> b <code>y</code> c</strong>",
+    );
+  });
+
+  it("italics text with a code span inside", () => {
+    expect(renderInlineMarkdown("*see `docs/x.md` now*")).toBe(
+      "<em>see <code>docs/x.md</code> now</em>",
+    );
+  });
+
+  it("bolds with a code span inside a list item", () => {
+    expect(renderInlineMarkdown("- **Why:** see `a.md`")).toBe(
+      "<ul><li><strong>Why:</strong> see <code>a.md</code></li></ul>",
+    );
+  });
+
+  it("keeps emphasis markers literal inside code spans", () => {
+    expect(renderInlineMarkdown("`**not bold**` and `x`")).toBe(
+      "<code>**not bold**</code> and <code>x</code>",
+    );
+  });
+
+  it("keeps a code sentinel inside a link URL literal (no broken href)", () => {
+    expect(renderInlineMarkdown("[x](https://e.com/`f`)")).toBe(
+      "[x](https://e.com/<code>f</code>)",
+    );
+  });
+
+  it("restores code spans inside bold link labels", () => {
+    expect(renderInlineMarkdown("**[see `a.md`](https://e.com)**")).toBe(
+      '<strong><a href="https://e.com" target="_blank" rel="noopener noreferrer">see <code>a.md</code></a></strong>',
+    );
+  });
+});
+
+describe("renderInlineMarkdown — pipe tables", () => {
+  it("renders a GFM table with header, delimiter, and body rows", () => {
+    const src = ["| a | b |", "| --- | --- |", "| 1 | 2 |"].join("\n");
+    expect(renderInlineMarkdown(src)).toBe(
+      '<div class="parley-table-wrap"><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></div>',
+    );
+  });
+
+  it("applies column alignment from the delimiter row", () => {
+    const src = ["| l | c | r |", "| :-- | :-: | --: |", "| 1 | 2 | 3 |"].join("\n");
+    expect(renderInlineMarkdown(src)).toContain('<th style="text-align: left">l</th>');
+    expect(renderInlineMarkdown(src)).toContain('<th style="text-align: center">c</th>');
+    expect(renderInlineMarkdown(src)).toContain('<th style="text-align: right">r</th>');
+  });
+
+  it("renders inline markdown inside cells", () => {
+    const src = ["| h |", "| --- |", "| **b** `c` |"].join("\n");
+    expect(renderInlineMarkdown(src)).toContain("<td><strong>b</strong> <code>c</code></td>");
+  });
+
+  it("pads short rows and truncates long rows to the header column count", () => {
+    const src = ["| a | b | c |", "| --- | --- | --- |", "| 1 |", "| 1 | 2 | 3 | 4 |"].join("\n");
+    expect(renderInlineMarkdown(src)).toContain("<tr><td>1</td><td></td><td></td></tr>");
+    expect(renderInlineMarkdown(src)).toContain("<tr><td>1</td><td>2</td><td>3</td></tr>");
+  });
+
+  it("unescapes escaped pipes inside cells", () => {
+    const src = ["| a |", "| --- |", "| x \\| y |"].join("\n");
+    expect(renderInlineMarkdown(src)).toContain("<td>x | y</td>");
+  });
+
+  it("keeps pipe prose without a delimiter row literal", () => {
+    expect(renderInlineMarkdown("a | b\nc | d")).toBe("a | b\nc | d");
+  });
+
+  it("ends the table at a blank line and resumes normal rendering", () => {
+    const src = ["| a |", "| --- |", "| 1 |", "", "para"].join("\n");
+    const html = renderInlineMarkdown(src);
+    expect(html).toContain("<td>1</td>");
+    expect(html.endsWith("para")).toBe(true);
+  });
+
+  it("renders a header-only table without a tbody", () => {
+    expect(renderInlineMarkdown("| a | b |\n| --- | --- |")).toBe(
+      '<div class="parley-table-wrap"><table><thead><tr><th>a</th><th>b</th></tr></thead></table></div>',
+    );
+  });
+
+  it("renders the real agent world-parameters table shape", () => {
+    const src = [
+      "| Parameter | Value | Status | Directional notes |",
+      "|---|---|---|---|",
+      "| Stellar system configuration | _TBD_ | open | Binary star system → more solar energy |",
+    ].join("\n");
+    const html = renderInlineMarkdown(src);
+    expect(html).toContain("<th>Parameter</th>");
+    expect(html).toContain("<td><em>TBD</em></td>");
+    expect(html).toContain("<td>open</td>");
+  });
+});

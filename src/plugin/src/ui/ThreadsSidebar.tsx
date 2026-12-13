@@ -13,6 +13,7 @@ import {
 import { ReviewBatchBar } from "./ReviewBatchBar";
 import { ThreadCard } from "./ThreadCard";
 import { NewThreadComposer } from "./NewThreadComposer";
+import { RefreshIcon } from "./icons";
 
 export type BatchTarget =
   | { kind: "existing"; sessionId: string }
@@ -93,6 +94,11 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
   const [refreshing, setRefreshing] = useState(false);
 
+  const runRefresh = () => {
+    setRefreshing(true);
+    void controller.refreshAllThreads().finally(() => setRefreshing(false));
+  };
+
   const filtered = useMemo(
     () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, showResolved }),
     [summaries, sidebarScope, activeFilePath, statusFilter, showResolved],
@@ -115,15 +121,13 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
         )}
         <button
           type="button"
-          className="parley-sidebar-refresh"
+          className={`parley-sidebar-refresh${refreshing ? " is-refreshing" : ""}`}
           disabled={refreshing}
           title="Load all threads across the vault"
-          onClick={() => {
-            setRefreshing(true);
-            void controller.refreshAllThreads().finally(() => setRefreshing(false));
-          }}
+          aria-label="Refresh threads"
+          onClick={runRefresh}
         >
-          {refreshing ? "Refreshing…" : "Refresh"}
+          <RefreshIcon />
         </button>
       </div>
 
@@ -157,7 +161,17 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
                 key={option.value}
                 type="button"
                 className={`parley-scope-btn${sidebarScope === option.value ? " is-active" : ""}`}
-                onClick={() => controller.store.getState().setSidebarScope(option.value)}
+                onClick={() => {
+                  const previous = sidebarScope;
+                  controller.store.getState().setSidebarScope(option.value);
+                  // Entering the vault scope eagerly re-syncs: on a fresh
+                  // boot the store only holds lazily loaded per-file threads,
+                  // so the vault view would otherwise show stale/empty until
+                  // the manual Refresh is pressed.
+                  if (option.value === "vault" && previous !== "vault") {
+                    runRefresh();
+                  }
+                }}
               >
                 {option.label}
               </button>

@@ -581,8 +581,10 @@ button.parley-sidebar-refresh {
   height: auto;
   border: 1px solid var(--background-modifier-border);
   border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 0.82em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
   color: var(--text-muted);
   cursor: pointer;
   background-color: transparent;
@@ -597,6 +599,16 @@ button.parley-sidebar-refresh:hover:not(:disabled) {
 button.parley-sidebar-refresh:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+.parley-sidebar-refresh.is-refreshing svg {
+  animation: parley-refresh-spin 0.9s linear infinite;
+}
+
+@keyframes parley-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .parley-sidebar-toolbar {
@@ -718,6 +730,14 @@ button.parley-pill.is-active {
   text-align: center;
   color: var(--text-muted);
   font-size: 0.9em;
+}
+
+/* User setting (Appearance → Sidebar thread text size): the plugin publishes
+   --parley-thread-font-size on <body>. Scoped to the sidebar root so the
+   inline editor cards keep their own sizing; fallback keeps the pre-setting look. */
+.parley-sidebar-root .parley-thread-card,
+.parley-sidebar-root .parley-threads-empty {
+  font-size: var(--parley-thread-font-size, var(--font-ui-small));
 }
 
 .parley-thread-card {
@@ -929,6 +949,22 @@ button.parley-btn.parley-pending-action-btn {
   font-size: 0.92em;
 }
 
+/* Role-tinted bubbles so user vs agent posts stop blending into one wall of
+   text; consecutive posts by the same role share a tint and read as one turn.
+   Drafts keep their own dashed-bubble treatment, hence :not(.is-draft). */
+.parley-message:not(.is-draft) {
+  padding: 6px 9px;
+  border-radius: 6px;
+}
+
+.parley-message.is-user:not(.is-draft) {
+  background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+}
+
+.parley-message.is-agent:not(.is-draft) {
+  background: color-mix(in srgb, var(--text-normal) 6%, transparent);
+}
+
 .parley-message-header {
   display: flex;
   align-items: baseline;
@@ -995,6 +1031,36 @@ button.parley-btn.parley-pending-action-btn {
 
 .parley-message-body li {
   margin: 0.1em 0;
+}
+
+/* Pipe tables (GFM subset) — wrap scrolls horizontally so wide tables don't blow out
+   narrow sidebar cards; cells wrap at word boundaries before splitting words. */
+.parley-message-body .parley-table-wrap {
+  overflow-x: auto;
+  margin: 0.3em 0;
+}
+
+.parley-message-body table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+
+.parley-message-body th,
+.parley-message-body td {
+  border: 1px solid var(--background-modifier-border);
+  padding: 3px 7px;
+  /* Floor so wide tables scroll horizontally (wrap overflow-x) instead of
+     auto-layout crushing columns below word width into mid-word fragments. */
+  min-width: 10ch;
+  white-space: normal;
+  overflow-wrap: break-word;
+  vertical-align: top;
+  text-align: left;
+}
+
+.parley-message-body th {
+  font-weight: var(--font-semibold, 600);
+  background-color: var(--background-secondary);
 }
 
 .parley-thread-reply {

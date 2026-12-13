@@ -7,6 +7,9 @@ import {
 } from "../src/agentDetection";
 import {
   BUILTIN_AGENT_PRESETS,
+  DEFAULT_SIDE_PANEL_FONT_SIZE,
+  SIDE_PANEL_FONT_SIZE_MAX,
+  SIDE_PANEL_FONT_SIZE_MIN,
   getEnabledPresets,
   mergeParleySettings,
   pickDefaultPresetId,
@@ -230,5 +233,32 @@ describe("mergeParleySettings & agent presets", () => {
     };
 
     expect(pickDefaultPresetId(presets, detection)).toBe("shell");
+  });
+});
+
+describe("sidePanelFontSize (appearance)", () => {
+  it("falls back to the default when missing or not a finite number", () => {
+    expect(mergeParleySettings({}).sidePanelFontSize).toBe(DEFAULT_SIDE_PANEL_FONT_SIZE);
+    expect(mergeParleySettings(null).sidePanelFontSize).toBe(DEFAULT_SIDE_PANEL_FONT_SIZE);
+    expect(mergeParleySettings({ sidePanelFontSize: "big" }).sidePanelFontSize).toBe(
+      DEFAULT_SIDE_PANEL_FONT_SIZE,
+    );
+    expect(mergeParleySettings({ sidePanelFontSize: Number.NaN }).sidePanelFontSize).toBe(
+      DEFAULT_SIDE_PANEL_FONT_SIZE,
+    );
+  });
+
+  it("clamps out-of-range and fractional values", () => {
+    expect(mergeParleySettings({ sidePanelFontSize: 4 }).sidePanelFontSize).toBe(
+      SIDE_PANEL_FONT_SIZE_MIN,
+    );
+    expect(mergeParleySettings({ sidePanelFontSize: 99 }).sidePanelFontSize).toBe(
+      SIDE_PANEL_FONT_SIZE_MAX,
+    );
+    expect(mergeParleySettings({ sidePanelFontSize: 13.6 }).sidePanelFontSize).toBe(14);
+  });
+
+  it("preserves a valid configured value", () => {
+    expect(mergeParleySettings({ sidePanelFontSize: 17 }).sidePanelFontSize).toBe(17);
   });
 });

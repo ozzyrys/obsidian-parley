@@ -14,9 +14,22 @@ export interface AgentPreset {
   readonly enabled: boolean;
 }
 
+/** Appearance: sidebar thread text size, in px (consumed as --parley-thread-font-size in styles.css). */
+export const SIDE_PANEL_FONT_SIZE_MIN = 11;
+export const SIDE_PANEL_FONT_SIZE_MAX = 20;
+export const DEFAULT_SIDE_PANEL_FONT_SIZE = 15;
+
+export function clampSidePanelFontSize(value: number): number {
+  return Math.min(
+    SIDE_PANEL_FONT_SIZE_MAX,
+    Math.max(SIDE_PANEL_FONT_SIZE_MIN, Math.round(value)),
+  );
+}
+
 export interface ParleyPluginSettings {
   readonly daemonBinaryPath: string;
   readonly autoSubmitBatch: boolean;
+  readonly sidePanelFontSize: number;
   readonly defaultPresetId: string;
   readonly agentPresets: readonly AgentPreset[];
 }
@@ -76,6 +89,7 @@ export const BUILTIN_AGENT_PRESETS: readonly AgentPreset[] = [
 export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   daemonBinaryPath: "",
   autoSubmitBatch: true,
+  sidePanelFontSize: DEFAULT_SIDE_PANEL_FONT_SIZE,
   defaultPresetId: "shell",
   agentPresets: BUILTIN_AGENT_PRESETS,
 };
@@ -136,6 +150,13 @@ export function mergeParleySettings(
     "autoSubmitBatch" in raw && typeof raw.autoSubmitBatch === "boolean"
       ? raw.autoSubmitBatch
       : true;
+  const sidePanelFontSize =
+    "sidePanelFontSize" in raw &&
+    typeof raw.sidePanelFontSize === "number" &&
+    Number.isFinite(raw.sidePanelFontSize)
+      ? clampSidePanelFontSize(raw.sidePanelFontSize)
+      : DEFAULT_PARLEY_SETTINGS.sidePanelFontSize;
+
   const rawDefaultPresetId =
     "defaultPresetId" in raw &&
     typeof raw.defaultPresetId === "string" &&
@@ -211,6 +232,7 @@ export function mergeParleySettings(
   return {
     daemonBinaryPath,
     autoSubmitBatch,
+    sidePanelFontSize,
     defaultPresetId: resolvedDefaultId,
     agentPresets: allPresets,
   };

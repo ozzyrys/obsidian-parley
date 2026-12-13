@@ -3,17 +3,21 @@
  * block-level extension same day). Applied to agent AND user messages alike — the renderer
  * is role-agnostic by construction.
  *
- * Block level: `#`–`######` headings, `- `/`* ` bullet lists, `N. ` numbered lists —
- * consecutive matching lines group into one list element.
+ * Block level: `#`–`######` headings, `- `/`* ` bullet lists, `N. ` numbered lists, and
+ * GFM-style pipe tables (header row + `:---:` delimiter row required; alignment from the
+ * delimiter; `\|` escapes inside cells; short/long body rows padded/truncated to the
+ * header column count) — consecutive matching lines group into one element.
  * Inline level: `code spans`, **bold**, __bold__, *italic*, _italic_, [text](url) with
  * http(s)/mailto URLs only.
  *
  * Security: everything is HTML-escaped before any tag is emitted, so message output can
  * never inject raw HTML (XSS-safe without a sanitizer). Fenced code blocks are unsupported;
  * backticks pair within one line only (unpaired ones stay literal), so multi-line `code`
- * spans degrade to literal text rather than breaking list/heading structure. Input line
- * endings are normalized (CRLF/CR → LF) before block detection; indented bullets and
- * `N)`-style items stay literal (minimal subset).
+ * spans degrade to literal text rather than breaking list/heading structure. Code spans are
+ * parked in sentinels before the emphasis passes run, so emphasis can span them (**bold with
+ * `code` inside**) while code content stays verbatim. Input line endings are normalized
+ * (CRLF/CR → LF) before block detection; indented bullets and `N)`-style items stay literal
+ * (minimal subset).
  */
 
 const HTML_ESCAPE: Readonly<Record<string, string>> = {
@@ -33,10 +37,16 @@ const LINK_RE = /\[([^\]\n]+)\]\(([^()\s]+)\)/g;
 
 // Private-use-area sentinels: inert to the emphasis passes (no * or _), unique per link.
 const PLACEHOLDER = (index: number) => `\uE000L${index}\uE000`;
+// Code-span sentinels (\uE001 range, neutralized on input): inert to emphasis, so bold/italic
+// can span across code spans without fragmenting on backticks.
+const CODE_PLACEHOLDER = (index: number) => `\uE001C${index}\uE001`;
 
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const BULLET_RE = /^[-*]\s+(.*)$/;
 const NUMBERED_RE = /^\d+\.\s+(.*)$/;
+
+// Pipe-table delimiter cells: one or more dashes with optional alignment colons.
+const TABLE_DELIM_CELL_RE = /^:?-+:?$/;
 
 /** Render a message body to safe HTML using the supported block + inline subset. */
 export function renderInlineMarkdown(source: string): string {
@@ -78,6 +88,26 @@ export function renderInlineMarkdown(source: string): string {
       out.push(`<ol>${items.join("")}</ol>`);
       continue;
     }
+    // GFM-style pipe table: header row, delimiter row (`:---:`), then body rows.
+    // Prose with stray pipes stays literal — the delimiter row is the trigger.
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      lines[i + 1]!.includes("|") &&
+      isTableDelimiter(lines[i + 1]!)
+    ) {
+      const headerCells = splitTableCells(line);
+      const alignments = parseTableAlignments(lines[i + 1]!);
+      const colCount = Math.max(headerCells.length, alignments.length);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i]!.includes("|")) {
+        bodyRows.push(splitTableCells(lines[i]!));
+        i++;
+      }
+      out.push(renderTable(headerCells, alignments, bodyRows, colCount));
+      continue;
+    }
     out.push(renderInline(line));
     i++;
   }
@@ -86,27 +116,39 @@ export function renderInlineMarkdown(source: string): string {
 
 /** Inline pipeline for one line (or heading/list-item content): code spans, links, emphasis. */
 function renderInline(text: string): string {
-  const out: string[] = [];
+  // Neutralize input that collides with the code sentinels (PUA chars pass escapeHtml untouched).
+  const src = text.replace(/\uE001/g, "\uFFFD");
+  // Code spans are extracted first and parked in sentinels (same idea as the link placeholders
+  // in renderEmphasis) so the emphasis passes run over the whole line and can span across code
+  // spans — **bold with `code` inside** — instead of fragmenting on every backtick pair.
+  const codes: string[] = [];
+  let plain = "";
   let i = 0;
   for (;;) {
-    const open = text.indexOf("`", i);
+    const open = src.indexOf("`", i);
     if (open === -1) {
-      out.push(renderEmphasis(escapeHtml(text.slice(i))));
-      return out.join("");
+      plain += src.slice(i);
+      break;
     }
-    const close = text.indexOf("`", open + 1);
+    const close = src.indexOf("`", open + 1);
     if (close === -1) {
-      // Unpaired backtick: keep it as a literal character; parsing continues for the rest.
-      out.push(renderEmphasis(escapeHtml(text.slice(i))));
-      return out.join("");
+      // Unpaired backtick: keep it as a literal character; parsing ends for the rest.
+      plain += src.slice(i);
+      break;
     }
-    if (open > i) {
-      out.push(renderEmphasis(escapeHtml(text.slice(i, open))));
-    }
-    // Code span content is verbatim (escaped) — no markdown inside.
-    out.push(`<code>${escapeHtml(text.slice(open + 1, close))}</code>`);
+    plain += src.slice(i, open);
+    codes.push(src.slice(open + 1, close));
+    plain += CODE_PLACEHOLDER(codes.length - 1);
     i = close + 1;
   }
+  return restoreCodeSpans(renderEmphasis(escapeHtml(plain)), codes);
+}
+
+/** Swap code sentinels back for escaped <code> elements (content stays verbatim). */
+function restoreCodeSpans(html: string, codes: readonly string[]): string {
+  return html.replace(/\uE001C(\d+)\uE001/g, (_, n: string) =>
+    `<code>${escapeHtml(codes[Number(n)] ?? "")}</code>`,
+  );
 }
 
 /** Apply link + emphasis passes to an already-HTML-escaped segment. */
@@ -118,8 +160,8 @@ function renderEmphasis(segment: string): string {
   // re-interpreted; the label gets its own emphasis pass (no nested links).
   const links: string[] = [];
   s = s.replace(LINK_RE, (match, label: string, url: string) => {
-    if (!SAFE_URL.test(url)) {
-      return match; // unknown/unsafe scheme → keep as literal text
+    if (!SAFE_URL.test(url) || url.includes("\uE001")) {
+      return match; // unknown/unsafe scheme, or a code sentinel inside the URL → keep as literal text
     }
     links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${applyEmphasis(label)}</a>`);
     return PLACEHOLDER(links.length - 1);
@@ -142,4 +184,57 @@ function applyEmphasis(text: string): string {
   s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   s = s.replace(/(?<!\w)_([^_\n]+)_(?!\w)/g, "<em>$1</em>");
   return s;
+}
+
+/** A delimiter row is one or more `:---:` cells and nothing else. */
+function isTableDelimiter(line: string): boolean {
+  const cells = splitTableCells(line);
+  return cells.length > 0 && cells.every((c) => TABLE_DELIM_CELL_RE.test(c));
+}
+
+/**
+ * Split a pipe-table row into trimmed cells: drop the optional edge pipes, split on
+ * unescaped `|`, then unescape `\|` so cell content can keep literal pipes.
+ */
+function splitTableCells(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+/** Per-column text alignment from the delimiter row (`:---` left, `---:` right, `:---:` center). */
+function parseTableAlignments(delimLine: string): (string | null)[] {
+  return splitTableCells(delimLine).map((cell) => {
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    if (left) return "left";
+    return null;
+  });
+}
+
+/**
+ * Build the table HTML. Body rows are padded with empty cells or truncated to the header
+ * column count (GFM behavior); every cell goes through the inline pipeline.
+ */
+function renderTable(
+  header: readonly string[],
+  alignments: readonly (string | null)[],
+  bodyRows: readonly (readonly string[])[],
+  colCount: number,
+): string {
+  const rowHtml = (cells: readonly string[], tag: string): string =>
+    Array.from({ length: colCount }, (_, col) => {
+      const align = alignments[col];
+      const style = align ? ` style="text-align: ${align}"` : "";
+      return `<${tag}${style}>${renderInline(cells[col] ?? "")}</${tag}>`;
+    }).join("");
+  const thead = `<thead><tr>${rowHtml(header, "th")}</tr></thead>`;
+  const tbody =
+    bodyRows.length > 0
+      ? `<tbody>${bodyRows.map((r) => `<tr>${rowHtml(r, "td")}</tr>`).join("")}</tbody>`
+      : "";
+  return `<div class="parley-table-wrap"><table>${thead}${tbody}</table></div>`;
 }

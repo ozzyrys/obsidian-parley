@@ -11,6 +11,10 @@ import type { SkillInstallStatusDto } from "./protocol";
 import {
   BUILTIN_AGENT_PRESETS,
   DEFAULT_PARLEY_SETTINGS,
+  DEFAULT_SIDE_PANEL_FONT_SIZE,
+  SIDE_PANEL_FONT_SIZE_MAX,
+  SIDE_PANEL_FONT_SIZE_MIN,
+  clampSidePanelFontSize,
   getEnabledPresets,
   mergeParleySettings,
   pickDefaultPresetId,
@@ -22,6 +26,10 @@ import {
 export {
   BUILTIN_AGENT_PRESETS,
   DEFAULT_PARLEY_SETTINGS,
+  DEFAULT_SIDE_PANEL_FONT_SIZE,
+  SIDE_PANEL_FONT_SIZE_MAX,
+  SIDE_PANEL_FONT_SIZE_MIN,
+  clampSidePanelFontSize,
   getEnabledPresets,
   mergeParleySettings,
   pickDefaultPresetId,
@@ -378,6 +386,37 @@ export class ParleySettingTab extends PluginSettingTab {
             this.display();
           }),
       );
+
+    new Setting(containerEl).setName("Appearance").setHeading();
+
+    new Setting(containerEl)
+      .setName("Sidebar thread text size")
+      .setDesc(
+        `Font size in pixels for thread text in the Parley Threads side panel (range ${SIDE_PANEL_FONT_SIZE_MIN}–${SIDE_PANEL_FONT_SIZE_MAX}, default ${DEFAULT_SIDE_PANEL_FONT_SIZE}).`,
+      )
+      .addText((text) => {
+        const initial = String(this.host.getSettings().sidePanelFontSize);
+        text.inputEl.type = "number";
+        text.inputEl.min = String(SIDE_PANEL_FONT_SIZE_MIN);
+        text.inputEl.max = String(SIDE_PANEL_FONT_SIZE_MAX);
+        text.inputEl.step = "1";
+        text.setValue(initial);
+        bindTextCommit(text, initial, async (pending) => {
+          const parsed = Number.parseInt(pending.trim(), 10);
+          if (!Number.isFinite(parsed)) {
+            return;
+          }
+          const clamped = clampSidePanelFontSize(parsed);
+          const latest = this.host.getSettings();
+          if (latest.sidePanelFontSize === clamped) {
+            return;
+          }
+          await this.host.updateSettings({
+            ...latest,
+            sidePanelFontSize: clamped,
+          });
+        });
+      });
 
     new Setting(containerEl)
       .setName("Vault Agent Skill")
