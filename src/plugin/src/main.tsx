@@ -1025,7 +1025,18 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
 
-    await this.app.workspace.getLeaf(false).openFile(file);
+    // Same file: scroll in place. Different file: switch to the tab that
+    // already shows it, else open a new tab — never replace the current pane.
+    const existingLeaf = this.app.workspace
+      .getLeavesOfType("markdown")
+      .find(
+        (leaf) => leaf.view instanceof MarkdownView && leaf.view.file?.path === filePath,
+      );
+    if (existingLeaf) {
+      await this.app.workspace.setActiveLeaf(existingLeaf, { focus: true });
+    } else {
+      await this.app.workspace.getLeaf("tab").openFile(file);
+    }
     this.store.getState().setSelectedThread(thread.id);
 
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);

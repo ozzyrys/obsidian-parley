@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Notice, type App, type PluginManifest } from "obsidian";
+import { MarkdownView, Notice, type App, type PluginManifest } from "obsidian";
 // The real obsidian.d.ts declares no TFile constructor; use the mock's typed
 // class directly. The vitest alias resolves "obsidian" to this same module,
 // so instance identity matches what main.tsx's `instanceof TFile` sees.
@@ -759,11 +759,15 @@ describe("jumpToThread anchor navigation", () => {
     editor: EditorMock,
     file: TFile | null,
     openFile: (...args: unknown[]) => Promise<unknown>,
+    leaves: readonly unknown[] = [],
+    setActiveLeaf: (...args: unknown[]) => Promise<unknown> = async () => {},
   ) {
     const app = {
       vault: { getAbstractFileByPath: (p: string) => (p === filePath ? file : null) },
       workspace: {
         getLeaf: () => ({ openFile }),
+        getLeavesOfType: () => leaves,
+        setActiveLeaf,
         getActiveViewOfType: () => ({ editor }),
       },
     } as unknown as App;
@@ -807,6 +811,30 @@ describe("jumpToThread anchor navigation", () => {
       expect(plugin.store.getState().selectedThreadId).toBe("thr_a");
       expect(editor.setCursor).not.toHaveBeenCalled();
       expect(editor.scrollIntoView).not.toHaveBeenCalled();
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("switches to the existing tab instead of replacing the current one", async () => {
+    const editor = makeEditor();
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const setActiveLeaf = vi.fn().mockResolvedValue(undefined);
+    const view = Object.assign(new MarkdownView({} as never), {
+      file: new TFile(filePath),
+    });
+    const plugin = makePlugin(
+      editor,
+      new TFile(filePath),
+      openFile,
+      [{ view }],
+      setActiveLeaf,
+    );
+    try {
+      await plugin.jumpToThread(filePath, threadWithAnchor(textAnchor(5, 7)));
+      expect(setActiveLeaf).toHaveBeenCalledTimes(1);
+      expect(openFile).not.toHaveBeenCalled();
+      expect(editor.setCursor).toHaveBeenCalledWith({ line: 4, ch: 0 });
     } finally {
       plugin.onunload();
     }
