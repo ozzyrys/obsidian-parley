@@ -954,6 +954,32 @@ describe("parley CM6 pending-thread composer", () => {
     expect(widgetRanges(state.field(anchorField).deco, 10)).toEqual([]);
   });
 
+  it("decorates the pending anchor range with the attached-thread tint", () => {
+    const { extension, anchorField } = createParleyCm6Extension({
+      onSelectThread: () => {},
+      onAcceptSuggestion: () => {},
+      onRejectSuggestion: () => {},
+      onBufferChanged: () => {},
+      inlineCardController: makeComposerController(),
+    });
+    const state = pushPending(EditorState.create({ doc: "0123456789", extensions: [extension] }), {
+      filePath: "notes/a.md",
+      anchor,
+      quote: "34567",
+      location: "inline",
+    });
+
+    let sawAttachedMark = false;
+    state.field(anchorField).deco.between(3, 8, (_from, _to, value) => {
+      const spec = value.spec as { class?: string };
+      if (spec.class === "parley-cm-anchor-attached") {
+        sawAttachedMark = true;
+      }
+    });
+
+    expect(sawAttachedMark).toBe(true);
+  });
+
   it("renders no composer for a pending thread from another file", () => {
     const { extension, anchorField } = createParleyCm6Extension({
       onSelectThread: () => {},

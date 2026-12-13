@@ -388,8 +388,10 @@ class NewThreadComposerWidget extends WidgetType {
 
     this.reactRoot = createRoot(container);
     this.reactRoot.render(
+      // Inline host: the anchored text sits directly above in the editor, so the
+      // composer does not repeat the quote (the sidebar card keeps it for context).
       <NewThreadComposer
-        quote={this.pending.quote}
+        quote={null}
         onSave={(body) => this.controller.savePendingNewThread(body)}
         onCancel={() => this.controller.cancelPendingNewThread()}
       />,
@@ -538,6 +540,11 @@ function buildDecorationSet(
       const from = Math.min(Math.max(0, pending.anchor.start_offset), docLength);
       const to = Math.min(Math.max(from, pending.anchor.end_offset), docLength);
       if (from < to) {
+        // Same tint as attached threads: while the composer is open the pending
+        // anchor reads as an anchored range, not plain text.
+        decorations.push(
+          Decoration.mark({ class: "parley-cm-anchor-attached" }).range(from, to),
+        );
         // Same placement as the open thread card: its own line below the anchor.
         const lineEnd = state.doc.lineAt(to).to;
         decorations.push(
