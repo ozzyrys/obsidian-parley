@@ -136,9 +136,13 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
     private readonly string instanceId = Guid.NewGuid().ToString("N");
 
     private int activeWsCount;
+    private int uiWsCount;
     private volatile bool disposed;
 
     public int ActiveWebSocketCount => Volatile.Read(ref activeWsCount);
+
+    /// <summary>Number of open /v1/events connections tagged client=ui (Obsidian plugin).</summary>
+    public int UiClientCount => Volatile.Read(ref uiWsCount);
 
     public void Publish(string vaultId, string eventName, string? filePath = null, string? threadId = null, string? batchId = null, byte[]? payload = null)
     {
@@ -151,9 +155,16 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
         stream.Publish(eventName, filePath, threadId, batchId, payload);
     }
 
-    public async Task HandleWebSocketAsync(WebSocket webSocket, string vaultId, long? sinceSeq, CancellationToken cancellationToken)
+    public async Task HandleWebSocketAsync(WebSocket webSocket, string vaultId, long? sinceSeq, bool isUiClient, CancellationToken cancellationToken, Action? onUiClientRegistered = null)
     {
         Interlocked.Increment(ref activeWsCount);
+
+        if (isUiClient)
+        {
+            Interlocked.Increment(ref uiWsCount);
+            onUiClientRegistered?.Invoke();
+        }
+
         var stream = streams.GetOrAdd(vaultId, static id => new(id));
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -238,6 +249,11 @@ public sealed class DomainEventHub : IDomainEventSink, IAsyncDisposable
             stream.Unsubscribe(subscriberId);
             outbound.Writer.TryComplete();
             Interlocked.Decrement(ref activeWsCount);
+
+            if (isUiClient)
+            {
+                Interlocked.Decrement(ref uiWsCount);
+            }
         }
     }
 

@@ -14,5 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\daemon\Parley.Core\Parley.Core.csproj" />
     <ProjectReference Include="..\..\src\daemon\Parley.Pty\Parley.Pty.csproj" />
+    <ProjectReference Include="..\..\src\daemon\Parley.Server\Parley.Server.csproj" />
   </ItemGroup>
 </Project>

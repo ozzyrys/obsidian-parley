@@ -330,6 +330,33 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
         return list;
     }
 
+    public async Task<int> CountPendingAgentThreadsAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+
+        var registry = await store.ReadVaultRegistryAsync(cancellationToken).ConfigureAwait(false);
+
+        var count = 0;
+
+        foreach (var vault in registry.Vaults)
+        {
+            var docs = await store.ReadAllVaultDocumentsAsync(vault, cancellationToken).ConfigureAwait(false);
+
+            foreach (var doc in docs)
+            {
+                foreach (var thread in doc.Threads)
+                {
+                    if (thread.PendingState == PendingState.PendingAgent)
+                    {
+                        count++;
+                    }
+                }
+            }
+        }
+
+        return count;
+    }
+
     public async Task<ThreadSummaryDto?> GetThreadByIdAsync(string vaultId, string threadId, int? contextLines = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);

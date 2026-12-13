@@ -26,8 +26,31 @@ export function clampSidePanelFontSize(value: number): number {
   );
 }
 
+/**
+ * How `parley serve` decides to stop itself when the Obsidian UI disconnects:
+ * - "kill": stop as soon as the UI client is gone.
+ * - "drain" (default): stay alive while in-flight agent work exists, then stop
+ *   after the idle timeout (hard-capped after UI absence).
+ * - "persistent": keep running regardless of UI presence.
+ */
+export type DaemonLifecycle = "kill" | "drain" | "persistent";
+
+export const DAEMON_LIFECYCLE_VALUES: readonly DaemonLifecycle[] = ["kill", "drain", "persistent"];
+export const DEFAULT_DAEMON_LIFECYCLE: DaemonLifecycle = "drain";
+
+export function parseDaemonLifecycle(value: unknown): DaemonLifecycle {
+  if (
+    typeof value === "string" &&
+    (DAEMON_LIFECYCLE_VALUES as readonly string[]).includes(value)
+  ) {
+    return value as DaemonLifecycle;
+  }
+  return DEFAULT_DAEMON_LIFECYCLE;
+}
+
 export interface ParleyPluginSettings {
   readonly daemonBinaryPath: string;
+  readonly daemonLifecycle: DaemonLifecycle;
   readonly autoSubmitBatch: boolean;
   readonly sidePanelFontSize: number;
   readonly defaultPresetId: string;
@@ -88,6 +111,7 @@ export const BUILTIN_AGENT_PRESETS: readonly AgentPreset[] = [
 
 export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   daemonBinaryPath: "",
+  daemonLifecycle: DEFAULT_DAEMON_LIFECYCLE,
   autoSubmitBatch: true,
   sidePanelFontSize: DEFAULT_SIDE_PANEL_FONT_SIZE,
   defaultPresetId: "shell",
@@ -146,6 +170,9 @@ export function mergeParleySettings(
     "daemonBinaryPath" in raw && typeof raw.daemonBinaryPath === "string"
       ? raw.daemonBinaryPath
       : "";
+  const daemonLifecycle = parseDaemonLifecycle(
+    "daemonLifecycle" in raw ? raw.daemonLifecycle : undefined,
+  );
   const autoSubmitBatch =
     "autoSubmitBatch" in raw && typeof raw.autoSubmitBatch === "boolean"
       ? raw.autoSubmitBatch
@@ -231,6 +258,7 @@ export function mergeParleySettings(
 
   return {
     daemonBinaryPath,
+    daemonLifecycle,
     autoSubmitBatch,
     sidePanelFontSize,
     defaultPresetId: resolvedDefaultId,

@@ -173,11 +173,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       new ParleySettingTab(this.app, this, {
         getSettings: () => this.currentSettings,
         updateSettings: async (next) => {
-          this.currentSettings = next;
-          this.applySidePanelFontSize();
-          this.refreshAgentDetection(next.agentPresets);
-          await this.saveData(next);
-          this.notifyControllerListeners();
+          await this.applySettingsUpdate(next);
         },
         getAgentDetection: () => this.agentDetection,
         redetectAgents: () => this.refreshAgentDetection(),
@@ -510,6 +506,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       const client = await ParleyDaemonClient.ensureRunning({
         binaryPath,
         appDataRoot: resolveVaultAppDataRoot(vaultBasePath),
+        lifecycle: this.currentSettings.daemonLifecycle,
       });
       if (!isCurrent()) {
         return;
@@ -550,7 +547,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       initialSinceSeq: this.store.getState().lastEventSeq,
       initialInstanceId: this.lastDaemonInstanceId,
       expectedVaultId: vaultId,
-      buildUrl: (sinceSeq) => client.buildEventsWsUrl(vaultId, sinceSeq),
+      buildUrl: (sinceSeq) => client.buildEventsWsUrl(vaultId, sinceSeq, this.currentSettings.daemonLifecycle),
       getProtocols: () => client.wsProtocols,
       onConnectionChange: (connected) => {
         if (!isCurrent()) {
@@ -661,6 +658,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
         const escalationVaultBasePath = this.getVaultBasePath();
         refreshed = await ParleyDaemonClient.ensureRunning({
           binaryPath: this.detectDaemonBinaryPath(),
+          lifecycle: this.currentSettings.daemonLifecycle,
           ...(escalationVaultBasePath !== null && {
             appDataRoot: resolveVaultAppDataRoot(escalationVaultBasePath),
           }),
@@ -1994,6 +1992,34 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       "--parley-thread-font-size",
       `${this.currentSettings.sidePanelFontSize}px`,
     );
+  }
+
+  /**
+   * Applies a settings-tab update live: persists it, re-derives dependent state,
+   * and re-dials the event socket when the daemon lifecycle changed so the
+   * running daemon adopts the new mode without a restart (the spawn-time
+   * `--lifecycle` flag only seeds a freshly spawned daemon).
+   */
+  private async applySettingsUpdate(next: ParleyPluginSettings): Promise<void> {
+    const previousLifecycle = this.currentSettings.daemonLifecycle;
+    this.currentSettings = next;
+    this.applySidePanelFontSize();
+    this.refreshAgentDetection(next.agentPresets);
+    await this.saveData(next);
+    if (next.daemonLifecycle !== previousLifecycle) {
+      this.applyDaemonLifecycleChange();
+    }
+    this.notifyControllerListeners();
+  }
+
+  /** Re-dials the event socket so the daemon receives the new `lifecycle` query param. */
+  private applyDaemonLifecycleChange(): void {
+    const client = this.daemonClient;
+    const vaultId = this.store.getState().vaultId;
+    if (this.unloaded || !client || !vaultId) {
+      return;
+    }
+    this.startEventStream(client, vaultId, this.connectionGeneration);
   }
 
   private getVaultBasePath(): string | null {

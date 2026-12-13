@@ -99,6 +99,7 @@ public static class CliRunner
         var idleTimeoutSec = 60;
         var appDataDir = options?.AppDataRoot;
         var detached = false;
+        var lifecycle = Lifecycle.Persistent;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -126,6 +127,18 @@ public static class CliRunner
                     detached = true;
                     break;
 
+                case "--lifecycle":
+                {
+                    var val = RequireOptionValue(args, ref i, "--lifecycle");
+
+                    if (!LifecycleParsing.TryParse(val, out lifecycle))
+                    {
+                        throw new ParleyValidationException($"Option '--lifecycle' requires one of: {LifecycleParsing.ValidValues}.");
+                    }
+
+                    break;
+                }
+
                 default:
                     throw new ParleyValidationException($"Unknown option '{arg}' for 'parley serve'.");
             }
@@ -147,7 +160,8 @@ public static class CliRunner
             Port: 0,
             FixedToken: null,
             IdleTimeout: idleTimeout,
-            AutoInstallSkills: true);
+            AutoInstallSkills: true,
+            LifecycleMode: lifecycle);
 
         await using var server = ParleyServerApp.Create(serverOptions);
         await server.RunUntilStoppedAsync(ct).ConfigureAwait(false);
@@ -1033,7 +1047,7 @@ public static class CliRunner
         writer.WriteLine("parley — Obsidian Vault Review Daemon & Agent CLI");
         writer.WriteLine();
         writer.WriteLine("Commands:");
-        writer.WriteLine("  parley serve [--idle-timeout <sec>] [--app-data <dir>] [--detached]");
+        writer.WriteLine("  parley serve [--idle-timeout <sec>] [--lifecycle kill|drain|persistent] [--app-data <dir>] [--detached]");
         writer.WriteLine("  parley batch get <batch-id> [--context-lines <N>] [--vault <id-or-path>] [--json]");
         writer.WriteLine("  parley thread list [--file <relpath>] [--status open|resolved|all] [--pending] [--vault <id-or-path>] [--json]");
         writer.WriteLine("  parley thread get <thread-id> [--vault <id-or-path>] [--json]");

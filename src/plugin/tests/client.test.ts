@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -290,7 +291,11 @@ describe("ensureRunning binary pre-check (SEC-1)", () => {
     const missing = path.join(dir, "no-such-parley.exe");
 
     await expect(
-      ParleyDaemonClient.ensureRunning({ binaryPath: missing, appDataRoot: dir }),
+      ParleyDaemonClient.ensureRunning({
+        binaryPath: missing,
+        appDataRoot: dir,
+        lifecycle: "drain",
+      }),
     ).rejects.toThrow(
       `Parley daemon binary not found at '${missing}'. Configure "Daemon binary path" in Parley settings or place the binary there.`,
     );
@@ -304,9 +309,73 @@ describe("ensureRunning binary pre-check (SEC-1)", () => {
     const client = await ParleyDaemonClient.ensureRunning({
       binaryPath: path.join(dir, "missing.exe"),
       appDataRoot: dir,
+      lifecycle: "persistent",
     });
 
     expect(client).toBeInstanceOf(ParleyDaemonClient);
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildEventsWsUrl (daemon lifecycle wire contract)", () => {
+  it("marks the socket as the UI client and carries the lifecycle mode", () => {
+    const client = new ParleyDaemonClient(lock);
+
+    const url = new URL(client.buildEventsWsUrl("v_test", null, "drain"));
+
+    expect(url.pathname).toBe("/v1/events");
+    expect(url.searchParams.get("vault_id")).toBe("v_test");
+    expect(url.searchParams.get("client")).toBe("ui");
+    expect(url.searchParams.get("lifecycle")).toBe("drain");
+    expect(url.searchParams.get("since_seq")).toBeNull();
+  });
+
+  it("includes since_seq when resuming and omits lifecycle when unset", () => {
+    const client = new ParleyDaemonClient(lock);
+
+    const url = new URL(client.buildEventsWsUrl("v_test", 42));
+
+    expect(url.searchParams.get("since_seq")).toBe("42");
+    expect(url.searchParams.get("client")).toBe("ui");
+    expect(url.searchParams.get("lifecycle")).toBeNull();
+  });
+});
+
+describe("ensureRunning spawn args (daemon lifecycle)", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), "parley-spawn-"));
+    spawnMock.mockReset();
+    requestUrlMock.mockReset();
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("spawns serve with --lifecycle and --app-data when no daemon is running", async () => {
+    const binary = path.join(dir, "parley.exe");
+    await writeFile(binary, "", "utf-8");
+    const child = { on: vi.fn(), unref: vi.fn() };
+    spawnMock.mockImplementation(() => {
+      // The daemon "writes" its runtime lock as soon as it starts.
+      writeFileSync(path.join(dir, "runtime.json"), JSON.stringify(lock), "utf-8");
+      return child;
+    });
+    requestUrlMock.mockResolvedValue(response(200, '{"protocol_version":1}'));
+
+    const client = await ParleyDaemonClient.ensureRunning({
+      binaryPath: binary,
+      appDataRoot: dir,
+      lifecycle: "drain",
+    });
+
+    expect(client).toBeInstanceOf(ParleyDaemonClient);
+    expect(spawnMock).toHaveBeenCalledWith(
+      binary,
+      ["serve", "--lifecycle", "drain", "--app-data", dir],
+      expect.anything(),
+    );
   });
 });

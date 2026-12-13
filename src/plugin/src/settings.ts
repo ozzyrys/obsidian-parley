@@ -17,8 +17,10 @@ import {
   clampSidePanelFontSize,
   getEnabledPresets,
   mergeParleySettings,
+  parseDaemonLifecycle,
   pickDefaultPresetId,
   resolveDaemonBinaryPath,
+  type DaemonLifecycle,
   type AgentPreset,
   type ParleyPluginSettings,
 } from "./settingsModel";
@@ -32,7 +34,9 @@ export {
   clampSidePanelFontSize,
   getEnabledPresets,
   mergeParleySettings,
+  parseDaemonLifecycle,
   pickDefaultPresetId,
+  type DaemonLifecycle,
   resolveDaemonBinaryPath,
   type AgentPreset,
   type ParleyPluginSettings,
@@ -136,6 +140,25 @@ export class ParleySettingTab extends PluginSettingTab {
           }
         }),
       );
+
+    new Setting(containerEl)
+      .setName("Daemon lifecycle")
+      .setDesc(
+        "How the Parley daemon decides to stop itself after the Obsidian UI disconnects. Applies live; a newly spawned daemon also picks it up.",
+      )
+      .addDropdown((dropdown) => {
+        dropdown.addOption("kill", "Kill when Obsidian closes");
+        dropdown.addOption("drain", "Finish in-flight agent work, then close (default)");
+        dropdown.addOption("persistent", "Keep running even when Obsidian is closed");
+        dropdown.setValue(this.host.getSettings().daemonLifecycle);
+        dropdown.onChange(async (value) => {
+          const latest = this.host.getSettings();
+          await this.host.updateSettings({
+            ...latest,
+            daemonLifecycle: parseDaemonLifecycle(value),
+          });
+        });
+      });
 
     new Setting(containerEl)
       .setName("Auto-submit review batches")

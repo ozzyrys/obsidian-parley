@@ -27,7 +27,7 @@ using Parley.Server.Security;
 
 namespace Parley.Server;
 
-public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockManager, DomainEventHub eventHub, IParleyWorkspaceService workspaceService, IPtyManager ptyManager, string bearerToken, bool ownsWorkspaceService, bool ownsPtyManager, VaultFileWatcherManager watcherManager) : IAsyncDisposable
+public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockManager, DomainEventHub eventHub, ServerLifecycleState lifecycleState, IParleyWorkspaceService workspaceService, IPtyManager ptyManager, string bearerToken, bool ownsWorkspaceService, bool ownsPtyManager, VaultFileWatcherManager watcherManager) : IAsyncDisposable
 {
     private readonly long startTimestamp = Stopwatch.GetTimestamp();
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
@@ -42,6 +42,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
     public Uri BaseUri => new($"http://127.0.0.1:{Port}");
     public RuntimeLockInfo? RuntimeInfo => lockManager.CurrentInfo;
     public DomainEventHub EventHub => eventHub;
+    public ServerLifecycleState LifecycleState => lifecycleState;
     public IParleyWorkspaceService WorkspaceService => workspaceService;
     public IPtyManager PtyManager => ptyManager;
 
@@ -58,6 +59,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
         try
         {
             var hub = eventHub ?? new DomainEventHub();
+            var lifecycleState = new ServerLifecycleState(normalizedOptions.LifecycleMode);
             var ownsWorkspace = workspaceService is null;
             var workspace = workspaceService ?? new ParleyWorkspaceService(resolvedAppData, hub);
 
@@ -110,6 +112,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
             builder.Services.AddSingleton(normalizedOptions);
             builder.Services.AddSingleton(hub);
+            builder.Services.AddSingleton(lifecycleState);
             builder.Services.AddSingleton<IDomainEventSink>(hub);
             builder.Services.AddSingleton(workspace);
             builder.Services.AddSingleton(pty);
@@ -197,6 +200,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                 app,
                 lockManager,
                 hub,
+                lifecycleState,
                 workspace,
                 pty,
                 token,
@@ -907,15 +911,38 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                 sinceSeq = parsedSeq;
             }
 
+            // UI tagging + lifecycle mode updates: the Obsidian plugin connects with
+            // client=ui&lifecycle=<mode>; MCP monitor connections carry neither.
+            var isUiClient = string.Equals(ctx.Request.Query["client"].FirstOrDefault(), "ui", StringComparison.Ordinal);
+
+            var lifecycleRaw = ctx.Request.Query["lifecycle"].FirstOrDefault();
+            var hasLifecycleParam = !string.IsNullOrWhiteSpace(lifecycleRaw);
+            Lifecycle lifecycleMode = Lifecycle.Persistent;
+
+            if (hasLifecycleParam && !LifecycleParsing.TryParse(lifecycleRaw, out lifecycleMode))
+            {
+                throw new ParleyValidationException($"Query parameter 'lifecycle' must be one of: {LifecycleParsing.ValidValues}.");
+            }
+
             var subProtocol = ctx.Items.TryGetValue(LoopbackAuthMiddleware.SelectedWsProtocolItemKey, out var selectedObj) ? selectedObj as string : null;
 
             using var ws = subProtocol is not null ? await ctx.WebSockets.AcceptWebSocketAsync(subProtocol).ConfigureAwait(false) : await ctx.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+
+            // Last UI connection wins. Applied only after the UI count becomes visible
+            // (inside HandleWebSocketAsync) so the idle loop never evaluates a new mode
+            // against a stale uiAbsentSince from the previous absence.
+            Action? onUiClientRegistered = null;
+            if (isUiClient && hasLifecycleParam)
+            {
+                var uiLifecycleMode = lifecycleMode;
+                onUiClientRegistered = () => lifecycleState.SetMode(uiLifecycleMode);
+            }
 
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
                 ctx.RequestAborted,
                 app.Lifetime.ApplicationStopping);
 
-            await eventHub.HandleWebSocketAsync(ws, vaultId, sinceSeq, linkedCts.Token).ConfigureAwait(false);
+            await eventHub.HandleWebSocketAsync(ws, vaultId, sinceSeq, isUiClient, linkedCts.Token, onUiClientRegistered).ConfigureAwait(false);
         });
     }
 

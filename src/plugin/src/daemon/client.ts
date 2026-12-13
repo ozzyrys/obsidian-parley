@@ -23,6 +23,7 @@ import {
   type SuggestionDecisionRequestDto,
   type ThreadSummaryDto,
 } from "../protocol";
+import type { DaemonLifecycle } from "../settingsModel";
 
 const DAEMON_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -116,10 +117,16 @@ export class ParleyDaemonClient {
     return ["parley.v1", `bearer.${this.token}`];
   }
 
-  buildEventsWsUrl(vaultId: string, sinceSeq?: number | null): string {
+  buildEventsWsUrl(vaultId: string, sinceSeq?: number | null, lifecycle?: DaemonLifecycle): string {
     const params = new URLSearchParams({ vault_id: vaultId });
     if (sinceSeq !== undefined && sinceSeq !== null && sinceSeq >= 0) {
       params.set("since_seq", String(sinceSeq));
+    }
+    // `client=ui` marks this socket as the Obsidian UI client (the daemon tracks UI
+    // presence for lifecycle decisions); `lifecycle` live-updates the daemon's mode.
+    params.set("client", "ui");
+    if (lifecycle !== undefined) {
+      params.set("lifecycle", lifecycle);
     }
     return `${this.wsBaseUrl}/v1/events?${params.toString()}`;
   }
@@ -133,6 +140,7 @@ export class ParleyDaemonClient {
     readonly binaryPath: string;
     readonly appDataRoot?: string;
     readonly startupTimeoutMs?: number;
+    readonly lifecycle: DaemonLifecycle;
   }): Promise<ParleyDaemonClient> {
     const existing = await readRuntimeLock(options.appDataRoot);
     if (existing) {
@@ -148,7 +156,7 @@ export class ParleyDaemonClient {
       );
     }
 
-    const args = ["serve"];
+    const args = ["serve", "--lifecycle", options.lifecycle];
     if (options.appDataRoot) {
       args.push("--app-data", options.appDataRoot);
     }

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text.Json;
@@ -1300,6 +1301,212 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             missingReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
             using var missingResp = await skillClient.SendAsync(missingReq);
             Assert.Equal(HttpStatusCode.NotFound, missingResp.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task EventsWebSocket_ClientUiQueryParam_TracksUiClientCount_KeepingTotalSemantics()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+
+        // Monitor-style connection (no client param): total WS count goes up, UI count stays 0.
+        using ClientWebSocket monitorWs = new();
+        monitorWs.Options.AddSubProtocol("parley.v1");
+        monitorWs.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(15));
+        Uri monitorUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}");
+        await monitorWs.ConnectAsync(monitorUri, cts.Token);
+        var monitorHello = await ReceiveNextWsEnvelopeAsync(monitorWs, cts.Token);
+        Assert.Equal("hello", monitorHello.Event);
+        Assert.Equal(1, server.EventHub.ActiveWebSocketCount);
+        Assert.Equal(0, server.EventHub.UiClientCount);
+
+        // Plugin-style UI connection: UI count goes up, total counts both.
+        using ClientWebSocket uiWs = new();
+        uiWs.Options.AddSubProtocol("parley.v1");
+        uiWs.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri uiUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&client=ui");
+        await uiWs.ConnectAsync(uiUri, cts.Token);
+        var uiHello = await ReceiveNextWsEnvelopeAsync(uiWs, cts.Token);
+        Assert.Equal("hello", uiHello.Event);
+        Assert.Equal(2, server.EventHub.ActiveWebSocketCount);
+        Assert.Equal(1, server.EventHub.UiClientCount);
+
+        // Closing the UI connection decrements the UI count; the total follows once it closes.
+        await uiWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+        await WaitUntilAsync(() => server.EventHub.UiClientCount == 0, cts.Token);
+        await WaitUntilAsync(() => server.EventHub.ActiveWebSocketCount == 1, cts.Token);
+
+        await monitorWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+        await WaitUntilAsync(() => server.EventHub.ActiveWebSocketCount == 0, cts.Token);
+    }
+
+    [Fact]
+    public async Task EventsWebSocket_LifecycleQueryParam_UpdatesMode_OnlyFromUiConnections()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        Assert.Equal(Lifecycle.Persistent, server.LifecycleState.Mode);
+
+        // A non-UI connection carrying lifecycle must not change the mode (MCP monitor shape).
+        using ClientWebSocket monitorWs = new();
+        monitorWs.Options.AddSubProtocol("parley.v1");
+        monitorWs.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(15));
+        Uri monitorUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&lifecycle=kill");
+        await monitorWs.ConnectAsync(monitorUri, cts.Token);
+        _ = await ReceiveNextWsEnvelopeAsync(monitorWs, cts.Token);
+        Assert.Equal(Lifecycle.Persistent, server.LifecycleState.Mode);
+        await monitorWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+        await WaitUntilAsync(() => server.EventHub.ActiveWebSocketCount == 0, cts.Token);
+
+        // A UI connection with lifecycle=drain updates the mode.
+        using ClientWebSocket uiWs = new();
+        uiWs.Options.AddSubProtocol("parley.v1");
+        uiWs.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri drainUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&client=ui&lifecycle=drain");
+        await uiWs.ConnectAsync(drainUri, cts.Token);
+        _ = await ReceiveNextWsEnvelopeAsync(uiWs, cts.Token);
+        Assert.Equal(Lifecycle.Drain, server.LifecycleState.Mode);
+
+        // Last UI connection wins.
+        using ClientWebSocket uiWs2 = new();
+        uiWs2.Options.AddSubProtocol("parley.v1");
+        uiWs2.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri killUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&client=ui&lifecycle=kill");
+        await uiWs2.ConnectAsync(killUri, cts.Token);
+        _ = await ReceiveNextWsEnvelopeAsync(uiWs2, cts.Token);
+        Assert.Equal(Lifecycle.Kill, server.LifecycleState.Mode);
+
+        // An invalid lifecycle value is rejected before upgrade and leaves the mode alone.
+        using ClientWebSocket badWs = new();
+        badWs.Options.AddSubProtocol("parley.v1");
+        badWs.Options.AddSubProtocol($"bearer.{server.BearerToken}");
+        Uri badUri = new($"ws://127.0.0.1:{server.Port}/v1/events?vault_id={Uri.EscapeDataString(vault.VaultId)}&client=ui&lifecycle=bogus");
+        await Assert.ThrowsAsync<WebSocketException>(() => badWs.ConnectAsync(badUri, cts.Token));
+        Assert.Equal(Lifecycle.Kill, server.LifecycleState.Mode);
+    }
+
+    [Fact]
+    public async Task KillLifecycle_StopsAfterIdleTimeout_EvenWithPendingAgentThreads()
+    {
+        await using ParleyServerApp killServer = CreateLifecycleTestServer(Lifecycle.Kill, TimeSpan.FromSeconds(2));
+        await killServer.StartAsync();
+        await CreatePendingAgentThreadOnServerAsync(killServer, "kill-pending.md");
+
+        // The 30s caller deadline is a safety net: if the task returns well before it,
+        // the idle monitor stopped the app (kill ignores pending work, fires at the 2s timeout).
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+        Stopwatch sw = Stopwatch.StartNew();
+        await killServer.RunUntilStoppedAsync(cts.Token);
+        sw.Stop();
+
+        Assert.True(
+            sw.Elapsed < TimeSpan.FromSeconds(15),
+            $"Expected idle stop well before the 30s caller deadline; took {sw.Elapsed.TotalSeconds:F1}s.");
+    }
+
+    [Fact]
+    public async Task DrainLifecycle_DoesNotStopWhilePendingAgentWorkExists()
+    {
+        await using ParleyServerApp drainServer = CreateLifecycleTestServer(Lifecycle.Drain, TimeSpan.FromSeconds(2));
+        await drainServer.StartAsync();
+        await CreatePendingAgentThreadOnServerAsync(drainServer, "drain-pending.md");
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(30));
+        Task runTask = drainServer.RunUntilStoppedAsync(cts.Token);
+
+        // Idle timeout is 2s, but drain must hold the daemon alive while a pending_agent
+        // thread exists; the 10-minute hard cap is far beyond this window.
+        var finishedEarly = await Task.WhenAny(runTask, Task.Delay(TimeSpan.FromSeconds(8))) == runTask;
+        Assert.False(finishedEarly, "Drain mode stopped despite pending agent work.");
+
+        cts.Cancel();
+        await runTask;
+    }
+
+    private ParleyServerApp CreateLifecycleTestServer(Lifecycle lifecycle, TimeSpan idleTimeout)
+    {
+        var lifecycleAppData = Path.Combine(tempRoot, $"appdata_{lifecycle.ToString().ToLowerInvariant()}");
+        Directory.CreateDirectory(lifecycleAppData);
+        ParleyServerOptions options = new(
+            AppDataRoot: lifecycleAppData,
+            Port: 0,
+            FixedToken: null,
+            IdleTimeout: idleTimeout,
+            LifecycleMode: lifecycle);
+        return ParleyServerApp.Create(options, ptyManager: new FakePtyManager());
+    }
+
+    private async Task CreatePendingAgentThreadOnServerAsync(ParleyServerApp targetServer, string fileName)
+    {
+        using HttpClient client = new()
+        {
+            BaseAddress = targetServer.BaseUri,
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+
+        var registerBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new RegisterVaultRequest { VaultPath = vaultRoot },
+            ParleyJsonContext.Compact.RegisterVaultRequest);
+        string vaultId;
+        using (HttpRequestMessage registerReq = new(HttpMethod.Post, "/v1/vaults/register")
+        {
+            Content = new ByteArrayContent(registerBytes)
+        })
+        {
+            registerReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            registerReq.Headers.Authorization = new("Bearer", targetServer.BearerToken);
+            registerReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var registerResp = await client.SendAsync(registerReq);
+            var registerBody = await registerResp.Content.ReadAsStringAsync();
+            Assert.True(registerResp.IsSuccessStatusCode, registerBody);
+            using var registerDoc = JsonDocument.Parse(registerBody);
+            vaultId = registerDoc.RootElement.GetProperty("vault_id").GetString()!;
+        }
+
+        var mdPath = Path.Combine(vaultRoot, fileName);
+        await File.WriteAllTextAsync(mdPath, "# Pending\n\nWork in flight.\n");
+
+        var threadBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new CreateThreadRequest
+            {
+                FilePath = fileName,
+                Quote = "Work in flight.",
+                Body = "The agent is still working on this.",
+                AuthorRole = AuthorRole.User,
+                AuthorName = "reviewer",
+                PendingState = PendingState.PendingAgent
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest);
+        using (HttpRequestMessage threadReq = new(HttpMethod.Post, $"/v1/vaults/{vaultId}/threads")
+        {
+            Content = new ByteArrayContent(threadBytes)
+        })
+        {
+            threadReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            threadReq.Headers.Authorization = new("Bearer", targetServer.BearerToken);
+            threadReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var threadResp = await client.SendAsync(threadReq);
+            var threadBody = await threadResp.Content.ReadAsStringAsync();
+            Assert.True(threadResp.IsSuccessStatusCode, threadBody);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct)
+    {
+        using CancellationTokenSource timeoutCts = new(TimeSpan.FromSeconds(10));
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+        try
+        {
+            while (!condition())
+            {
+                await Task.Delay(50, linkedCts.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Assert.Fail("WaitUntilAsync timed out after 10s: the condition never became true.");
         }
     }
 

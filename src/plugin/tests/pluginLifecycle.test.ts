@@ -8,6 +8,12 @@ import { ParleyDaemonClient } from "../src/daemon/client";
 import type { ParleyEventSocketOptions } from "../src/daemon/events";
 import ParleyPlugin from "../src/main";
 import type { CommentThread, FileThreadsDocumentDto, PtySessionInfoDto, ReviewBatchManifestDto } from "../src/protocol";
+import {
+  DEFAULT_PARLEY_SETTINGS,
+  type AgentDetectionResult,
+  type AgentPreset,
+  type ParleyPluginSettings,
+} from "../src/settingsModel";
 
 const { eventSockets } = vi.hoisted(() => ({
   eventSockets: [] as Array<{ options: ParleyEventSocketOptions; stopped: boolean }>,
@@ -176,6 +182,41 @@ describe("plugin daemon/session synchronization", () => {
       expect(plugin.store.getState().ptySessions.map((item) => item.session_id)).toEqual(["one", "two"]);
     } finally {
       unsubscribe();
+      plugin.onunload();
+    }
+  });
+
+  it("re-dials the event socket with the new lifecycle when the setting changes", async () => {
+    const client = makeClient();
+    useClient(client);
+    const plugin = createPlugin();
+    try {
+      await plugin.reconnectDaemonAndSync();
+      expect(eventSockets).toHaveLength(1);
+      eventSockets[0]!.options.buildUrl(null);
+      expect(client.buildEventsWsUrl).toHaveBeenLastCalledWith("v_test", null, "drain");
+
+      // The settings tab drives updates through applySettingsUpdate; stub the
+      // persistence/detection legs the test harness does not provide.
+      const internals = plugin as unknown as {
+        saveData: (data: unknown) => Promise<void>;
+        refreshAgentDetection: (
+          presets?: readonly AgentPreset[],
+        ) => Record<string, AgentDetectionResult>;
+        applySettingsUpdate: (next: ParleyPluginSettings) => Promise<void>;
+      };
+      internals.saveData = async () => {};
+      internals.refreshAgentDetection = () => ({});
+      await internals.applySettingsUpdate({
+        ...DEFAULT_PARLEY_SETTINGS,
+        daemonLifecycle: "persistent",
+      });
+
+      expect(eventSockets).toHaveLength(2);
+      expect(eventSockets[0]!.stopped).toBe(true);
+      eventSockets[1]!.options.buildUrl(null);
+      expect(client.buildEventsWsUrl).toHaveBeenLastCalledWith("v_test", null, "persistent");
+    } finally {
       plugin.onunload();
     }
   });

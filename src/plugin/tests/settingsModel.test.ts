@@ -7,6 +7,7 @@ import {
 } from "../src/agentDetection";
 import {
   BUILTIN_AGENT_PRESETS,
+  DEFAULT_PARLEY_SETTINGS,
   DEFAULT_SIDE_PANEL_FONT_SIZE,
   SIDE_PANEL_FONT_SIZE_MAX,
   SIDE_PANEL_FONT_SIZE_MIN,
@@ -260,5 +261,23 @@ describe("sidePanelFontSize (appearance)", () => {
 
   it("preserves a valid configured value", () => {
     expect(mergeParleySettings({ sidePanelFontSize: 17 }).sidePanelFontSize).toBe(17);
+  });
+});
+
+describe("daemonLifecycle", () => {
+  it("defaults to drain when missing or invalid", () => {
+    expect(DEFAULT_PARLEY_SETTINGS.daemonLifecycle).toBe("drain");
+    expect(mergeParleySettings({}).daemonLifecycle).toBe("drain");
+    expect(mergeParleySettings(null).daemonLifecycle).toBe("drain");
+    expect(mergeParleySettings(undefined).daemonLifecycle).toBe("drain");
+    expect(mergeParleySettings({ daemonLifecycle: "bogus" }).daemonLifecycle).toBe("drain");
+    expect(mergeParleySettings({ daemonLifecycle: 42 }).daemonLifecycle).toBe("drain");
+    expect(mergeParleySettings({ daemonLifecycle: null }).daemonLifecycle).toBe("drain");
+  });
+
+  it("preserves each valid lifecycle value", () => {
+    for (const value of ["kill", "drain", "persistent"] as const) {
+      expect(mergeParleySettings({ daemonLifecycle: value }).daemonLifecycle).toBe(value);
+    }
   });
 });

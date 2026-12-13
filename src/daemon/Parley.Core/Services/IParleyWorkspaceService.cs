@@ -31,6 +31,7 @@ public interface IParleyWorkspaceService : IAsyncDisposable
     Task<ThreadSummaryDto> UnsendThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ThreadSummaryDto>> RevertPendingThreadsForSessionAsync(string vaultId, string sessionId, CancellationToken cancellationToken = default);
     Task<int> RevertOrphanedPendingThreadsAsync(string vaultId, IReadOnlySet<string> liveSessionIds, CancellationToken cancellationToken = default);
+    Task<int> CountPendingAgentThreadsAsync(CancellationToken cancellationToken = default);
 }
 
 public interface IDomainEventSink
