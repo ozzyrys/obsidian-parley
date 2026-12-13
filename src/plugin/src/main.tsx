@@ -1116,6 +1116,14 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     );
   }
 
+  setAutosyncOpenThreads(enabled: boolean): void {
+    this.store.getState().setAutosyncOpenThreads(enabled);
+    void this.applySettingsUpdate({
+      ...this.currentSettings,
+      autosyncOpenThreads: enabled,
+    });
+  }
+
   /**
    * Pulls a pending_agent thread back to draft. The daemon publishes
    * `thread.updated`, whose WS event refreshes the local store — no manual
@@ -2008,12 +2016,37 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     return this.agentDetection;
   }
 
+  private static readonly SETTINGS_FILE_NAME = "settings.json";
+
+  /**
+   * Plugin data lives in `<plugin dir>/settings.json` (renamed from Obsidian's
+   * default data.json to reflect that it holds plugin settings). No migration:
+   * the plugin is not public yet.
+   */
+  private settingsFilePath(): string {
+    return `${this.manifest.dir}/${ParleyPlugin.SETTINGS_FILE_NAME}`;
+  }
+
+  override async loadData(): Promise<unknown> {
+    const adapter = this.app.vault.adapter;
+    const path = this.settingsFilePath();
+    if (!(await adapter.exists(path))) {
+      return null;
+    }
+    return JSON.parse(await adapter.read(path));
+  }
+
+  override async saveData(data: unknown): Promise<void> {
+    await this.app.vault.adapter.write(this.settingsFilePath(), JSON.stringify(data));
+  }
+
   private async loadPluginSettings(): Promise<void> {
     const raw: unknown = await this.loadData();
     const preliminary = mergeParleySettings(raw);
     const detection = this.refreshAgentDetection(preliminary.agentPresets);
     this.currentSettings = mergeParleySettings(raw, detection);
     this.applySidePanelFontSize();
+    this.store.getState().setAutosyncOpenThreads(this.currentSettings.autosyncOpenThreads);
   }
 
   /**

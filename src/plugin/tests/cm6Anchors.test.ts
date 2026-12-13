@@ -718,6 +718,7 @@ describe("parley CM6 inline thread card", () => {
       deleteComment: async () => {},
       sendThreadBatch: async () => {},
       resolveDefaultSendTarget: () => ({ kind: "spawn", presetId: "default" }),
+      setAutosyncOpenThreads: () => {},
       getDefaultPreset: () => ({
         id: "default",
         label: "Default",
@@ -898,6 +899,7 @@ describe("parley CM6 pending-thread composer", () => {
       deleteComment: async () => {},
       sendThreadBatch: async () => {},
       resolveDefaultSendTarget: () => ({ kind: "spawn", presetId: "default" }),
+      setAutosyncOpenThreads: () => {},
       getDefaultPreset: () => ({
         id: "default",
         label: "Default",

@@ -44,6 +44,8 @@ export interface ParleyThreadsController {
   sendThreadBatch(threadId: string, targetOverride?: BatchTarget): Promise<void>;
   /** Resolves the "Default agent" pick shared by all target selects. */
   resolveDefaultSendTarget(): BatchTarget;
+  /** Persists the sidebar auto-sync toggle (settings + live store mirror). */
+  setAutosyncOpenThreads(enabled: boolean): void;
   /** Reverts a pending_agent thread back to draft via the daemon unsend endpoint. */
   unsendThread(threadId: string): Promise<void>;
   /** Unsends a pending thread and re-dispatches it to the batch's original terminal. */
@@ -151,7 +153,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
           aria-label="Toggle auto-sync of selected thread"
           aria-pressed={autosyncOpenThreads}
           onClick={() =>
-            controller.store.getState().setAutosyncOpenThreads(!autosyncOpenThreads)
+            void controller.setAutosyncOpenThreads(!autosyncOpenThreads)
           }
         >
           <FileSyncIcon />

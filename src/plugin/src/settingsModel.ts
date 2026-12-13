@@ -52,6 +52,7 @@ export interface ParleyPluginSettings {
   readonly daemonBinaryPath: string;
   readonly daemonLifecycle: DaemonLifecycle;
   readonly autoSubmitBatch: boolean;
+  readonly autosyncOpenThreads: boolean;
   readonly sidePanelFontSize: number;
   readonly defaultPresetId: string;
   readonly agentPresets: readonly AgentPreset[];
@@ -113,6 +114,7 @@ export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   daemonBinaryPath: "",
   daemonLifecycle: DEFAULT_DAEMON_LIFECYCLE,
   autoSubmitBatch: true,
+  autosyncOpenThreads: false,
   sidePanelFontSize: DEFAULT_SIDE_PANEL_FONT_SIZE,
   defaultPresetId: "shell",
   agentPresets: BUILTIN_AGENT_PRESETS,
@@ -177,6 +179,10 @@ export function mergeParleySettings(
     "autoSubmitBatch" in raw && typeof raw.autoSubmitBatch === "boolean"
       ? raw.autoSubmitBatch
       : true;
+  const autosyncOpenThreads =
+    "autosyncOpenThreads" in raw && typeof raw.autosyncOpenThreads === "boolean"
+      ? raw.autosyncOpenThreads
+      : DEFAULT_PARLEY_SETTINGS.autosyncOpenThreads;
   const sidePanelFontSize =
     "sidePanelFontSize" in raw &&
     typeof raw.sidePanelFontSize === "number" &&
@@ -260,6 +266,7 @@ export function mergeParleySettings(
     daemonBinaryPath,
     daemonLifecycle,
     autoSubmitBatch,
+    autosyncOpenThreads,
     sidePanelFontSize,
     defaultPresetId: resolvedDefaultId,
     agentPresets: allPresets,
