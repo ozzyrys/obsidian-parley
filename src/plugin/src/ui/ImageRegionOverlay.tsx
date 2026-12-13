@@ -6,6 +6,7 @@ import {
   imageRegionToClientRect,
   isRegionDragBeyondThreshold,
   isRegionDragStartPointer,
+  isRegionRectVisible,
   pendingImageRegion,
   placePopoverBelowRegion,
   type Point,
@@ -63,6 +64,7 @@ export function ImageRegionOverlay({
   const summaries = useStore(controller.store, (s) => s.vaultThreadSummaries);
   const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
   const imageSelectionMode = useStore(controller.store, (s) => s.imageSelectionMode);
+  const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
 
   const regions = useMemo(
     () =>
@@ -432,8 +434,11 @@ export function ImageRegionOverlay({
           if (anchor.kind !== "image_region") {
             return null;
           }
-          // Resolved threads stay muted and inert (parity: text resolved
-          // anchors carry no decoration and no card).
+          // Resolved regions stay hidden until the thread is selected in the
+          // sidebar (reveal-on-select); when shown they stay muted and inert.
+          if (!isRegionRectVisible(summary.thread, selectedThreadId)) {
+            return null;
+          }
           const isOpen = summary.thread.status === "open";
           const className = isOpen
             ? "parley-image-region-rect"
