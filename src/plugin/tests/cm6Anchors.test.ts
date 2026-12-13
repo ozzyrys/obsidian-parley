@@ -719,6 +719,8 @@ describe("parley CM6 inline thread card", () => {
       sendThreadBatch: async () => {},
       resolveDefaultSendTarget: () => ({ kind: "spawn", presetId: "default" }),
       setAutosyncOpenThreads: () => {},
+      setSidebarScope: () => {},
+      setStatusFilter: () => {},
       getDefaultPreset: () => ({
         id: "default",
         label: "Default",
@@ -900,6 +902,8 @@ describe("parley CM6 pending-thread composer", () => {
       sendThreadBatch: async () => {},
       resolveDefaultSendTarget: () => ({ kind: "spawn", presetId: "default" }),
       setAutosyncOpenThreads: () => {},
+      setSidebarScope: () => {},
+      setStatusFilter: () => {},
       getDefaultPreset: () => ({
         id: "default",
         label: "Default",

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { AgentDetectionResult } from "./agentDetection";
+import type { SidebarScope, StatusFilter } from "./state/store";
 
 export type { AgentDetectionResult };
 
@@ -53,6 +54,8 @@ export interface ParleyPluginSettings {
   readonly daemonLifecycle: DaemonLifecycle;
   readonly autoSubmitBatch: boolean;
   readonly autosyncOpenThreads: boolean;
+  readonly sidebarScope: SidebarScope;
+  readonly statusFilter: StatusFilter;
   readonly sidePanelFontSize: number;
   readonly defaultPresetId: string;
   readonly agentPresets: readonly AgentPreset[];
@@ -115,6 +118,8 @@ export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   daemonLifecycle: DEFAULT_DAEMON_LIFECYCLE,
   autoSubmitBatch: true,
   autosyncOpenThreads: false,
+  sidebarScope: "vault",
+  statusFilter: "open",
   sidePanelFontSize: DEFAULT_SIDE_PANEL_FONT_SIZE,
   defaultPresetId: "shell",
   agentPresets: BUILTIN_AGENT_PRESETS,
@@ -145,6 +150,14 @@ export function pickDefaultPresetId(
   const firstEnabled = presets.find((p) => p.enabled);
   return firstEnabled?.id ?? "shell";
 }
+
+const SIDEBAR_STATUS_FILTER_VALUES: readonly string[] = [
+  "open",
+  "drafts",
+  "pending_agent",
+  "unread",
+  "all",
+];
 
 export function mergeParleySettings(
   raw: unknown,
@@ -183,6 +196,17 @@ export function mergeParleySettings(
     "autosyncOpenThreads" in raw && typeof raw.autosyncOpenThreads === "boolean"
       ? raw.autosyncOpenThreads
       : DEFAULT_PARLEY_SETTINGS.autosyncOpenThreads;
+  const sidebarScope =
+    "sidebarScope" in raw &&
+    (raw.sidebarScope === "vault" || raw.sidebarScope === "active_file")
+      ? raw.sidebarScope
+      : DEFAULT_PARLEY_SETTINGS.sidebarScope;
+  const statusFilter =
+    "statusFilter" in raw &&
+    typeof raw.statusFilter === "string" &&
+    (SIDEBAR_STATUS_FILTER_VALUES as readonly string[]).includes(raw.statusFilter)
+      ? (raw.statusFilter as StatusFilter)
+      : DEFAULT_PARLEY_SETTINGS.statusFilter;
   const sidePanelFontSize =
     "sidePanelFontSize" in raw &&
     typeof raw.sidePanelFontSize === "number" &&
@@ -267,6 +291,8 @@ export function mergeParleySettings(
     daemonLifecycle,
     autoSubmitBatch,
     autosyncOpenThreads,
+    sidebarScope,
+    statusFilter,
     sidePanelFontSize,
     defaultPresetId: resolvedDefaultId,
     agentPresets: allPresets,

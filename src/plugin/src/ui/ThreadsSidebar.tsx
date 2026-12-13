@@ -46,6 +46,10 @@ export interface ParleyThreadsController {
   resolveDefaultSendTarget(): BatchTarget;
   /** Persists the sidebar auto-sync toggle (settings + live store mirror). */
   setAutosyncOpenThreads(enabled: boolean): void;
+  /** Persists the sidebar scope pill selection (settings + live store mirror). */
+  setSidebarScope(scope: SidebarScope): void;
+  /** Persists the sidebar status filter selection (settings + live store mirror). */
+  setStatusFilter(filter: StatusFilter): void;
   /** Reverts a pending_agent thread back to draft via the daemon unsend endpoint. */
   unsendThread(threadId: string): Promise<void>;
   /** Unsends a pending thread and re-dispatches it to the batch's original terminal. */
@@ -178,7 +182,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
                 key={filter.value}
                 type="button"
                 className={`parley-pill${statusFilter === filter.value ? " is-active" : ""}`}
-                onClick={() => controller.store.getState().setStatusFilter(filter.value)}
+                onClick={() => controller.setStatusFilter(filter.value)}
               >
                 {filter.label}
               </button>
@@ -193,7 +197,7 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
                 className={`parley-scope-btn${sidebarScope === option.value ? " is-active" : ""}`}
                 onClick={() => {
                   const previous = sidebarScope;
-                  controller.store.getState().setSidebarScope(option.value);
+                  controller.setSidebarScope(option.value);
                   // Entering the vault scope eagerly re-syncs: on a fresh
                   // boot the store only holds lazily loaded per-file threads,
                   // so the vault view would otherwise show stale/empty until

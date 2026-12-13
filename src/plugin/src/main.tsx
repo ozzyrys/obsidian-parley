@@ -32,7 +32,12 @@ import {
   type AgentPreset,
   type ParleyPluginSettings,
 } from "./settings";
-import { createParleyStore, type ParleyStore } from "./state/store";
+import {
+  createParleyStore,
+  type ParleyStore,
+  type SidebarScope,
+  type StatusFilter,
+} from "./state/store";
 import {
   acceptThreadSuggestion,
   rejectThreadSuggestion,
@@ -1135,6 +1140,16 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     });
   }
 
+  setSidebarScope(scope: SidebarScope): void {
+    this.store.getState().setSidebarScope(scope);
+    void this.applySettingsUpdate({ ...this.currentSettings, sidebarScope: scope });
+  }
+
+  setStatusFilter(filter: StatusFilter): void {
+    this.store.getState().setStatusFilter(filter);
+    void this.applySettingsUpdate({ ...this.currentSettings, statusFilter: filter });
+  }
+
   /**
    * Pulls a pending_agent thread back to draft. The daemon publishes
    * `thread.updated`, whose WS event refreshes the local store — no manual
@@ -2058,6 +2073,8 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.currentSettings = mergeParleySettings(raw, detection);
     this.applySidePanelFontSize();
     this.store.getState().setAutosyncOpenThreads(this.currentSettings.autosyncOpenThreads);
+    this.store.getState().setSidebarScope(this.currentSettings.sidebarScope);
+    this.store.getState().setStatusFilter(this.currentSettings.statusFilter);
   }
 
   /**
