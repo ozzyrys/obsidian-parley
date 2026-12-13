@@ -372,3 +372,23 @@ describe("renderInlineMarkdown — vault links", () => {
     expect(renderInlineMarkdown("[x](javascript:alert(1))")).toBe("[x](javascript:alert(1))");
   });
 });
+
+describe("renderInlineMarkdown — loose lists", () => {
+  it("absorbs blank lines between numbered items into one <ol>", () => {
+    expect(renderInlineMarkdown("1. a\n\n1. b\n\n1. c")).toBe(
+      "<ol><li>a</li><li>b</li><li>c</li></ol>",
+    );
+  });
+
+  it("absorbs blank lines between bullet items into one <ul>", () => {
+    expect(renderInlineMarkdown("- a\n\n- b")).toBe("<ul><li>a</li><li>b</li></ul>");
+  });
+
+  it("ends the list when a blank line is not followed by another item", () => {
+    expect(renderInlineMarkdown("1. a\n\nparagraph")).toBe("<ol><li>a</li></ol>\n\nparagraph");
+  });
+
+  it("does not merge different marker types across a blank line", () => {
+    expect(renderInlineMarkdown("- a\n\n1. b")).toBe("<ul><li>a</li></ul>\n\n<ol><li>b</li></ol>");
+  });
+});

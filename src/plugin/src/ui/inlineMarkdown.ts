@@ -67,25 +67,15 @@ export function renderInlineMarkdown(source: string): string {
       continue;
     }
     if (BULLET_RE.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = BULLET_RE.exec(lines[i]!);
-        if (!m) break;
-        items.push(`<li>${renderInline(m[1]!)}</li>`);
-        i++;
-      }
-      out.push(`<ul>${items.join("")}</ul>`);
+      const collected = collectListItems(lines, i, BULLET_RE);
+      out.push(`<ul>${collected.items.join("")}</ul>`);
+      i = collected.next;
       continue;
     }
     if (NUMBERED_RE.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = NUMBERED_RE.exec(lines[i]!);
-        if (!m) break;
-        items.push(`<li>${renderInline(m[1]!)}</li>`);
-        i++;
-      }
-      out.push(`<ol>${items.join("")}</ol>`);
+      const collected = collectListItems(lines, i, NUMBERED_RE);
+      out.push(`<ol>${collected.items.join("")}</ol>`);
+      i = collected.next;
       continue;
     }
     // GFM-style pipe table: header row, delimiter row (`:---:`), then body rows.
@@ -112,6 +102,41 @@ export function renderInlineMarkdown(source: string): string {
     i++;
   }
   return out.join("\n");
+}
+
+/**
+ * Collects consecutive list items of one marker type. Blank lines between items
+ * (loose lists) are absorbed into the same list when another item of the same
+ * type follows, so a loose list renders as ONE <ul>/<ol> — browser-auto-numbered
+ * and with a single block margin — instead of one single-item list per item
+ * (which repeated "1." markers and block gaps). A blank line not followed by
+ * another item of the same type ends the list.
+ */
+function collectListItems(
+  lines: readonly string[],
+  start: number,
+  marker: RegExp,
+): { items: string[]; next: number } {
+  const items: string[] = [];
+  let j = start;
+  for (;;) {
+    const m = marker.exec(lines[j]!);
+    if (m) {
+      items.push(`<li>${renderInline(m[1]!)}</li>`);
+      j++;
+      continue;
+    }
+    let k = j;
+    while (k < lines.length && lines[k]!.trim() === "") {
+      k++;
+    }
+    if (k > j && k < lines.length && marker.test(lines[k]!)) {
+      j = k;
+      continue;
+    }
+    break;
+  }
+  return { items, next: j };
 }
 
 /** Inline pipeline for one line (or heading/list-item content): code spans, links, emphasis. */
