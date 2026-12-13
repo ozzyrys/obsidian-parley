@@ -1781,21 +1781,33 @@ button.parley-image-select-btn.is-active {
 }
 
 .parley-image-region-rect.is-resolved {
+  cursor: default;
   border-color: var(--text-success, #3fb950);
   background-color: color-mix(in srgb, var(--text-success, #3fb950) 8%, transparent);
 }
 
-.parley-image-region-rect.is-pulsing {
-  animation: parley-region-pulse 0.65s ease-out;
+/* Inline card hosted by the overlay for a clicked open-region rect: a
+   floating card just below the rect, mirroring the CM6 inline card visuals. */
+.parley-image-region-card {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: auto;
+  width: 360px;
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s, 0 2px 8px rgba(0, 0, 0, 0.35));
+  font-size: 0.9em;
+  overflow: hidden;
 }
 
-@keyframes parley-region-pulse {
-  0% {
-    background-color: color-mix(in srgb, var(--interactive-accent) 40%, transparent);
-  }
-  100% {
-    background-color: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
-  }
+/* The card nests a full ThreadCard; drop its redundant inner border/surface. */
+.parley-image-region-card .parley-thread-card {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
 }
 
 .parley-image-region-draft {

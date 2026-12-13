@@ -158,6 +158,30 @@ export function imageRegionToClientRect(region: NormalizedRegion, imgRect: Rect)
   };
 }
 
+/**
+ * Places a popover (composer or inline card) just below a region rect: below
+ * it, flipped above near the viewport bottom, clamped inside the viewport
+ * with an 8px margin. Returns viewport coordinates.
+ */
+export function placePopoverBelowRegion(
+  regionRect: Rect,
+  width: number,
+  height: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): { top: number; left: number } {
+  let top = regionRect.top + regionRect.height + 8;
+  if (top + height > viewportHeight - 8) {
+    top = regionRect.top - height - 8;
+  }
+  top = Math.min(Math.max(8, top), Math.max(8, viewportHeight - height - 8));
+  const left = Math.min(
+    Math.max(8, regionRect.left),
+    Math.max(8, viewportWidth - width - 8),
+  );
+  return { top, left };
+}
+
 /** CSS background properties that crop-render a normalized region of an image. */
 export interface RegionCropStyle {
   readonly backgroundSize: string;

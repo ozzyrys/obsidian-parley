@@ -11,6 +11,12 @@ export interface InlineThreadCardProps {
   readonly filePath: string;
   readonly threadId: string;
   readonly controller: ParleyThreadsController;
+  /**
+   * Overrides the header close button (the image-region overlay hosts the
+   * card in its own React tree and closes per-leaf state, not the CM6
+   * inline-thread effect).
+   */
+  readonly onCloseRequest?: () => void;
 }
 
 /**
@@ -21,7 +27,7 @@ export interface InlineThreadCardProps {
  * Renders the whole card chrome: header (status + line ref + actions | close)
  * plus the inline ThreadCard variant.
  */
-export function InlineThreadCard({ filePath, threadId, controller }: InlineThreadCardProps) {
+export function InlineThreadCard({ filePath, threadId, controller, onCloseRequest }: InlineThreadCardProps) {
   // Stable slice only — zustand v5 re-subscribes on every change when a
   // selector returns a fresh reference (React error #185).
   const summaries = useStore(controller.store, (s) => s.vaultThreadSummaries);
@@ -126,7 +132,11 @@ export function InlineThreadCard({ filePath, threadId, controller }: InlineThrea
             className="parley-icon-btn parley-inline-thread-card-close"
             title="Close card"
             aria-label="Close thread card"
-            onClick={() => controller.closeInlineThread(filePath)}
+            onClick={() =>
+              onCloseRequest !== undefined
+                ? onCloseRequest()
+                : controller.closeInlineThread(filePath)
+            }
           >
             <CloseIcon size={15} />
           </button>

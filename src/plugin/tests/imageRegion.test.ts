@@ -11,6 +11,7 @@ import {
   isRegionDragStartPointer,
   MIN_REGION_DRAG_PX,
   pendingImageRegion,
+  placePopoverBelowRegion,
   shouldRetryImageOverlaySync,
   type Rect,
 } from "../src/anchors/imageRegion";
@@ -291,5 +292,39 @@ describe("pendingImageRegion", () => {
         "images/probe.png",
       ),
     ).toBeNull();
+  });
+});
+
+describe("placePopoverBelowRegion", () => {
+  const regionRect: Rect = { left: 100, top: 200, width: 80, height: 40 };
+
+  it("places the popover below the region with an 8px gap", () => {
+    expect(placePopoverBelowRegion(regionRect, 340, 220, 1280, 800)).toEqual({
+      top: 248,
+      left: 100,
+    });
+  });
+
+  it("flips above the region near the viewport bottom when there is room", () => {
+    // Below would be 458+220=678 > 692 → flip: 450-220-8 = 222.
+    const low: Rect = { left: 100, top: 450, width: 80, height: 40 };
+    expect(placePopoverBelowRegion(low, 340, 220, 1280, 700).top).toBe(222);
+  });
+
+  it("clamps to the top margin when the flipped popover does not fit either", () => {
+    // Below: 148+600=748 > 692 → flip: 100-600-8 = -508 → clamp to 8.
+    const tall: Rect = { left: 100, top: 100, width: 80, height: 40 };
+    expect(placePopoverBelowRegion(tall, 340, 600, 1280, 700).top).toBe(8);
+  });
+
+  it("clamps the left edge into the viewport", () => {
+    // Right-edge region: max(8,1200) clamped by 1280-340-8 = 932.
+    const right: Rect = { left: 1200, top: 200, width: 80, height: 40 };
+    expect(placePopoverBelowRegion(right, 340, 220, 1280, 800).left).toBe(932);
+  });
+
+  it("keeps the left edge at the 8px margin for far-left regions", () => {
+    const farLeft: Rect = { left: -50, top: 200, width: 80, height: 40 };
+    expect(placePopoverBelowRegion(farLeft, 340, 220, 1280, 800).left).toBe(8);
   });
 });
