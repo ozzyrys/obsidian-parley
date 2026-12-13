@@ -326,6 +326,278 @@ describe("parley CM6 StateField", () => {
     expect(sawWidget).toBe(false);
   });
 
+  it("places insert widget at exact mid-anchor offset without del-marking equal text", () => {
+    const { extension, anchorField } = makeExtension();
+    const doc = "Current contents: cdd.md\n- standing constraints.";
+    const oldText = doc;
+    const insertIdx = doc.length - 1; // right before trailing '.'
+    const prefixText = doc.slice(0, insertIdx);
+    const state = EditorState.create({ doc, extensions: [extension] });
+
+    const next = state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [
+          makeThread({
+            id: "thr_ins",
+            anchor: {
+              kind: "markdown_text",
+              status: "attached",
+              exact: oldText,
+              current_text: oldText,
+              prefix: "",
+              suffix: "",
+              start_offset: 0,
+              end_offset: doc.length,
+              start_line: 1,
+              end_line: 2,
+            },
+            suggestion: {
+              id: "sug_ins",
+              source_message_id: null,
+              old_text: oldText,
+              replacement_text: `${prefixText}; new note.`,
+              status: "pending",
+              diff_spans: [
+                { kind: "equal", text: prefixText },
+                { kind: "insert", text: "; new note" },
+                { kind: "equal", text: "." },
+              ],
+              created_at: "2026-01-01T00:00:00Z",
+              resolved_at: null,
+            },
+          }),
+        ],
+        selectedThreadId: null,
+      }),
+    }).state;
+
+    const data = next.field(anchorField);
+    let delMarks = 0;
+    const widgets: Array<{ from: number; side: number; className: string }> = [];
+
+    for (const cursor = RangeSet.iter([data.deco]); cursor.value; cursor.next()) {
+      const spec = cursor.value.spec as {
+        class?: string;
+        widget?: { constructor: { name: string } };
+        side?: number;
+      };
+      if (spec.class === "parley-cm-suggest-del") {
+        delMarks++;
+      }
+      if (spec.widget) {
+        widgets.push({
+          from: cursor.from,
+          side: spec.side ?? 0,
+          className: spec.widget.constructor.name,
+        });
+      }
+    }
+
+    expect(delMarks).toBe(0);
+    expect(widgets).toEqual([
+      { from: insertIdx, side: 1, className: "InlineSuggestionInsertWidget" },
+      { from: doc.length, side: 1, className: "InlineSuggestionActionsWidget" },
+    ]);
+  });
+
+  it("coalesces fragmented multi-word replacement into one del mark, one insert widget, and actions", () => {
+    const { extension, anchorField } = makeExtension();
+    const doc = "objective is an external factor.";
+    const from = doc.indexOf("an external factor");
+    const to = from + "an external factor".length;
+    const state = EditorState.create({ doc, extensions: [extension] });
+
+    const next = state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [
+          makeThread({
+            id: "thr_rep",
+            anchor: {
+              kind: "markdown_text",
+              status: "attached",
+              exact: "an external factor",
+              current_text: "an external factor",
+              prefix: "objective is ",
+              suffix: ".",
+              start_offset: from,
+              end_offset: to,
+              start_line: 1,
+              end_line: 1,
+            },
+            suggestion: {
+              id: "sug_rep",
+              source_message_id: null,
+              old_text: "an external factor",
+              replacement_text: "a physical landmark",
+              status: "pending",
+              diff_spans: [
+                { kind: "delete", text: "an" },
+                { kind: "insert", text: "a" },
+                { kind: "equal", text: " " },
+                { kind: "delete", text: "external" },
+                { kind: "insert", text: "physical" },
+                { kind: "equal", text: " " },
+                { kind: "delete", text: "factor" },
+                { kind: "insert", text: "landmark" },
+              ],
+              created_at: "2026-01-01T00:00:00Z",
+              resolved_at: null,
+            },
+          }),
+        ],
+        selectedThreadId: null,
+      }),
+    }).state;
+
+    const data = next.field(anchorField);
+    const delRanges: Array<[number, number]> = [];
+    const widgets: Array<{ from: number; side: number; name: string }> = [];
+
+    data.deco.between(0, next.doc.length, (f, t, value) => {
+      const spec = value.spec as { class?: string; widget?: { constructor: { name: string } }; side?: number };
+      if (spec.class === "parley-cm-suggest-del") {
+        delRanges.push([f, t]);
+      }
+      if (spec.widget) {
+        widgets.push({ from: f, side: spec.side ?? 0, name: spec.widget.constructor.name });
+      }
+    });
+
+    expect(delRanges).toEqual([[from, to]]);
+    expect(widgets).toEqual([
+      { from: to, side: 1, name: "InlineSuggestionInsertWidget" },
+      { from: to, side: 1, name: "InlineSuggestionActionsWidget" },
+    ]);
+  });
+
+  it("emits delete mark and actions widget without insert widget for pure deletion", () => {
+    const { extension, anchorField } = makeExtension();
+    const doc = "Remove this part.";
+    const from = 7;
+    const to = 11;
+    const state = EditorState.create({ doc, extensions: [extension] });
+
+    const next = state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [
+          makeThread({
+            id: "thr_del",
+            anchor: {
+              kind: "markdown_text",
+              status: "attached",
+              exact: "this",
+              current_text: "this",
+              prefix: "Remove ",
+              suffix: " part.",
+              start_offset: from,
+              end_offset: to,
+              start_line: 1,
+              end_line: 1,
+            },
+            suggestion: {
+              id: "sug_del",
+              source_message_id: null,
+              old_text: "this",
+              replacement_text: "",
+              status: "pending",
+              diff_spans: [{ kind: "delete", text: "this" }],
+              created_at: "2026-01-01T00:00:00Z",
+              resolved_at: null,
+            },
+          }),
+        ],
+        selectedThreadId: null,
+      }),
+    }).state;
+
+    const data = next.field(anchorField);
+    const delRanges: Array<[number, number]> = [];
+    const widgets: string[] = [];
+
+    data.deco.between(0, next.doc.length, (f, t, value) => {
+      const spec = value.spec as { class?: string; widget?: { constructor: { name: string } } };
+      if (spec.class === "parley-cm-suggest-del") {
+        delRanges.push([f, t]);
+      }
+      if (spec.widget) {
+        widgets.push(spec.widget.constructor.name);
+      }
+    });
+
+    expect(delRanges).toEqual([[from, to]]);
+    expect(widgets).toEqual(["InlineSuggestionActionsWidget"]);
+  });
+
+  it("renders inline suggestion on padded markdown table row when old_text uses compact spaces", () => {
+    const { extension, anchorField } = makeExtension();
+    const paddedRow = "| row1    | val1    |";
+    const compactOld = "| row1 | val1 |";
+    const state = EditorState.create({ doc: paddedRow, extensions: [extension] });
+
+    const next = state.update({
+      effects: setParleyEditorThreads.of({
+        filePath: "notes/a.md",
+        threads: [
+          makeThread({
+            id: "thr_tbl",
+            anchor: {
+              kind: "markdown_text",
+              status: "attached",
+              exact: paddedRow,
+              current_text: paddedRow,
+              prefix: "",
+              suffix: "",
+              start_offset: 0,
+              end_offset: paddedRow.length,
+              start_line: 1,
+              end_line: 1,
+            },
+            suggestion: {
+              id: "sug_tbl",
+              source_message_id: null,
+              old_text: compactOld,
+              replacement_text: `${compactOld}\n| row2 | val2 |`,
+              status: "pending",
+              diff_spans: [
+                { kind: "equal", text: compactOld },
+                { kind: "insert", text: "\n| row2 | val2 |" },
+              ],
+              created_at: "2026-01-01T00:00:00Z",
+              resolved_at: null,
+            },
+          }),
+        ],
+        selectedThreadId: null,
+      }),
+    }).state;
+
+    const data = next.field(anchorField);
+    let delMarks = 0;
+    const widgets: Array<{ from: number; name: string }> = [];
+
+    for (const cursor = RangeSet.iter([data.deco]); cursor.value; cursor.next()) {
+      const spec = cursor.value.spec as {
+        class?: string;
+        widget?: { constructor: { name: string } };
+      };
+      if (spec.class === "parley-cm-suggest-del") {
+        delMarks++;
+      }
+      if (spec.widget) {
+        widgets.push({ from: cursor.from, name: spec.widget.constructor.name });
+      }
+    }
+
+    expect(delMarks).toBe(0);
+    expect(widgets).toEqual([
+      { from: paddedRow.length, name: "InlineSuggestionInsertWidget" },
+      { from: paddedRow.length, name: "InlineSuggestionActionsWidget" },
+    ]);
+  });
+
   it("skips orphaned anchors and resolved threads", () => {
     const { extension, anchorField } = makeExtension();
     const state = EditorState.create({ doc: "0123456789", extensions: [extension] });
@@ -548,6 +820,55 @@ describe("parley CM6 inline thread card", () => {
     const data = state.field(anchorField);
     expect(data.openInlineThreadId).toBe("thr_a");
     expect(widgetRanges(data.deco, 10)).toEqual([]);
+  });
+
+  it("orders suggestion insert and actions widgets before an open inline thread card at lineEnd", () => {
+    const threadWithSug: CommentThread = {
+      ...threadA,
+      anchor: {
+        kind: "markdown_text",
+        status: "attached",
+        exact: "56789",
+        current_text: "56789",
+        prefix: "01234",
+        suffix: "",
+        start_offset: 5,
+        end_offset: 10,
+        start_line: 1,
+        end_line: 1,
+      },
+      suggestion: {
+        id: "sug_order",
+        source_message_id: null,
+        old_text: "56789",
+        replacement_text: "ABCDE",
+        status: "pending",
+        diff_spans: [
+          { kind: "delete", text: "56789" },
+          { kind: "insert", text: "ABCDE" },
+        ],
+        created_at: "2026-01-01T00:00:00Z",
+        resolved_at: null,
+      },
+    };
+    const { extension, anchorField } = makeCardExtension(makeCardController());
+    let state = EditorState.create({ doc: "0123456789", extensions: [extension] });
+    state = pushThreads(state, [threadWithSug]);
+    state = state.update({ effects: setParleyInlineThread.of("thr_a") }).state;
+
+    const widgetOrder: Array<{ from: number; side: number; name: string }> = [];
+    state.field(anchorField).deco.between(0, 10, (from, _to, value) => {
+      const spec = value.spec as { widget?: { constructor: { name: string } }; side?: number };
+      if (spec.widget) {
+        widgetOrder.push({ from, side: spec.side ?? 0, name: spec.widget.constructor.name });
+      }
+    });
+
+    expect(widgetOrder).toEqual([
+      { from: 10, side: 1, name: "InlineSuggestionInsertWidget" },
+      { from: 10, side: 1, name: "InlineSuggestionActionsWidget" },
+      { from: 10, side: 1, name: "InlineThreadCardWidget" },
+    ]);
   });
 });
 

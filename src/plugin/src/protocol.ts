@@ -158,6 +158,7 @@ export interface SuggestionDecisionRequestDto {
   readonly action: "accept" | "reject";
   readonly already_applied_in_editor?: boolean;
   readonly applied_start_offset?: number | null;
+  readonly applied_end_offset?: number | null;
   readonly document_text?: string | null;
 }
 

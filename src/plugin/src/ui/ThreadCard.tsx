@@ -289,7 +289,9 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
           {suggestion?.status === "pending" ? (
             <div onClick={stopIfButton}>
               <DiffPreview
+                compact
                 suggestion={suggestion}
+                disabled={busyAction !== null}
                 onAccept={() => void runAction("accept", () => controller.acceptSuggestion(summary.file_path, thread))}
                 onReject={() => void runAction("reject", () => controller.rejectSuggestion(summary.file_path, thread))}
               />
@@ -498,6 +500,7 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
           {suggestion && (
             <DiffPreview
               suggestion={suggestion}
+              disabled={busyAction !== null}
               onAccept={() => void runAction("accept", () => controller.acceptSuggestion(summary.file_path, thread))}
               onReject={() => void runAction("reject", () => controller.rejectSuggestion(summary.file_path, thread))}
             />

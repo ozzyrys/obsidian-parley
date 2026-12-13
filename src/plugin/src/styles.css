@@ -434,24 +434,10 @@ button.parley-icon-btn-danger:hover:not(:disabled) {
 .parley-cm-suggest-del {
   text-decoration: line-through;
   background-color: color-mix(in srgb, var(--text-error) 14%, transparent);
-}
-
-.parley-inline-suggestion-widget {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 3px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background-color: var(--background-secondary);
-  border: 1px solid var(--background-modifier-border);
-  font-size: 0.86em;
-  vertical-align: baseline;
-}
-
-.parley-cm-suggest-diff {
-  display: inline-flex;
-  gap: 3px;
+  border-radius: 3px;
+  padding: 1px 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .parley-cm-suggest-delete,
@@ -471,29 +457,58 @@ button.parley-icon-btn-danger:hover:not(:disabled) {
   padding: 0 4px;
 }
 
+.parley-cm-suggest-insert {
+  display: inline;
+  white-space: pre-wrap;
+  padding: 1px 5px;
+  margin: 0 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.parley-cm-suggest-prefix,
+.parley-diff-prefix {
+  user-select: none;
+  font-weight: var(--font-semibold, 600);
+  opacity: 0.8;
+}
+
 .parley-diff-span.parley-diff-equal {
   color: var(--text-muted);
 }
 
 .parley-inline-suggestion-actions {
-  display: inline-flex;
-  gap: 4px;
+  display: inline;
+  margin-left: 4px;
 }
 
-.parley-inline-suggestion-actions button {
+.parley-inline-suggestion-actions button.parley-suggest-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: auto;
-  padding: 1px 6px;
-  border-radius: 4px;
+  margin: 2px 4px 2px 0;
+  padding: 2px 8px;
+  border-radius: 5px;
   border: 1px solid var(--background-modifier-border);
   background-color: var(--background-primary);
   box-shadow: none;
   color: var(--text-normal);
-  font-size: 0.92em;
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-smaller, 0.82em);
+  font-weight: var(--font-medium, 500);
+  line-height: 1.35;
+  vertical-align: baseline;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.parley-inline-suggestion-actions button:hover {
+.parley-inline-suggestion-actions button.parley-suggest-action-btn:hover {
   background-color: var(--background-modifier-hover);
+}
+
+.parley-inline-suggestion-actions button.parley-suggest-action-btn svg {
+  flex-shrink: 0;
 }
 
 .cm-tooltip.parley-selection-tooltip {
@@ -1044,18 +1059,20 @@ textarea.parley-textarea:focus-visible {
 
 .parley-diff-preview {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  flex-wrap: wrap;
-  border-radius: 4px;
-  padding: 4px 6px;
+  border-radius: 5px;
+  padding: 5px 6px;
   background: var(--background-secondary);
   font-size: 0.85em;
+  min-width: 0;
 }
 
 .parley-diff-badge {
+  flex-shrink: 0;
   font-size: 0.75em;
-  text-transform: uppercase;
+  line-height: 1.4;
+  margin-top: 1px;
   border-radius: 3px;
   padding: 1px 5px;
   background: var(--background-modifier-border);
@@ -1074,23 +1091,45 @@ textarea.parley-textarea:focus-visible {
   background: color-mix(in srgb, var(--text-error) 20%, transparent);
 }
 
-.parley-diff-spans,
-.parley-diff-fallback {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 1px;
+.parley-diff-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  max-height: 240px;
+  overflow-y: auto;
   font-family: var(--font-monospace, monospace);
+}
+
+.parley-diff-preview.is-compact .parley-diff-body {
+  max-height: 4.5em;
+  overflow: hidden;
+}
+
+.parley-diff-span {
+  display: inline;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 .parley-diff-arrow {
   color: var(--text-muted);
   margin: 0 2px;
+  user-select: none;
 }
 
 .parley-diff-actions {
   display: inline-flex;
-  gap: 4px;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
   margin-left: auto;
+}
+
+.parley-diff-actions button.parley-icon-btn {
+  width: 22px;
+  height: 22px;
 }
 
 .parley-batch-bar {

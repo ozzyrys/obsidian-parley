@@ -4,6 +4,12 @@ import type {
   SuggestionDecisionRequestDto,
   ThreadSummaryDto,
 } from "../protocol";
+import {
+  findAllHorizontalWhitespaceOccurrences,
+  horizontalWhitespaceEndsWith,
+  horizontalWhitespaceEquals,
+  horizontalWhitespaceStartsWith,
+} from "../ui/diffSpans";
 
 /**
  * Minimal editor adapter so the accept protocol is unit-testable without
@@ -48,28 +54,33 @@ const ANCHOR_CONTEXT_RADIUS = 200;
  */
 function anchorContextMatches(
   docText: string,
-  candidate: number,
-  oldText: string,
+  from: number,
+  to: number,
   anchor: MarkdownTextAnchor,
+  ignoreHorizontalWhitespace: boolean,
 ): boolean {
-  const docPrefix = docText.slice(Math.max(0, candidate - ANCHOR_CONTEXT_RADIUS), candidate);
-  const docSuffix = docText.slice(
-    candidate + oldText.length,
-    candidate + oldText.length + ANCHOR_CONTEXT_RADIUS,
-  );
+  const docPrefix = docText.slice(Math.max(0, from - ANCHOR_CONTEXT_RADIUS), from);
+  const docSuffix = docText.slice(to, to + ANCHOR_CONTEXT_RADIUS);
+  const expectedPrefix = anchor.prefix.slice(-ANCHOR_CONTEXT_RADIUS);
+  const expectedSuffix = anchor.suffix.slice(0, ANCHOR_CONTEXT_RADIUS);
+  if (!ignoreHorizontalWhitespace) {
+    return docPrefix.endsWith(expectedPrefix) && docSuffix.startsWith(expectedSuffix);
+  }
   return (
-    docPrefix.endsWith(anchor.prefix.slice(-ANCHOR_CONTEXT_RADIUS)) &&
-    docSuffix.startsWith(anchor.suffix.slice(0, ANCHOR_CONTEXT_RADIUS))
+    horizontalWhitespaceEndsWith(docPrefix, expectedPrefix) &&
+    horizontalWhitespaceStartsWith(docSuffix, expectedSuffix)
   );
 }
 
 /**
  * Locates `oldText` in the live editor document.
  *
- * 1. The anchor's `[start_offset, end_offset]` slice must match exactly.
+ * 1. The anchor's `[start_offset, end_offset]` slice matches exactly or up to
+ *    horizontal-whitespace table-padding differences.
  * 2. Otherwise (user typed before the debounced buffer reconcile landed) the
  *    best occurrence wins: anchor-context (prefix/suffix) agreement first,
- *    then distance to `anchor.start_offset` (MIN-PLG-10).
+ *    then distance to `anchor.start_offset` (MIN-PLG-10). Falls back to
+ *    horizontal-whitespace search if ordinal search finds 0 matches.
  * 3. Ambiguous or context-mismatched distant fallbacks throw instead of
  *    silently mutating the wrong occurrence — the daemon's closed-file path
  *    (ParleyWorkspaceService) does the same.
@@ -81,15 +92,31 @@ function resolveOldTextSpan(
   anchor: MarkdownTextAnchor,
   oldText: string,
 ): ResolvedSpan {
-  if (docText.slice(anchor.start_offset, anchor.end_offset) === oldText) {
-    return { from: anchor.start_offset, to: anchor.end_offset };
+  if (
+    anchor.start_offset >= 0 &&
+    anchor.start_offset < anchor.end_offset &&
+    anchor.end_offset <= docText.length
+  ) {
+    const directSlice = docText.slice(anchor.start_offset, anchor.end_offset);
+    if (
+      directSlice === oldText ||
+      (directSlice.length > 0 && horizontalWhitespaceEquals(directSlice, oldText))
+    ) {
+      return { from: anchor.start_offset, to: anchor.end_offset };
+    }
   }
 
-  const candidates: number[] = [];
+  let candidates: Array<{ from: number; to: number }> = [];
   let index = docText.indexOf(oldText);
   while (index >= 0) {
-    candidates.push(index);
+    candidates.push({ from: index, to: index + oldText.length });
     index = docText.indexOf(oldText, index + 1);
+  }
+
+  let usedWhitespaceTolerance = false;
+  if (candidates.length === 0) {
+    candidates = findAllHorizontalWhitespaceOccurrences(docText, oldText);
+    usedWhitespaceTolerance = true;
   }
 
   if (candidates.length === 0) {
@@ -99,17 +126,24 @@ function resolveOldTextSpan(
   }
 
   const scored = candidates
-    .map((candidate) => ({
-      candidate,
-      contextMatch: anchorContextMatches(docText, candidate, oldText, anchor),
-      distance: Math.abs(candidate - anchor.start_offset),
+    .map((span) => ({
+      from: span.from,
+      to: span.to,
+      contextMatch: anchorContextMatches(
+        docText,
+        span.from,
+        span.to,
+        anchor,
+        usedWhitespaceTolerance,
+      ),
+      distance: Math.abs(span.from - anchor.start_offset),
     }))
     .sort(
       (a, b) =>
         Number(b.contextMatch) - Number(a.contextMatch) || a.distance - b.distance,
     );
 
-  const best = scored[0] as { candidate: number; contextMatch: boolean; distance: number };
+  const best = scored[0]!;
   const runnerUp = scored[1];
   if (
     runnerUp !== undefined &&
@@ -126,7 +160,7 @@ function resolveOldTextSpan(
     );
   }
 
-  return { from: best.candidate, to: best.candidate + oldText.length };
+  return { from: best.from, to: best.to };
 }
 
 export interface AcceptSuggestionParams {
@@ -176,6 +210,7 @@ export async function acceptThreadSuggestion(
     action: "accept",
     already_applied_in_editor: true,
     applied_start_offset: span.from,
+    applied_end_offset: span.to,
     document_text: editor.getDocText(),
   });
 }

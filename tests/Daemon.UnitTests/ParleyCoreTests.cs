@@ -1107,6 +1107,174 @@ public sealed class ParleyCoreTests : IDisposable
         Assert.Equal(DeliveryState.Draft, dAfter.Thread.Messages[0].DeliveryState);
     }
 
+    [Fact]
+    public void MarkdownAnchorEngine_CreateFromQuote_MatchesPaddedMarkdownTableRowAsAttached()
+    {
+        var paddedDoc =
+            "| path | group | kind | depth | gaps |\n" +
+            "| ---- | ----- | ---- | ----- | ---- |\n" +
+            "| 01-conceptual-design/world-physics-magnetic-tech.md    | 01 conceptual | doc  | 4     | —    |\n";
+        var compactQuote = "| 01-conceptual-design/world-physics-magnetic-tech.md | 01 conceptual | doc | 4 | — |";
+
+        var anchor = MarkdownAnchorEngine.CreateFromQuote(paddedDoc, compactQuote);
+
+        Assert.Equal(AnchorStatus.Attached, anchor.Status);
+        Assert.Equal(3, anchor.StartLine);
+        Assert.Equal(3, anchor.EndLine);
+        Assert.Equal(
+            "| 01-conceptual-design/world-physics-magnetic-tech.md    | 01 conceptual | doc  | 4     | —    |",
+            anchor.CurrentText);
+        Assert.Equal(anchor.CurrentText, paddedDoc.Substring(anchor.StartOffset, anchor.EndOffset - anchor.StartOffset));
+    }
+
+    [Fact]
+    public void MarkdownAnchorEngine_Reconcile_TablePaddingChange_StaysAttachedAndHealsDrifted()
+    {
+        var initialDoc = "| a | b | c |\n| 1 | 2 | 3 |\n";
+        var anchor = MarkdownAnchorEngine.CreateFromQuote(initialDoc, "| 1 | 2 | 3 |");
+        Assert.Equal(AnchorStatus.Attached, anchor.Status);
+
+        var paddedDoc = "| a     | b     | c     |\n| 1     | 2     | 3     |\n";
+        var reconciled = MarkdownAnchorEngine.Reconcile(anchor, paddedDoc);
+
+        Assert.Equal(AnchorStatus.Attached, reconciled.Status);
+        Assert.Equal("| 1     | 2     | 3     |", reconciled.CurrentText);
+        Assert.Equal(paddedDoc.IndexOf("| 1     | 2     | 3     |", StringComparison.Ordinal), reconciled.StartOffset);
+
+        // Pre-existing drifted anchor whose only difference from Exact is table padding also heals back to Attached.
+        var driftedAnchor = anchor with { Status = AnchorStatus.Drifted, CurrentText = "| 1  | 2  | 3  |" };
+        var healed = MarkdownAnchorEngine.Reconcile(driftedAnchor, paddedDoc);
+        Assert.Equal(AnchorStatus.Attached, healed.Status);
+        Assert.Equal("| 1     | 2     | 3     |", healed.CurrentText);
+    }
+
+    [Fact]
+    public void MarkdownAnchorEngine_HorizontalWhitespace_DoesNotMergeWordsOrNewlines()
+    {
+        Assert.True(MarkdownAnchorEngine.HorizontalWhitespaceEquals("a  \t b".AsSpan(), "a b".AsSpan()));
+        Assert.False(MarkdownAnchorEngine.HorizontalWhitespaceEquals("a b".AsSpan(), "ab".AsSpan()));
+        Assert.False(MarkdownAnchorEngine.HorizontalWhitespaceEquals("a\nb".AsSpan(), "a b".AsSpan()));
+        Assert.False(MarkdownAnchorEngine.HorizontalWhitespaceEquals("   ".AsSpan(), " ".AsSpan()));
+        Assert.Empty(MarkdownAnchorEngine.FindAllHorizontalWhitespaceOccurrences("a   b", "   "));
+    }
+
+    [Fact]
+    public async Task ReanchorThread_WithPendingSuggestion_UpdatesOldTextAndDiffSpans()
+    {
+        var notePath = Path.Combine(vaultDir, "reanchor-sug.md");
+        await File.WriteAllTextAsync(notePath, "| a | b |\n| 1 | 2 |\n");
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var created = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "reanchor-sug.md", Quote = "| 1 | 2 |", Body = "Update row." });
+        _ = await svc.AddSuggestionAsync(vault.VaultId, created.Thread.Id, new()
+        {
+            ReplacementText = "| 1 | 2 |\n| 3 | 4 |"
+        });
+
+        var updatedTable = "| a     | b     |\n| 1     | 2     |\n";
+        await File.WriteAllTextAsync(notePath, updatedTable);
+
+        var target = "| 1     | 2     |";
+        var start = updatedTable.IndexOf(target, StringComparison.Ordinal);
+        var reanchored = await svc.ReanchorThreadAsync(vault.VaultId, created.Thread.Id, new()
+        {
+            Anchor = new MarkdownTextAnchor
+            {
+                Status = AnchorStatus.Attached,
+                Exact = target,
+                CurrentText = target,
+                Prefix = "| a     | b     |\n",
+                Suffix = "\n",
+                StartLine = 2,
+                EndLine = 2,
+                StartOffset = start,
+                EndOffset = start + target.Length
+            }
+        });
+
+        Assert.NotNull(reanchored.Thread.Suggestion);
+        Assert.Equal(target, reanchored.Thread.Suggestion!.OldText);
+        Assert.Equal(AnchorStatus.Attached, reanchored.Thread.Anchor.Status);
+
+        var accepted = await svc.DecideSuggestionAsync(
+            vault.VaultId,
+            created.Thread.Id,
+            reanchored.Thread.Suggestion.Id,
+            new() { Action = "accept", AlreadyAppliedInEditor = false });
+
+        Assert.Equal(SuggestionStatus.Accepted, accepted.Thread.Suggestion!.Status);
+        Assert.Contains("| 3 | 4 |", await File.ReadAllTextAsync(notePath));
+    }
+
+    [Fact]
+    public async Task DecideSuggestion_ClosedAndOpenFile_AcceptsHorizontalWhitespaceTablePaddingDrift()
+    {
+        // 1. Closed-file path: suggestion recorded on compact row, file on disk has padded row + sibling below.
+        var closedPath = Path.Combine(vaultDir, "table-closed.md");
+        var initialCompact = "| 1 | 2 |\nTAIL";
+        await File.WriteAllTextAsync(closedPath, initialCompact);
+
+        await using var svc = new ParleyWorkspaceService(new ParleyStorageOptions { AppDataRoot = appDataDir });
+        var vault = await svc.RegisterVaultAsync(new() { VaultPath = vaultDir, ObsidianAppId = "app_1" });
+
+        var tRow = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "table-closed.md", Quote = "| 1 | 2 |", Body = "Add row." });
+        var tTail = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "table-closed.md", Quote = "TAIL", Body = "Tail." });
+        var sug = await svc.AddSuggestionAsync(vault.VaultId, tRow.Thread.Id, new()
+        {
+            ReplacementText = "| 1 | 2 |\n| 3 | 4 |"
+        });
+
+        var paddedDisk = "| 1     | 2     |\nTAIL";
+        await File.WriteAllTextAsync(closedPath, paddedDisk);
+
+        var closedAccepted = await svc.DecideSuggestionAsync(
+            vault.VaultId,
+            tRow.Thread.Id,
+            sug.Thread.Suggestion!.Id,
+            new() { Action = "accept", AlreadyAppliedInEditor = false });
+
+        Assert.Equal(SuggestionStatus.Accepted, closedAccepted.Thread.Suggestion!.Status);
+        var closedAfter = await File.ReadAllTextAsync(closedPath);
+        Assert.Equal("| 1 | 2 |\n| 3 | 4 |\nTAIL", closedAfter);
+
+        var tailAfterClosed = (await svc.GetThreadByIdAsync(vault.VaultId, tTail.Thread.Id))!;
+        var tailAnchorClosed = (MarkdownTextAnchor)tailAfterClosed.Thread.Anchor;
+        Assert.Equal("TAIL", closedAfter.Substring(tailAnchorClosed.StartOffset, tailAnchorClosed.EndOffset - tailAnchorClosed.StartOffset));
+
+        // 2. Open-file path: AppliedStartOffset + AppliedEndOffset reflect actual padded slice replaced in CM6.
+        var openPath = Path.Combine(vaultDir, "table-open.md");
+        await File.WriteAllTextAsync(openPath, initialCompact);
+        var oRow = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "table-open.md", Quote = "| 1 | 2 |", Body = "Add row." });
+        var oTail = await svc.CreateThreadAsync(vault.VaultId, new() { FilePath = "table-open.md", Quote = "TAIL", Body = "Tail." });
+        var oSug = await svc.AddSuggestionAsync(vault.VaultId, oRow.Thread.Id, new()
+        {
+            ReplacementText = "| 1 | 2 |\n| 3 | 4 |"
+        });
+
+        // Simulate editor buffer having padded row "| 1     | 2     |" (len 17) replaced with "| 1 | 2 |\n| 3 | 4 |" (len 19).
+        var appliedDoc = "| 1 | 2 |\n| 3 | 4 |\nTAIL";
+        var openAccepted = await svc.DecideSuggestionAsync(
+            vault.VaultId,
+            oRow.Thread.Id,
+            oSug.Thread.Suggestion!.Id,
+            new()
+            {
+                Action = "accept",
+                AlreadyAppliedInEditor = true,
+                AppliedStartOffset = 0,
+                AppliedEndOffset = 17,
+                DocumentText = appliedDoc
+            });
+
+        Assert.Equal(SuggestionStatus.Accepted, openAccepted.Thread.Suggestion!.Status);
+        var oTailAfter = (await svc.GetThreadByIdAsync(vault.VaultId, oTail.Thread.Id))!;
+        var oTailAnchor = (MarkdownTextAnchor)oTailAfter.Thread.Anchor;
+        Assert.Equal(appliedDoc.IndexOf("TAIL", StringComparison.Ordinal), oTailAnchor.StartOffset);
+        Assert.Equal("TAIL", appliedDoc.Substring(oTailAnchor.StartOffset, oTailAnchor.EndOffset - oTailAnchor.StartOffset));
+    }
+
     private static CommentThread MakeThread(string id, DateTimeOffset ts, ThreadAnchor anchor) => new()
     {
         Id = id,

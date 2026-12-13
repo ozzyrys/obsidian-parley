@@ -171,6 +171,9 @@ public sealed record SuggestionDecisionRequest
     [JsonPropertyName("applied_start_offset")]
     public int? AppliedStartOffset { get; init; }
 
+    [JsonPropertyName("applied_end_offset")]
+    public int? AppliedEndOffset { get; init; }
+
     [JsonPropertyName("document_text")]
     public string? DocumentText { get; init; }
 }

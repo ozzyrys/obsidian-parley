@@ -1048,11 +1048,16 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
 
                     if (resolved.Status == AnchorStatus.Orphaned
                         || resolved.StartOffset < 0
-                        || resolved.EndOffset > lfText.Length
-                        || !string.Equals(
-                            lfText.Substring(resolved.StartOffset, resolved.EndOffset - resolved.StartOffset),
-                            suggestion.OldText,
-                            StringComparison.Ordinal))
+                        || resolved.EndOffset > lfText.Length)
+                    {
+                        throw new ParleyConflictException(
+                            "Target text in vault file has changed since the suggestion was proposed and no longer matches old_text.",
+                            "suggestion_conflict");
+                    }
+
+                    var currentSlice = lfText.Substring(resolved.StartOffset, resolved.EndOffset - resolved.StartOffset);
+                    if (!string.Equals(currentSlice, suggestion.OldText, StringComparison.Ordinal)
+                        && !MarkdownAnchorEngine.HorizontalWhitespaceEquals(currentSlice.AsSpan(), suggestion.OldText.AsSpan()))
                     {
                         throw new ParleyConflictException(
                             "Target text in vault file has changed since the suggestion was proposed and no longer matches old_text.",
@@ -1086,7 +1091,9 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                     if (request.AppliedStartOffset is >= 0)
                     {
                         patchStartOffset = request.AppliedStartOffset.Value;
-                        patchOldEndOffset = patchStartOffset + suggestion.OldText.Length;
+                        patchOldEndOffset = request.AppliedEndOffset is int endOff && endOff >= patchStartOffset
+                            ? endOff
+                            : patchStartOffset + suggestion.OldText.Length;
                     }
 
                     if (!string.IsNullOrEmpty(request.DocumentText))
@@ -1117,7 +1124,10 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                                 if (foundIdx >= 0 && maybeSavedLf.IndexOf(newLfReplacement, foundIdx + 1, StringComparison.Ordinal) < 0)
                                 {
                                     patchStartOffset = foundIdx;
-                                    patchOldEndOffset = foundIdx + suggestion.OldText.Length;
+                                    var explicitSpanLen = request.AppliedStartOffset is int s && request.AppliedEndOffset is int e && e >= s
+                                        ? e - s
+                                        : suggestion.OldText.Length;
+                                    patchOldEndOffset = foundIdx + explicitSpanLen;
                                     patchedLfDoc = maybeSavedLf;
                                 }
                             }
@@ -1125,10 +1135,19 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                     }
 
                     // MIN-CORE-5: the patch region must match the suggestion's
-                    // old_text length, otherwise the sibling shift delta would be
-                    // computed from a span that does not correspond to what was
-                    // actually applied.
-                    if (patchOldEndOffset - patchStartOffset != suggestion.OldText.Length)
+                    // old_text length (or a verified editor-supplied span /
+                    // whitespace-normalized anchor span), otherwise the sibling
+                    // shift delta would be computed from a bogus span.
+                    var actualSpanLen = patchOldEndOffset - patchStartOffset;
+                    var hasExplicitEditorSpan = request.AppliedStartOffset is int expStart && expStart >= 0
+                        && request.AppliedEndOffset is int expEnd && expEnd > expStart
+                        && patchedLfDoc is not null
+                        && patchStartOffset + newLfReplacement.Length <= patchedLfDoc.Length
+                        && patchedLfDoc.AsSpan(patchStartOffset, newLfReplacement.Length).SequenceEqual(newLfReplacement.AsSpan());
+                    var matchesWhitespaceNormalizedAnchor = actualSpanLen == mdAnchor.CurrentText.Length
+                        && MarkdownAnchorEngine.HorizontalWhitespaceEquals(mdAnchor.CurrentText.AsSpan(), suggestion.OldText.AsSpan());
+
+                    if (actualSpanLen != suggestion.OldText.Length && !hasExplicitEditorSpan && !matchesWhitespaceNormalizedAnchor)
                     {
                         throw new ParleyConflictException(
                             "The anchor's stored span no longer matches the suggestion's old_text; cannot safely shift sibling anchors.",
@@ -1523,10 +1542,23 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                 _ => request.Anchor
             };
 
+            var updatedSuggestion = current.Suggestion;
+            if (updatedSuggestion is { Status: SuggestionStatus.Pending } pending
+                && nextAnchor is MarkdownTextAnchor reanchoredMd
+                && reanchoredMd.Status != AnchorStatus.Orphaned)
+            {
+                updatedSuggestion = pending with
+                {
+                    OldText = reanchoredMd.CurrentText,
+                    DiffSpans = WordDiffEngine.ComputeDiff(reanchoredMd.CurrentText, pending.ReplacementText)
+                };
+            }
+
             var now = DateTimeOffset.UtcNow;
             updatedThread = current with
             {
                 Anchor = nextAnchor,
+                Suggestion = updatedSuggestion,
                 UpdatedAt = now
             };
 

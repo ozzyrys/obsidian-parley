@@ -207,6 +207,26 @@ public static class MarkdownAnchorEngine
             return CreateFromOffsets(lfDoc, bestStart, bestStart + normalizedQuote.Length);
         }
 
+        var wsMatches = FindAllHorizontalWhitespaceOccurrences(lfDoc, normalizedQuote);
+
+        if (wsMatches.Count == 1)
+        {
+            return CreateFromOffsets(lfDoc, wsMatches[0].Start, wsMatches[0].End);
+        }
+
+        if (wsMatches.Count > 1)
+        {
+            var bestSpan = SelectBestOccurrence(
+                lfDoc,
+                wsMatches,
+                normalizedPrefix,
+                normalizedSuffix,
+                expectedOffset,
+                lineHint);
+
+            return CreateFromOffsets(lfDoc, bestSpan.Start, bestSpan.End);
+        }
+
         var syntheticAnchor = new MarkdownTextAnchor
         {
             Status = AnchorStatus.Orphaned,
@@ -254,6 +274,11 @@ public static class MarkdownAnchorEngine
         };
     }
 
+    private static AnchorStatus ResolveStatus(string currentText, string exact)
+        => HorizontalWhitespaceEquals(currentText.AsSpan(), exact.AsSpan())
+            ? AnchorStatus.Attached
+            : AnchorStatus.Drifted;
+
     private static bool TryMatchAtOffsets(string doc, MarkdownTextAnchor anchor, out MarkdownTextAnchor result)
     {
         result = anchor;
@@ -270,7 +295,7 @@ public static class MarkdownAnchorEngine
         if (anchor.CurrentText.Length > 0 && slice.SequenceEqual(anchor.CurrentText.AsSpan()))
         {
             // Keep Drifted status if CurrentText had already drifted away from Exact; otherwise Attached
-            var status = string.Equals(anchor.CurrentText, anchor.Exact, StringComparison.Ordinal) ? AnchorStatus.Attached : AnchorStatus.Drifted;
+            var status = ResolveStatus(anchor.CurrentText, anchor.Exact);
             var (startLine, endLine) = ComputeLineSpan(doc, start, end);
             result = UpdateContextAndLines(doc, anchor, start, end, anchor.CurrentText, status, startLine, endLine);
 
@@ -281,6 +306,25 @@ public static class MarkdownAnchorEngine
         {
             var (startLine, endLine) = ComputeLineSpan(doc, start, end);
             result = UpdateContextAndLines(doc, anchor, start, end, anchor.Exact, AnchorStatus.Attached, startLine, endLine);
+
+            return true;
+        }
+
+        if (anchor.Exact.Length > 0 && HorizontalWhitespaceEquals(slice, anchor.Exact.AsSpan()))
+        {
+            var sliceStr = doc.Substring(start, end - start);
+            var (startLine, endLine) = ComputeLineSpan(doc, start, end);
+            result = UpdateContextAndLines(doc, anchor, start, end, sliceStr, AnchorStatus.Attached, startLine, endLine);
+
+            return true;
+        }
+
+        if (anchor.CurrentText.Length > 0 && HorizontalWhitespaceEquals(slice, anchor.CurrentText.AsSpan()))
+        {
+            var sliceStr = doc.Substring(start, end - start);
+            var status = ResolveStatus(sliceStr, anchor.Exact);
+            var (startLine, endLine) = ComputeLineSpan(doc, start, end);
+            result = UpdateContextAndLines(doc, anchor, start, end, sliceStr, status, startLine, endLine);
 
             return true;
         }
@@ -310,7 +354,7 @@ public static class MarkdownAnchorEngine
                         anchor.StartLine);
 
                 var bestEnd = bestStart + anchor.CurrentText.Length;
-                var status = string.Equals(anchor.CurrentText, anchor.Exact, StringComparison.Ordinal) ? AnchorStatus.Attached : AnchorStatus.Drifted;
+                var status = ResolveStatus(anchor.CurrentText, anchor.Exact);
                 var (startLine, endLine) = ComputeLineSpan(doc, bestStart, bestEnd);
                 result = UpdateContextAndLines(doc, anchor, bestStart, bestEnd, anchor.CurrentText, status, startLine, endLine);
 
@@ -322,27 +366,74 @@ public static class MarkdownAnchorEngine
         {
             var exactHits = FindAllOrdinalOccurrences(doc, anchor.Exact);
 
-            if(exactHits.Count <= 0)
+            if (exactHits.Count > 0)
             {
-                return false;
+                var bestStart = exactHits.Count == 1
+                    ? exactHits[0]
+                    : SelectBestExactOccurrence(
+                        doc,
+                        exactHits,
+                        anchor.Exact.Length,
+                        anchor.Prefix,
+                        anchor.Suffix,
+                        anchor.StartOffset,
+                        anchor.StartLine);
+
+                var bestEnd = bestStart + anchor.Exact.Length;
+                var (startLine, endLine) = ComputeLineSpan(doc, bestStart, bestEnd);
+                result = UpdateContextAndLines(doc, anchor, bestStart, bestEnd, anchor.Exact, AnchorStatus.Attached, startLine, endLine);
+
+                return true;
             }
+        }
 
-            var bestStart = exactHits.Count == 1
-                ? exactHits[0]
-                : SelectBestExactOccurrence(
-                    doc,
-                    exactHits,
-                    anchor.Exact.Length,
-                    anchor.Prefix,
-                    anchor.Suffix,
-                    anchor.StartOffset,
-                    anchor.StartLine);
+        if (!string.IsNullOrEmpty(anchor.Exact))
+        {
+            var exactWsHits = FindAllHorizontalWhitespaceOccurrences(doc, anchor.Exact);
 
-            var bestEnd = bestStart + anchor.Exact.Length;
-            var (startLine, endLine) = ComputeLineSpan(doc, bestStart, bestEnd);
-            result = UpdateContextAndLines(doc, anchor, bestStart, bestEnd, anchor.Exact, AnchorStatus.Attached, startLine, endLine);
+            if (exactWsHits.Count > 0)
+            {
+                var bestSpan = exactWsHits.Count == 1
+                    ? exactWsHits[0]
+                    : SelectBestOccurrence(
+                        doc,
+                        exactWsHits,
+                        anchor.Prefix,
+                        anchor.Suffix,
+                        anchor.StartOffset,
+                        anchor.StartLine);
 
-            return true;
+                var currentText = doc.Substring(bestSpan.Start, bestSpan.End - bestSpan.Start);
+                var (startLine, endLine) = ComputeLineSpan(doc, bestSpan.Start, bestSpan.End);
+                result = UpdateContextAndLines(doc, anchor, bestSpan.Start, bestSpan.End, currentText, AnchorStatus.Attached, startLine, endLine);
+
+                return true;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(anchor.CurrentText) && !string.Equals(anchor.Exact, anchor.CurrentText, StringComparison.Ordinal))
+        {
+            var currentWsHits = FindAllHorizontalWhitespaceOccurrences(doc, anchor.CurrentText);
+
+            if (currentWsHits.Count > 0)
+            {
+                var bestSpan = currentWsHits.Count == 1
+                    ? currentWsHits[0]
+                    : SelectBestOccurrence(
+                        doc,
+                        currentWsHits,
+                        anchor.Prefix,
+                        anchor.Suffix,
+                        anchor.StartOffset,
+                        anchor.StartLine);
+
+                var currentText = doc.Substring(bestSpan.Start, bestSpan.End - bestSpan.Start);
+                var status = ResolveStatus(currentText, anchor.Exact);
+                var (startLine, endLine) = ComputeLineSpan(doc, bestSpan.Start, bestSpan.End);
+                result = UpdateContextAndLines(doc, anchor, bestSpan.Start, bestSpan.End, currentText, status, startLine, endLine);
+
+                return true;
+            }
         }
 
         return false;
@@ -383,7 +474,7 @@ public static class MarkdownAnchorEngine
     private static MarkdownTextAnchor BuildDriftedResult(string doc, MarkdownTextAnchor anchor, int matchStart, int matchEnd)
     {
         var newCurrent = doc.Substring(matchStart, matchEnd - matchStart);
-        var status = string.Equals(newCurrent, anchor.Exact, StringComparison.Ordinal) ? AnchorStatus.Attached : AnchorStatus.Drifted;
+        var status = ResolveStatus(newCurrent, anchor.Exact);
         var (startLine, endLine) = ComputeLineSpan(doc, matchStart, matchEnd);
 
         return UpdateContextAndLines(doc, anchor, matchStart, matchEnd, newCurrent, status, startLine, endLine);
@@ -823,6 +914,162 @@ public static class MarkdownAnchorEngine
         return (2.0 * unchanged) / totalTokens;
     }
 
+    private static bool IsHorizontalWhitespace(char ch) => ch is ' ' or '\t';
+
+    private static bool HasNonHorizontalWhitespace(ReadOnlySpan<char> text)
+    {
+        foreach (var ch in text)
+        {
+            if (!IsHorizontalWhitespace(ch))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Compares two spans while treating any contiguous run of horizontal
+    /// whitespace (<c>' '</c> or <c>'\t'</c>) as equivalent, preserving line
+    /// breaks and requiring at least one horizontal whitespace char on both sides
+    /// whenever whitespace is present.
+    /// </summary>
+    public static bool HorizontalWhitespaceEquals(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+    {
+        if (a.SequenceEqual(b))
+        {
+            return true;
+        }
+
+        if (!HasNonHorizontalWhitespace(a) || !HasNonHorizontalWhitespace(b))
+        {
+            return false;
+        }
+
+        var i = 0;
+        var j = 0;
+
+        while (i < a.Length && j < b.Length)
+        {
+            if (IsHorizontalWhitespace(a[i]) && IsHorizontalWhitespace(b[j]))
+            {
+                while (i < a.Length && IsHorizontalWhitespace(a[i]))
+                {
+                    i++;
+                }
+
+                while (j < b.Length && IsHorizontalWhitespace(b[j]))
+                {
+                    j++;
+                }
+            }
+            else if (a[i] == b[j])
+            {
+                i++;
+                j++;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return i == a.Length && j == b.Length;
+    }
+
+    /// <summary>
+    /// Finds all occurrences of <paramref name="needle"/> in <paramref name="haystack"/>
+    /// where contiguous runs of horizontal whitespace (<c>' '</c> or <c>'\t'</c>)
+    /// match regardless of length, returning exact <c>(Start, End)</c> offsets in
+    /// <paramref name="haystack"/>.
+    /// </summary>
+    public static List<(int Start, int End)> FindAllHorizontalWhitespaceOccurrences(string haystack, string needle)
+    {
+        var results = new List<(int Start, int End)>();
+
+        if (string.IsNullOrEmpty(needle) || string.IsNullOrEmpty(haystack) || !HasNonHorizontalWhitespace(needle.AsSpan()))
+        {
+            return results;
+        }
+
+        var needleSb = new StringBuilder(needle.Length);
+        var inSpace = false;
+
+        foreach (var ch in needle)
+        {
+            if (IsHorizontalWhitespace(ch))
+            {
+                if (!inSpace)
+                {
+                    needleSb.Append(' ');
+                    inSpace = true;
+                }
+            }
+            else
+            {
+                needleSb.Append(ch);
+                inSpace = false;
+            }
+        }
+
+        var collapsedNeedle = needleSb.ToString();
+        var haySb = new StringBuilder(haystack.Length);
+        var origStart = new List<int>(haystack.Length);
+        var origEnd = new List<int>(haystack.Length);
+
+        var k = 0;
+
+        while (k < haystack.Length)
+        {
+            if (IsHorizontalWhitespace(haystack[k]))
+            {
+                var runStart = k;
+                k++;
+
+                while (k < haystack.Length && IsHorizontalWhitespace(haystack[k]))
+                {
+                    k++;
+                }
+
+                haySb.Append(' ');
+                origStart.Add(runStart);
+                origEnd.Add(k);
+            }
+            else
+            {
+                haySb.Append(haystack[k]);
+                origStart.Add(k);
+                origEnd.Add(k + 1);
+                k++;
+            }
+        }
+
+        var collapsedHaystack = haySb.ToString();
+
+        if (collapsedHaystack.Length < collapsedNeedle.Length)
+        {
+            return results;
+        }
+
+        var searchFrom = 0;
+
+        while (searchFrom <= collapsedHaystack.Length - collapsedNeedle.Length)
+        {
+            var idx = collapsedHaystack.IndexOf(collapsedNeedle, searchFrom, StringComparison.Ordinal);
+
+            if (idx < 0)
+            {
+                break;
+            }
+
+            results.Add((origStart[idx], origEnd[idx + collapsedNeedle.Length - 1]));
+            searchFrom = idx + 1;
+        }
+
+        return results;
+    }
+
     private static int SelectBestExactOccurrence(
         string doc,
         List<int> matchOffsets,
@@ -832,13 +1079,32 @@ public static class MarkdownAnchorEngine
         int expectedStartOffset,
         int? expectedStartLine)
     {
-        var bestOffset = matchOffsets[0];
+        var spans = new List<(int Start, int End)>(matchOffsets.Count);
+
+        foreach (var offset in matchOffsets)
+        {
+            spans.Add((offset, offset + matchLength));
+        }
+
+        return SelectBestOccurrence(doc, spans, expectedPrefix, expectedSuffix, expectedStartOffset, expectedStartLine).Start;
+    }
+
+    private static (int Start, int End) SelectBestOccurrence(
+        string doc,
+        List<(int Start, int End)> matchSpans,
+        string expectedPrefix,
+        string expectedSuffix,
+        int expectedStartOffset,
+        int? expectedStartLine)
+    {
+        var bestSpan = matchSpans[0];
         var bestScore = double.NegativeInfinity;
         var docScale = Math.Max(1, doc.Length);
 
-        foreach (var candidateStart in matchOffsets)
+        foreach (var candidate in matchSpans)
         {
-            var candidateEnd = candidateStart + matchLength;
+            var candidateStart = candidate.Start;
+            var candidateEnd = candidate.End;
 
             var prefixOverlap = 0.0;
 
@@ -878,14 +1144,14 @@ public static class MarkdownAnchorEngine
             var score = (0.45 * prefixOverlap) + (0.45 * suffixOverlap) + (0.10 * distanceScore);
 
             if (score > bestScore
-                || (Math.Abs(score - bestScore) < 1e-9 && delta < Math.Abs(bestOffset - expectedStartOffset)))
+                || (Math.Abs(score - bestScore) < 1e-9 && delta < Math.Abs(bestSpan.Start - expectedStartOffset)))
             {
                 bestScore = score;
-                bestOffset = candidateStart;
+                bestSpan = candidate;
             }
         }
 
-        return bestOffset;
+        return bestSpan;
     }
 
     private static List<int> FindAllOrdinalOccurrences(string haystack, string needle)

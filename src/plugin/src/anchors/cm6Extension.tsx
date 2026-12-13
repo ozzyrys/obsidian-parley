@@ -17,11 +17,16 @@ import {
 } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
-import type { CommentThread, MarkdownTextAnchor } from "../protocol";
+import type { CommentThread, DiffSpan, MarkdownTextAnchor } from "../protocol";
 import type { PendingNewThread } from "../state/store";
 import { InlineThreadCard } from "../ui/InlineThreadCard";
 import { NewThreadComposer } from "../ui/NewThreadComposer";
 import type { ParleyThreadsController } from "../ui/ThreadsSidebar";
+import {
+  alignDiffSpansToDocSlice,
+  horizontalWhitespaceEquals,
+  resolveInlineSuggestionSpans,
+} from "../ui/diffSpans";
 
 export interface ParleyCm6Callbacks {
   onSelectThread(threadId: string): void;
@@ -79,7 +84,130 @@ function isMarkdownTextAnchor(anchor: CommentThread["anchor"]): anchor is Markdo
   return anchor.kind === "markdown_text";
 }
 
-class InlineSuggestionWidget extends WidgetType {
+function createSuggestSvg(width = 13, height = 13): SVGSVGElement {
+  const svgNs = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  return svg;
+}
+
+function createCheckIconSvg(): SVGSVGElement {
+  const svg = createSuggestSvg();
+  const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+  poly.setAttribute("points", "20 6 9 17 4 12");
+  svg.appendChild(poly);
+  return svg;
+}
+
+function createCloseIconSvg(): SVGSVGElement {
+  const svg = createSuggestSvg();
+  const ns = "http://www.w3.org/2000/svg";
+  const l1 = document.createElementNS(ns, "line");
+  l1.setAttribute("x1", "18");
+  l1.setAttribute("y1", "6");
+  l1.setAttribute("x2", "6");
+  l1.setAttribute("y2", "18");
+  svg.appendChild(l1);
+  const l2 = document.createElementNS(ns, "line");
+  l2.setAttribute("x1", "6");
+  l2.setAttribute("y1", "6");
+  l2.setAttribute("x2", "18");
+  l2.setAttribute("y2", "18");
+  svg.appendChild(l2);
+  return svg;
+}
+
+function createThreadBubbleIconSvg(): SVGSVGElement {
+  const svg = createSuggestSvg();
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z");
+  svg.appendChild(path);
+  return svg;
+}
+
+/**
+ * Renders a single inserted diff span inline inside the document text flow,
+ * keeping raw textContent so markdown syntax stays literal and safe.
+ */
+class InlineSuggestionInsertWidget extends WidgetType {
+  constructor(
+    private readonly threadId: string,
+    private readonly suggestionId: string,
+    private readonly text: string,
+  ) {
+    super();
+  }
+
+  override get lineBreaks(): number {
+    let breaks = 0;
+    for (let i = 0; i < this.text.length; i++) {
+      if (this.text.charCodeAt(i) === 10) {
+        breaks++;
+      }
+    }
+    return breaks;
+  }
+
+  eq(other: InlineSuggestionInsertWidget): boolean {
+    return (
+      other.threadId === this.threadId &&
+      other.suggestionId === this.suggestionId &&
+      other.text === this.text
+    );
+  }
+
+  toDOM(): HTMLElement {
+    if (this.text.trim().length === 0) {
+      const root = document.createElement("span");
+      root.className = "parley-cm-suggest-insert";
+      root.setAttribute("data-parley-thread-id", this.threadId);
+      root.appendChild(document.createTextNode(this.text));
+      return root;
+    }
+
+    const createInsertPill = (content: string): HTMLSpanElement => {
+      const pill = document.createElement("span");
+      pill.className = "parley-cm-suggest-insert";
+      pill.setAttribute("data-parley-thread-id", this.threadId);
+      const prefix = document.createElement("span");
+      prefix.className = "parley-cm-suggest-prefix";
+      prefix.setAttribute("aria-hidden", "true");
+      prefix.textContent = "+ ";
+      pill.appendChild(prefix);
+      pill.appendChild(document.createTextNode(content));
+      return pill;
+    };
+
+    const leadMatch = /^([\r\n]+)([\s\S]*)$/.exec(this.text);
+    if (leadMatch) {
+      const wrapper = document.createElement("span");
+      wrapper.setAttribute("data-parley-thread-id", this.threadId);
+      wrapper.appendChild(document.createTextNode(leadMatch[1]!));
+      wrapper.appendChild(createInsertPill(leadMatch[2]!));
+      return wrapper;
+    }
+
+    return createInsertPill(this.text);
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/**
+ * Renders compact inline Accept / Reject / Thread buttons after the anchored
+ * suggestion range so each button flows and wraps naturally with the text.
+ */
+class InlineSuggestionActionsWidget extends WidgetType {
   constructor(
     private readonly thread: CommentThread,
     private readonly filePath: string,
@@ -88,63 +216,66 @@ class InlineSuggestionWidget extends WidgetType {
     super();
   }
 
-  eq(other: InlineSuggestionWidget): boolean {
+  eq(other: InlineSuggestionActionsWidget): boolean {
     return (
       other.thread.id === this.thread.id &&
-      other.thread.updated_at === this.thread.updated_at
+      other.thread.updated_at === this.thread.updated_at &&
+      other.filePath === this.filePath
     );
   }
 
-  toDOM(): HTMLElement {
-    const root = document.createElement("div");
-    root.className = "parley-inline-suggestion-widget";
-    root.setAttribute("data-parley-thread-id", this.thread.id);
+  toDOM(view: EditorView): HTMLElement {
+    const actions = document.createElement("span");
+    actions.className = "parley-inline-suggestion-actions";
+    actions.setAttribute("data-parley-thread-id", this.thread.id);
 
-    const suggestion = this.thread.suggestion;
-    if (suggestion) {
-      const diff = document.createElement("span");
-      diff.className = "parley-cm-suggest-diff";
+    const buttonDefs: ReadonlyArray<
+      readonly [string, string, () => SVGSVGElement, () => void]
+    > = [
+      [
+        "Accept",
+        "parley-btn-accept",
+        createCheckIconSvg,
+        () => this.callbacks.onAcceptSuggestion(this.filePath, this.thread),
+      ],
+      [
+        "Reject",
+        "parley-btn-reject",
+        createCloseIconSvg,
+        () => this.callbacks.onRejectSuggestion(this.filePath, this.thread),
+      ],
+      [
+        "Thread",
+        "parley-btn-thread",
+        createThreadBubbleIconSvg,
+        () => {
+          this.callbacks.onSelectThread(this.thread.id);
+          view.dispatch({ effects: setParleyInlineThread.of(this.thread.id) });
+        },
+      ],
+    ];
 
-      if (suggestion.diff_spans && suggestion.diff_spans.length > 0) {
-        for (const span of suggestion.diff_spans) {
-          const part = document.createElement("span");
-          part.className = `parley-cm-suggest-${span.kind}`;
-          part.textContent = span.text;
-          diff.appendChild(part);
-        }
-      } else {
-        const insert = document.createElement("span");
-        insert.className = "parley-cm-suggest-insert";
-        insert.textContent = suggestion.replacement_text;
-        diff.appendChild(insert);
+    buttonDefs.forEach(([label, className, makeIcon, onClick], index) => {
+      if (index > 0) {
+        actions.appendChild(document.createElement("wbr"));
       }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `parley-suggest-action-btn ${className}`;
+      button.appendChild(makeIcon());
+      button.appendChild(document.createTextNode(label));
+      button.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onClick();
+      });
+      actions.appendChild(button);
+    });
 
-      root.appendChild(diff);
-
-      const actions = document.createElement("span");
-      actions.className = "parley-inline-suggestion-actions";
-      const buttonDefs: ReadonlyArray<readonly [string, string, () => void]> = [
-        ["Accept", "parley-btn-accept", () => this.callbacks.onAcceptSuggestion(this.filePath, this.thread)],
-        ["Reject", "parley-btn-reject", () => this.callbacks.onRejectSuggestion(this.filePath, this.thread)],
-        ["Thread", "parley-btn-thread", () => this.callbacks.onSelectThread(this.thread.id)],
-      ];
-
-      for (const [label, className, onClick] of buttonDefs) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = className;
-        button.textContent = label;
-        button.addEventListener("click", (event) => {
-          event.stopPropagation();
-          onClick();
-        });
-        actions.appendChild(button);
-      }
-
-      root.appendChild(actions);
-    }
-
-    return root;
+    return actions;
   }
 
   ignoreEvent(): boolean {
@@ -324,22 +455,54 @@ function buildDecorationSet(
     );
 
     // MIN-PLG-8: only render the delete-mark + inline Accept/Reject widget when
-    // the mapped slice actually equals the suggestion's old_text. A drifted or
-    // clamped anchor would otherwise highlight (and offer to delete) the wrong
-    // text; the anchor mark above still shows the thread location.
-    if (
-      item.thread.suggestion?.status === "pending" &&
-      state.sliceDoc(item.from, item.to) === item.thread.suggestion.old_text
-    ) {
-      decorations.push(
-        Decoration.mark({ class: "parley-cm-suggest-del" }).range(item.from, item.to),
-      );
-      decorations.push(
-        Decoration.widget({
-          widget: new InlineSuggestionWidget(item.thread, data.filePath ?? "", callbacks),
-          side: 1,
-        }).range(item.to),
-      );
+    // the mapped slice matches the suggestion's old_text (verbatim or up to
+    // horizontal-whitespace table-padding differences). A drifted or clamped
+    // anchor with modified words still suppresses the suggestion widget.
+    const suggestion = item.thread.suggestion;
+    if (suggestion?.status === "pending") {
+      const slice = state.sliceDoc(item.from, item.to);
+      let spans: DiffSpan[] | null = null;
+      if (slice === suggestion.old_text) {
+        spans = resolveInlineSuggestionSpans(suggestion);
+      } else if (horizontalWhitespaceEquals(slice, suggestion.old_text)) {
+        spans = alignDiffSpansToDocSlice(resolveInlineSuggestionSpans(suggestion), slice);
+      }
+
+      if (spans !== null) {
+        let pos = item.from;
+
+        for (const span of spans) {
+          if (span.kind === "equal") {
+            pos += span.text.length;
+          } else if (span.kind === "delete") {
+            if (span.text.length > 0) {
+              decorations.push(
+                Decoration.mark({
+                  class: "parley-cm-suggest-del",
+                  attributes: { "data-parley-thread-id": item.thread.id },
+                }).range(pos, pos + span.text.length),
+              );
+              pos += span.text.length;
+            }
+          } else if (span.kind === "insert") {
+            if (span.text.length > 0) {
+              decorations.push(
+                Decoration.widget({
+                  widget: new InlineSuggestionInsertWidget(item.thread.id, suggestion.id, span.text),
+                  side: 1,
+                }).range(pos),
+              );
+            }
+          }
+        }
+
+        decorations.push(
+          Decoration.widget({
+            widget: new InlineSuggestionActionsWidget(item.thread, data.filePath ?? "", callbacks),
+            side: 1,
+          }).range(item.to),
+        );
+      }
     }
   }
 

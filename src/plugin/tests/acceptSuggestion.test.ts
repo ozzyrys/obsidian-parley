@@ -130,6 +130,7 @@ describe("acceptThreadSuggestion", () => {
       action: "accept",
       already_applied_in_editor: true,
       applied_start_offset: 0,
+      applied_end_offset: 5,
       document_text: "good\nbye world",
     });
     expect(result.thread.id).toBe("thr_1");
@@ -294,6 +295,97 @@ describe("acceptThreadSuggestion", () => {
     // The occurrence whose surrounding prefix/suffix agree with the anchor wins
     // even though it sits farther from start_offset than the threshold.
     expect(editor.replacements).toEqual([{ from: 7, to: 13, insertText: "goodbye" }]);
+  });
+
+  it("applies compact old_text suggestion onto a padded markdown table row at anchor or shifted position", async () => {
+    const paddedRow = "| item    | status  |";
+    const compactOld = "| item | status |";
+    const doc = `| h       | s       |\n${paddedRow}\n| tail    | ok      |\n`;
+    const rowStart = doc.indexOf(paddedRow);
+    const rowEnd = rowStart + paddedRow.length;
+
+    const editor = new FakeEditor(doc);
+    const client = new FakeClient();
+    const thread = makeMarkdownThread({
+      anchor: {
+        kind: "markdown_text",
+        status: "drifted",
+        exact: compactOld,
+        current_text: compactOld,
+        prefix: "| h | s |\n",
+        suffix: "\n| tail | ok |\n",
+        start_offset: 0,
+        end_offset: compactOld.length,
+        start_line: 1,
+        end_line: 1,
+      },
+      suggestion: {
+        id: "sug_tbl",
+        source_message_id: null,
+        old_text: compactOld,
+        replacement_text: `${compactOld}\n| next | new |`,
+        status: "pending",
+        created_at: "2026-01-01T00:00:00Z",
+        resolved_at: null,
+      },
+    });
+
+    await acceptThreadSuggestion({
+      vaultId: "vault_1",
+      filePath: "notes/a.md",
+      thread,
+      client,
+      findOpenEditor: () => editor,
+    });
+
+    expect(editor.replacements).toEqual([
+      { from: rowStart, to: rowEnd, insertText: `${compactOld}\n| next | new |` },
+    ]);
+    const call = client.calls[0] as { payload: SuggestionDecisionRequestDto };
+    expect(call.payload.applied_start_offset).toBe(rowStart);
+    expect(call.payload.applied_end_offset).toBe(rowEnd);
+  });
+
+  it("does not clamp end_offset past EOF when trailing whitespace was deleted before reconcile", async () => {
+    // Anchor recorded [0, 7) on "| a   |", user deleted trailing space so doc is "| a  |" (len 6).
+    const editor = new FakeEditor("| a  |");
+    const client = new FakeClient();
+    const thread = makeMarkdownThread({
+      anchor: {
+        kind: "markdown_text",
+        status: "attached",
+        exact: "| a   |",
+        current_text: "| a   |",
+        prefix: "",
+        suffix: "",
+        start_offset: 0,
+        end_offset: 7,
+        start_line: 1,
+        end_line: 1,
+      },
+      suggestion: {
+        id: "sug_eof",
+        source_message_id: null,
+        old_text: "| a   |",
+        replacement_text: "| a | b |",
+        status: "pending",
+        created_at: "2026-01-01T00:00:00Z",
+        resolved_at: null,
+      },
+    });
+
+    await acceptThreadSuggestion({
+      vaultId: "vault_1",
+      filePath: "notes/a.md",
+      thread,
+      client,
+      findOpenEditor: () => editor,
+    });
+
+    expect(editor.replacements).toEqual([{ from: 0, to: 6, insertText: "| a | b |" }]);
+    const call = client.calls[0] as { payload: SuggestionDecisionRequestDto };
+    expect(call.payload.applied_start_offset).toBe(0);
+    expect(call.payload.applied_end_offset).toBe(6);
   });
 
   it("delegates to the daemon when the file is not open in any editor", async () => {
