@@ -49,6 +49,15 @@ export function resolveAppDataRoot(overrideDir?: string): string {
 }
 
 /**
+ * Vault-scoped daemon state root: <vault>/.parley/daemon — next to the vault's
+ * other Parley data (.parley/threads), mirroring the plugin-folder convention
+ * so daemon state stays inside the vault by default.
+ */
+export function resolveVaultAppDataRoot(vaultBasePath: string): string {
+  return path.join(vaultBasePath, ".parley", "daemon");
+}
+
+/**
  * SEC-3: validate the machine-written `runtime.json` payload before trusting it.
  * Any violation ⇒ treat the lock as absent so callers spawn a fresh daemon
  * instead of connecting to a potentially hostile host.

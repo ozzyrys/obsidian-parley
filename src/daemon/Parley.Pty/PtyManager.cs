@@ -6,7 +6,11 @@ using Parley.Pty.Windows;
 
 namespace Parley.Pty;
 
-public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? daemonToken = null) : IPtyManager
+public sealed class PtyManager(
+    Func<string>? daemonUrlProvider = null,
+    string? daemonToken = null,
+    string? appDataRoot = null)
+    : IPtyManager
 {
     private readonly ConcurrentDictionary<string, IPtySession> sessions = new(StringComparer.Ordinal);
 
@@ -78,7 +82,13 @@ public sealed class PtyManager(Func<string>? daemonUrlProvider = null, string? d
         }
         var sessionId = IdGenerator.NewPtySessionId();
         var resolvedUrl = daemonUrlProvider?.Invoke() ?? "http://127.0.0.1";
-        var environment = EnvironmentBuilder.Build(vaultId, sessionId, vaultRoot, resolvedUrl, daemonToken ?? string.Empty);
+        var environment = EnvironmentBuilder.Build(
+            vaultId,
+            sessionId,
+            vaultRoot,
+            resolvedUrl,
+            daemonToken ?? string.Empty,
+            appDataRoot);
 
         if (environmentOverrides is not null)
         {

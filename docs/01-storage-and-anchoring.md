@@ -32,6 +32,8 @@ Persistence is abstracted behind `ICommentStore`, configured per vault via `Stor
 - **macOS**: `~/Library/Application Support/Parley/vaults/<vault-id>/threads/<relpath>.threads.json`
 - **Linux**: `${XDG_DATA_HOME:-~/.local/share}/parley/vaults/<vault-id>/threads/<relpath>.threads.json`
 
+For plugin-launched daemons `<AppDataRoot>` is `<vault>/.parley/daemon` (vault-scoped — see 02 §2.1); the OS paths above are the manual-`serve` / explicit-override fallbacks.
+
 `<relpath>` mirrors the vault-relative POSIX path normalized to Unicode NFC (for example, `architecture/api-design.md` maps to `threads/architecture/api-design.md.threads.json`). Path resolution rejects `..` segments, rooted paths, and alternate data streams before touching disk.
 
 ### `vault-id` Resolution and Registry

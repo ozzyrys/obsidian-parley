@@ -11,13 +11,15 @@ public static class EnvironmentBuilder
     private const string VaultIdVariable = "PARLEY_VAULT_ID";
     private const string VaultRootVariable = "PARLEY_VAULT_ROOT";
     private const string SessionIdVariable = "PARLEY_PTY_SESSION_ID";
+    private const string AppDataDirVariable = "PARLEY_APPDATA_DIR";
 
     public static Dictionary<string, string> Build(
         string vaultId,
         string sessionId,
         string vaultRoot,
         string daemonUrl,
-        string daemonToken)
+        string daemonToken,
+        string? appDataRoot = null)
     {
         // NIT-PTY-1: Unix environments are case-sensitive (PATH and Path are distinct keys);
         // Windows environment names are case-insensitive.
@@ -36,6 +38,14 @@ public static class EnvironmentBuilder
         environment[VaultIdVariable] = vaultId;
         environment[VaultRootVariable] = vaultRoot;
         environment[SessionIdVariable] = sessionId;
+
+        // Vault-scoped daemon state (runtime.json, registry, batches) lives under
+        // <vault>/.parley/daemon; parley CLI calls from these PTYs must resolve the
+        // same root, so export it the same way the plugin's spawn path does.
+        if (!string.IsNullOrWhiteSpace(appDataRoot))
+        {
+            environment[AppDataDirVariable] = appDataRoot;
+        }
 
         var basePath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
         var existingPath = environment.GetValueOrDefault("PATH");

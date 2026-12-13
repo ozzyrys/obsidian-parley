@@ -65,7 +65,11 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
 
             ParleyServerApp? serverRef = null;
             var ownsPty = ptyManager is null;
-            var pty = ptyManager ?? new PtyManager(() => serverRef?.BaseUri.ToString() ?? "http://127.0.0.1", token);
+            var pty = ptyManager
+                ?? new PtyManager(
+                    () => serverRef?.BaseUri.ToString() ?? "http://127.0.0.1",
+                    token,
+                    resolvedAppData);
 
             pty.SessionStateChanged += session =>
             {

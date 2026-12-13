@@ -11,7 +11,7 @@ import {
   type WorkspaceLeaf,
 } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
-import { ParleyDaemonClient } from "./daemon/client";
+import { ParleyDaemonClient, resolveVaultAppDataRoot } from "./daemon/client";
 import { ParleyEventSocket } from "./daemon/events";
 import type {
   CommentThread,
@@ -487,7 +487,10 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
 
     try {
       const binaryPath = this.detectDaemonBinaryPath();
-      const client = await ParleyDaemonClient.ensureRunning({ binaryPath });
+      const client = await ParleyDaemonClient.ensureRunning({
+        binaryPath,
+        appDataRoot: resolveVaultAppDataRoot(vaultBasePath),
+      });
       if (!isCurrent()) {
         return;
       }
@@ -635,8 +638,12 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     try {
       let refreshed: ParleyDaemonClient;
       try {
+        const escalationVaultBasePath = this.getVaultBasePath();
         refreshed = await ParleyDaemonClient.ensureRunning({
           binaryPath: this.detectDaemonBinaryPath(),
+          ...(escalationVaultBasePath !== null && {
+            appDataRoot: resolveVaultAppDataRoot(escalationVaultBasePath),
+          }),
         });
       } catch {
         // Daemon unreachable and not startable: the socket keeps retrying.

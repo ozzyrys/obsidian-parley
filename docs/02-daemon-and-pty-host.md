@@ -25,11 +25,12 @@ All JSON serialization across `runtime.json`, REST payloads, WebSocket envelopes
 
 ### 2.1 Runtime Discovery Lockfile (`runtime.json`)
 
-One user-scoped daemon serves one or more open Obsidian vaults on the workstation. On startup, `parley serve` acquires an OS-level exclusive named mutex / file lock (`runtime.lock`) so concurrent startups serialize cleanly, binds Kestrel to `127.0.0.1` on port `0` (OS-assigned ephemeral port), generates a 256-bit cryptographic bearer token (`RandomNumberGenerator.GetBytes(32)` base64url-encoded), and atomically writes `runtime.json` with user-only ACLs (`0600` on Unix; current-user DACL on Windows):
+Each Obsidian vault gets its own daemon: the plugin launches `parley serve --app-data <vault>/.parley/daemon`, so runtime state lives inside the vault next to `.parley/threads/` (per-root `runtime.lock` gives per-vault mutual exclusion; two windows on one vault share that daemon). A manual `parley serve` without `--app-data`/`PARLEY_APPDATA_DIR` falls back to the user-scoped OS default. On startup, `parley serve` acquires an OS-level exclusive named mutex / file lock (`runtime.lock`) so concurrent startups serialize cleanly, binds Kestrel to `127.0.0.1` on port `0` (OS-assigned ephemeral port), generates a 256-bit cryptographic bearer token (`RandomNumberGenerator.GetBytes(32)` base64url-encoded), and atomically writes `runtime.json` with user-only ACLs (`0600` on Unix; current-user DACL on Windows):
 
-- **Windows**: `%LOCALAPPDATA%\Parley\runtime.json`
-- **macOS**: `~/Library/Application Support/Parley/runtime.json`
-- **Linux**: `${XDG_RUNTIME_DIR:-~/.local/share}/parley/runtime.json`
+- **Plugin-launched (default)**: `<vault>/.parley/daemon/runtime.json`
+- **Manual serve — Windows**: `%LOCALAPPDATA%\Parley\runtime.json`
+- **Manual serve — macOS**: `~/Library/Application Support/Parley/runtime.json`
+- **Manual serve — Linux**: `${XDG_RUNTIME_DIR:-~/.local/share}/parley/runtime.json`
 
 ```json
 {

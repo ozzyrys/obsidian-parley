@@ -173,6 +173,6 @@ parley/
 | **Obsidian Plugin Name / ID** | `Parley` / `parley` |
 | **.NET Solution & Root Namespace** | `Parley.slnx` / `Parley.*` (`Parley.Cli`, `Parley.Core`, `Parley.Pty`, `Parley.Server`) |
 | **Single-File Binary** | `parley` (`parley.exe` on Windows) |
-| **OS AppData Namespace** | `%LOCALAPPDATA%\Parley` (Win) · `~/Library/Application Support/Parley` (macOS) · `${XDG_DATA_HOME:-~/.local/share}/parley` (Linux) |
-| **Environment Variable Prefix** | `PARLEY_*` (`PARLEY_DAEMON_URL`, `PARLEY_DAEMON_TOKEN`, `PARLEY_VAULT_ID`, `PARLEY_VAULT_ROOT`, `PARLEY_PTY_SESSION_ID`) |
+| **Daemon State Root** | Default (plugin-launched): `<vault>/.parley/daemon/`; manual `parley serve` fallback: `%LOCALAPPDATA%\Parley` (Win) · `~/Library/Application Support/Parley` (macOS) · `${XDG_DATA_HOME:-~/.local/share}/parley` (Linux); override: `PARLEY_APPDATA_DIR` / `--app-data` |
+| **Environment Variable Prefix** | `PARLEY_*` (`PARLEY_DAEMON_URL`, `PARLEY_DAEMON_TOKEN`, `PARLEY_VAULT_ID`, `PARLEY_VAULT_ROOT`, `PARLEY_PTY_SESSION_ID`, `PARLEY_APPDATA_DIR`) |
 | **Vault Agent Skill Name** | `parley` (`<vault>/.agents/skills/parley/SKILL.md`) |
