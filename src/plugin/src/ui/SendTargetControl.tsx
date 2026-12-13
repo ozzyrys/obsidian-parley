@@ -1,6 +1,7 @@
 import { Notice } from "obsidian";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { ChevronDownIcon, SendIcon } from "./icons";
 import { parseBatchTargetValue } from "./ReviewBatchBar";
@@ -76,13 +77,15 @@ export function SendTargetControl({
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     if (!menuOpen) {
       return;
     }
     const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
         setMenuOpen(false);
       }
     };
@@ -91,11 +94,18 @@ export function SendTargetControl({
         setMenuOpen(false);
       }
     };
+    // The menu is portaled to <body>; any scroll (editor included) invalidates
+    // its viewport coordinates, so close instead of drifting away from the caret.
+    const onScrollOrResize = () => setMenuOpen(false);
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
     };
   }, [menuOpen]);
 
@@ -119,8 +129,16 @@ export function SendTargetControl({
   const openMenu = () => {
     const rect = caretRef.current?.getBoundingClientRect();
     if (rect) {
+      const optionCount = buildSendTargetOptions(ptySessions, presets).length;
+      const height = Math.min(optionCount * 34 + 8, 260);
+      const below = rect.bottom + 4;
+      // Flip above the caret when the menu would run off the viewport bottom.
+      const top =
+        below + height > window.innerHeight - 8
+          ? Math.max(8, rect.top - height - 4)
+          : below;
       setMenuPos({
-        top: rect.bottom + 4,
+        top,
         // Right-align the 240px menu to the caret, clamped inside the viewport.
         left: Math.max(8, Math.min(rect.right - 240, window.innerWidth - 248)),
       });
@@ -154,21 +172,25 @@ export function SendTargetControl({
       >
         <ChevronDownIcon size={12} />
       </button>
-      {menuOpen && menuPos !== null && (
-        <ul
-          className="parley-send-target-menu"
-          role="menu"
-          style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
-        >
-          {buildSendTargetOptions(ptySessions, presets).map((option) => (
-            <li key={option.value}>
-              <button type="button" role="menuitem" onClick={() => void send(option.value)}>
-                {option.label}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {menuOpen &&
+        menuPos !== null &&
+        createPortal(
+          <ul
+            className="parley-send-target-menu"
+            role="menu"
+            ref={menuRef}
+            style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
+          >
+            {buildSendTargetOptions(ptySessions, presets).map((option) => (
+              <li key={option.value}>
+                <button type="button" role="menuitem" onClick={() => void send(option.value)}>
+                  {option.label}
+                </button>
+              </li>
+            ))}
+          </ul>,
+          document.body,
+        )}
     </div>
   );
 }
