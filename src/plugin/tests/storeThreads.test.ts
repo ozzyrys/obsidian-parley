@@ -231,7 +231,7 @@ describe("selectFilteredThreads", () => {
     ]);
   });
 
-  it("applies status filters and hides resolved threads unless showResolved", () => {
+  it("applies status filters; the All tab includes resolved threads", () => {
     const store = createParleyStore();
     store.getState().upsertThread(
       "notes/a.md",
@@ -277,14 +277,6 @@ describe("selectFilteredThreads", () => {
     ]);
 
     store.getState().setStatusFilter("all");
-    expect(selectFilteredThreads(store.getState()).map((s) => s.thread.id).sort()).toEqual([
-      "thr_agent",
-      "thr_draft",
-      "thr_open",
-      "thr_unread",
-    ]);
-
-    store.getState().setShowResolved(true);
     expect(selectFilteredThreads(store.getState()).map((s) => s.thread.id).sort()).toEqual([
       "thr_agent",
       "thr_draft",

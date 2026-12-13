@@ -88,7 +88,6 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   const excludedDraftIds = useStore(controller.store, (s) => s.excludedDraftIds);
   const sidebarScope = useStore(controller.store, (s) => s.sidebarScope);
   const statusFilter = useStore(controller.store, (s) => s.statusFilter);
-  const showResolved = useStore(controller.store, (s) => s.showResolved);
   const activeFilePath = useStore(controller.store, (s) => s.activeFilePath);
   const selectedThreadId = useStore(controller.store, (s) => s.selectedThreadId);
   const pendingNewThread = useStore(controller.store, (s) => s.pendingNewThread);
@@ -100,10 +99,22 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   };
 
   const filtered = useMemo(
-    () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, showResolved }),
-    [summaries, sidebarScope, activeFilePath, statusFilter, showResolved],
+    () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter }),
+    [summaries, sidebarScope, activeFilePath, statusFilter],
   );
   const sorted = useMemo(() => sortByDocumentOrder(filtered), [filtered]);
+
+  // The All tab always shows resolved threads as a separate section below
+  // the active ones, separated by a labeled divider.
+  const unresolved = useMemo(
+    () => sorted.filter((s) => s.thread.status !== "resolved"),
+    [sorted],
+  );
+  const resolved = useMemo(
+    () => sorted.filter((s) => s.thread.status === "resolved"),
+    [sorted],
+  );
+  const showResolvedSection = statusFilter === "all" && resolved.length > 0;
   const staged = useMemo(
     () => stageDrafts({ summaries, excludedDraftIds }),
     [summaries, excludedDraftIds],
@@ -146,15 +157,6 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
             ))}
           </div>
 
-          <label className="parley-show-resolved">
-            <input
-              type="checkbox"
-              checked={showResolved}
-              onChange={(event) => controller.store.getState().setShowResolved(event.target.checked)}
-            />
-            Show Resolved
-          </label>
-
           <div className="parley-scope-toggle">
             {SCOPE_OPTIONS.map((option) => (
               <button
@@ -195,14 +197,30 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
         {sorted.length === 0 ? (
           <div className="parley-threads-empty">No threads match the current filter.</div>
         ) : (
-          sorted.map((summary) => (
-            <ThreadCard
-              key={summary.thread.id}
-              summary={summary}
-              isSelected={summary.thread.id === selectedThreadId}
-              controller={controller}
-            />
-          ))
+          <>
+            {unresolved.map((summary) => (
+              <ThreadCard
+                key={summary.thread.id}
+                summary={summary}
+                isSelected={summary.thread.id === selectedThreadId}
+                controller={controller}
+              />
+            ))}
+            {showResolvedSection && (
+              <div className="parley-resolved-divider">
+                <span>Resolved</span>
+              </div>
+            )}
+            {showResolvedSection &&
+              resolved.map((summary) => (
+                <ThreadCard
+                  key={summary.thread.id}
+                  summary={summary}
+                  isSelected={summary.thread.id === selectedThreadId}
+                  controller={controller}
+                />
+              ))}
+          </>
         )}
       </div>
 

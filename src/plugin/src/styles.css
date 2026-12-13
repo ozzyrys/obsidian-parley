@@ -705,14 +705,25 @@ button.parley-pill.is-active {
   background-color: var(--background-modifier-active-hover, var(--background-primary-alt));
 }
 
-.parley-show-resolved {
-  display: inline-flex;
+/* Labeled divider separating resolved threads from active ones in the All tab. */
+.parley-resolved-divider {
+  display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.84em;
+  gap: 8px;
+  margin: 12px 8px 4px;
   color: var(--text-muted);
-  cursor: pointer;
+  font-size: 0.78em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
   white-space: nowrap;
+}
+
+.parley-resolved-divider::before,
+.parley-resolved-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--background-modifier-border);
 }
 
 .parley-thread-list {

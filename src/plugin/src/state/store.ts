@@ -45,7 +45,6 @@ export interface ParleyClientState {
   readonly dispatchingThreadIds: Readonly<Record<string, true>>;
   readonly sidebarScope: SidebarScope;
   readonly statusFilter: StatusFilter;
-  readonly showResolved: boolean;
   readonly excludedDraftIds: Readonly<Record<string, true>>;
   readonly skillStatus: SkillInstallStatusDto | null;
   setConnection(connected: boolean, vaultId: string | null): void;
@@ -68,7 +67,6 @@ export interface ParleyClientState {
   clearThreadDispatching(threadId: string): void;
   setSidebarScope(scope: SidebarScope): void;
   setStatusFilter(filter: StatusFilter): void;
-  setShowResolved(show: boolean): void;
   toggleDraftStaged(threadId: string, staged?: boolean): void;
   setVaultThreadSummaries(summaries: readonly ThreadSummaryDto[]): void;
   upsertThread(filePath: string, thread: CommentThread): void;
@@ -96,7 +94,6 @@ export function createParleyStore(): ParleyStore {
     dispatchingThreadIds: {},
     sidebarScope: "active_file",
     statusFilter: "open",
-    showResolved: false,
     excludedDraftIds: {},
     skillStatus: null,
     setConnection: (connected, vaultId) =>
@@ -251,7 +248,6 @@ export function createParleyStore(): ParleyStore {
       }),
     setSidebarScope: (scope) => set({ sidebarScope: scope }),
     setStatusFilter: (filter) => set({ statusFilter: filter }),
-    setShowResolved: (show) => set({ showResolved: show }),
     toggleDraftStaged: (threadId, staged) =>
       set((prev) => {
         const excluded = { ...prev.excludedDraftIds };
@@ -387,7 +383,6 @@ export interface FilteredThreadsInput {
   readonly sidebarScope: SidebarScope;
   readonly activeFilePath: string | null;
   readonly statusFilter: StatusFilter;
-  readonly showResolved: boolean;
 }
 
 /** Pure form so React components can memoize over stable state slices. */
@@ -398,9 +393,6 @@ export function filterSummaries(input: FilteredThreadsInput): readonly ThreadSum
       : input.summaries;
 
   return source.filter((s) => {
-    if (!input.showResolved && s.thread.status === "resolved") {
-      return false;
-    }
     switch (input.statusFilter) {
       case "open":
         return s.thread.status === "open";
@@ -422,7 +414,6 @@ export function selectFilteredThreads(state: ParleyClientState): readonly Thread
     sidebarScope: state.sidebarScope,
     activeFilePath: state.activeFilePath,
     statusFilter: state.statusFilter,
-    showResolved: state.showResolved,
   });
 }
 
