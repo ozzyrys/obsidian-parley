@@ -562,9 +562,9 @@ button.parley-selection-comment-btn:hover {
 
 .parley-sidebar-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
   margin: -8px -8px 2px;
   padding: 7px 10px;
@@ -711,11 +711,14 @@ button.parley-resolved-divider {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  width: calc(100% - 16px);
+  height: auto;
   margin: 12px 8px 4px;
   padding: 0;
   border: none;
   background: none;
+  background-color: transparent;
+  box-shadow: none;
   color: var(--text-muted);
   font-size: 0.78em;
   letter-spacing: 0.06em;
@@ -1506,6 +1509,20 @@ select.parley-select option {
   padding: 0;
 }
 
+.parley-inline-card-tags .parley-card-tags {
+  padding: 0 0 8px;
+}
+
+.parley-inline-tag-editor {
+  margin-bottom: 10px;
+}
+
+.parley-inline-tag-editor .parley-tag-editor {
+  padding: 0 0 8px;
+  border-top: none;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
 /* ------------------------------------------------------------------ */
 /* Draft message editing (thread cards)                                */
 /* ------------------------------------------------------------------ */
@@ -1731,6 +1748,8 @@ button.parley-sidebar-autosync:hover:not(:disabled) {
 
 button.parley-sidebar-autosync.is-active {
   color: var(--interactive-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
 }
 
 .parley-send-target-menu button:hover {
@@ -1828,4 +1847,542 @@ button.parley-image-select-btn.is-active {
 .parley-image-region-composer {
   margin: 0;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* S2: sidebar unified search + #tag picker / compact order / grouping / card tags */
+.parley-search-row {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+.parley-order-menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+button.parley-order-select-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  min-height: 30px;
+  margin: 0;
+  padding: 0 7px;
+  border: var(--input-border-width, 1px) solid var(--background-modifier-border);
+  border-radius: var(--input-radius, 5px);
+  background-color: var(--background-modifier-form-field);
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller, 12px);
+  font-weight: var(--font-normal, 400);
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+button.parley-order-select-btn:hover:not(.is-open) {
+  border-color: var(--background-modifier-border-hover);
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-order-select-btn.is-open,
+button.parley-order-select-btn:focus-visible {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+  outline: none;
+}
+
+.parley-order-select-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.parley-order-select-text {
+  line-height: 1;
+}
+
+.parley-order-select-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.parley-order-dropdown {
+  position: absolute;
+  z-index: 65;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 158px;
+  padding: 4px;
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 6px);
+  box-shadow: var(--shadow-s, 0 4px 14px rgba(0, 0, 0, 0.28));
+}
+
+button.parley-order-option,
+button.parley-order-option:hover,
+button.parley-order-option:focus {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  min-height: 26px;
+  margin: 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small, 13px);
+  font-weight: var(--font-normal, 400);
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.parley-order-option.is-highlighted,
+button.parley-order-option.is-highlighted:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-order-option.is-selected {
+  font-weight: var(--font-medium, 500);
+}
+
+button.parley-order-option.is-selected.is-highlighted,
+button.parley-order-option.is-selected.is-highlighted:hover {
+  background-color: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-modifier-hover));
+}
+
+button.parley-sidebar-group-toggle {
+  flex-shrink: 0;
+  height: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+button.parley-sidebar-group-toggle:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-sidebar-group-toggle.is-active {
+  color: var(--interactive-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
+}
+
+.parley-tag-picker {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.parley-tag-picker-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 3px 4px 3px 7px;
+  border: var(--input-border-width, 1px) solid var(--background-modifier-border);
+  border-radius: var(--input-radius, 5px);
+  background-color: var(--background-modifier-form-field);
+  box-sizing: border-box;
+  cursor: text;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.parley-tag-picker-box:hover:not(:focus-within) {
+  border-color: var(--background-modifier-border-hover);
+}
+
+.parley-tag-picker-box:focus-within,
+.parley-tag-picker-box.is-open {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.parley-tag-picker-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* High specificity overrides Obsidian's global input[type="text"] chrome so
+   selected chips and the text cursor live cleanly inside one unified field. */
+.parley-tag-picker-box input.parley-tag-picker-input,
+.parley-tag-picker-box input.parley-tag-picker-input:hover,
+.parley-tag-picker-box input.parley-tag-picker-input:focus,
+.parley-tag-picker-box input.parley-tag-picker-input:focus-visible {
+  flex: 1 1 100px;
+  min-width: 96px;
+  width: auto;
+  height: 22px;
+  min-height: 22px;
+  margin: 0;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  outline: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small, 13px);
+  line-height: 22px;
+}
+
+.parley-tag-picker-box input.parley-tag-picker-input::placeholder {
+  color: var(--text-faint);
+}
+
+.parley-tag-picker-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+button.parley-tag-picker-trigger,
+button.parley-tag-picker-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-faint);
+  font-size: 13px;
+  font-weight: var(--font-semibold, 600);
+  line-height: 1;
+  cursor: pointer;
+}
+
+button.parley-tag-picker-trigger:hover:not(:disabled),
+button.parley-tag-picker-clear:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+  box-shadow: none;
+}
+
+button.parley-tag-picker-trigger.is-active {
+  color: var(--interactive-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+}
+
+button.parley-tag-picker-trigger:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.parley-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 22px;
+  height: auto;
+  padding: 2px 2px 2px 6px;
+  border-radius: var(--radius-s, 4px);
+  background-color: color-mix(in srgb, var(--interactive-accent) 16%, var(--background-secondary));
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 36%, var(--background-modifier-border));
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller, 12px);
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.parley-tag-chip-hash {
+  color: var(--interactive-accent);
+  opacity: 0.85;
+  font-weight: var(--font-medium, 500);
+  line-height: 1.35;
+}
+
+.parley-tag-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.35;
+}
+
+button.parley-tag-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+button.parley-tag-chip-x:hover {
+  color: var(--text-normal);
+  background-color: color-mix(in srgb, var(--text-normal) 12%, transparent);
+  box-shadow: none;
+}
+
+.parley-tag-dropdown {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 6px);
+  box-shadow: var(--shadow-s, 0 4px 14px rgba(0, 0, 0, 0.28));
+}
+
+.parley-tag-dropdown-header {
+  padding: 3px 8px 4px;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: var(--font-semibold, 600);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+/* Beat Obsidian's button:not(.clickable-icon) defaults and use a 3-column grid
+   so the checkmark slot never shifts unselected vs selected labels. */
+button.parley-tag-option,
+button.parley-tag-option:hover,
+button.parley-tag-option:focus {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  min-height: 26px;
+  margin: 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-s, 4px);
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small, 13px);
+  font-weight: var(--font-normal, 400);
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.parley-tag-option.is-highlighted,
+button.parley-tag-option.is-highlighted:hover {
+  background-color: var(--background-modifier-hover);
+}
+
+button.parley-tag-option.is-selected {
+  font-weight: var(--font-medium, 500);
+}
+
+button.parley-tag-option.is-selected.is-highlighted,
+button.parley-tag-option.is-selected.is-highlighted:hover {
+  background-color: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-modifier-hover));
+}
+
+.parley-tag-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--interactive-accent);
+}
+
+.parley-tag-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.parley-tag-option-hash {
+  color: var(--text-faint);
+  margin-right: 1px;
+}
+
+.parley-tag-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.parley-tag-dropdown-empty {
+  padding: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller, 12px);
+  text-align: center;
+}
+
+button.parley-file-group-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  height: auto;
+  margin: 12px 8px 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 0.78em;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button.parley-file-group-divider:hover {
+  color: var(--text-normal);
+}
+
+.parley-file-group-divider::before,
+.parley-file-group-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--background-modifier-border);
+}
+
+.parley-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 6px;
+}
+
+button.parley-card-tag-chip {
+  height: auto;
+  min-height: 0;
+  padding: 1px 7px;
+  margin: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+button.parley-card-tag-chip:hover {
+  color: var(--text-normal);
+  border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+}
+
+button.parley-card-tag-edit.is-active {
+  color: var(--interactive-accent);
+  background-color: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+}
+
+.parley-tag-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.parley-tag-editor-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 3px 6px;
+  border: var(--input-border-width, 1px) solid var(--background-modifier-border);
+  border-radius: var(--input-radius, 5px);
+  background-color: var(--background-modifier-form-field);
+  box-sizing: border-box;
+}
+
+.parley-tag-editor-box:focus-within {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.parley-tag-editor-box input.parley-tag-editor-input,
+.parley-tag-editor-box input.parley-tag-editor-input:hover,
+.parley-tag-editor-box input.parley-tag-editor-input:focus {
+  flex: 1 1 90px;
+  min-width: 72px;
+  width: auto;
+  height: 22px;
+  min-height: 22px;
+  margin: 0;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  outline: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small, 13px);
+  line-height: 22px;
+}
+
+.parley-tag-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }

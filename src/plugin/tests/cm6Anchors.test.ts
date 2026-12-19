@@ -26,6 +26,7 @@ function makeThread(overrides: Partial<CommentThread> = {}): CommentThread {
     anchor: fileAnchor,
     messages: [],
     suggestion: null,
+    tags: [],
     ...overrides,
   };
 }
@@ -723,6 +724,12 @@ describe("parley CM6 inline thread card", () => {
       setAutosyncOpenThreads: () => {},
       setSidebarScope: () => {},
       setStatusFilter: () => {},
+      setSearchQuery: () => {},
+      setSelectedTags: () => {},
+      setSortOrder: () => {},
+      setGroupByFile: () => {},
+      setThreadTags: async () => {},
+      setTagFilter: () => {},
       getDefaultPreset: () => ({
         id: "default",
         label: "Default",
@@ -908,6 +915,12 @@ describe("parley CM6 pending-thread composer", () => {
       setAutosyncOpenThreads: () => {},
       setSidebarScope: () => {},
       setStatusFilter: () => {},
+      setSearchQuery: () => {},
+      setSelectedTags: () => {},
+      setSortOrder: () => {},
+      setGroupByFile: () => {},
+      setThreadTags: async () => {},
+      setTagFilter: () => {},
       getDefaultPreset: () => ({
         id: "default",
         label: "Default",

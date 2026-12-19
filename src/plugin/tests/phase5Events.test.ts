@@ -64,6 +64,7 @@ function makeThread(id = "thr_q1"): CommentThread {
       },
     ],
     suggestion: null,
+    tags: [],
   };
 }
 

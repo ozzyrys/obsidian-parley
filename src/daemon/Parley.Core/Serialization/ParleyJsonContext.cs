@@ -13,6 +13,7 @@ namespace Parley.Core.Serialization;
 [JsonSerializable(typeof(ThreadSummaryDto))]
 [JsonSerializable(typeof(IReadOnlyList<ThreadSummaryDto>))]
 [JsonSerializable(typeof(SetThreadUnreadRequest))]
+[JsonSerializable(typeof(SetThreadTagsRequest))]
 [JsonSerializable(typeof(SkillTargetStatusDto))]
 [JsonSerializable(typeof(IReadOnlyList<SkillTargetStatusDto>))]
 [JsonSerializable(typeof(SkillInstallStatusDto))]

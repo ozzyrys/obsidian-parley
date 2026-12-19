@@ -1,9 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { formatAnchorRange, isAnchorUnhealthy, shortFilePath } from "./anchorLabel";
 import type { ParleyThreadsController } from "./ThreadsSidebar";
-import { AgentActivityBadge, ThreadCard, statusDotClass } from "./ThreadCard";
-import { AlertTriangleIcon, CheckIcon, CloseIcon, SendIcon, TrashIcon } from "./icons";
+import {
+  AgentActivityBadge,
+  ThreadCard,
+  ThreadTagEditor,
+  ThreadTagsRow,
+  statusDotClass,
+} from "./ThreadCard";
+import { AlertTriangleIcon, CheckIcon, CloseIcon, TagIcon, TrashIcon } from "./icons";
 import { ImageRegionThumb } from "./ImageRegionThumb";
 import { SendTargetControl } from "./SendTargetControl";
 
@@ -37,7 +43,12 @@ export function InlineThreadCard({ filePath, threadId, controller, onCloseReques
     controller.store,
     (s) => s.dispatchingThreadIds[threadId] === true,
   );
-  const [busyAction, setBusyAction] = useState<"resolve" | "delete" | null>(null);
+  const [busyAction, setBusyAction] = useState<"resolve" | "delete" | "tags-save" | null>(null);
+  const [editingTags, setEditingTags] = useState(false);
+
+  useEffect(() => {
+    setEditingTags(false);
+  }, [threadId]);
 
   const summary = useMemo(
     () => summaries.find((s) => s.file_path === filePath && s.thread.id === threadId),
@@ -54,7 +65,10 @@ export function InlineThreadCard({ filePath, threadId, controller, onCloseReques
   const hasDrafts = thread.messages.some((m) => m.delivery_state === "draft");
   const unhealthy = isAnchorUnhealthy(thread.anchor);
 
-  const runHeaderAction = (name: "resolve" | "delete", action: () => Promise<void>) => {
+  const runHeaderAction = (
+    name: "resolve" | "delete" | "tags-save",
+    action: () => Promise<void>,
+  ) => {
     if (busyAction !== null) {
       return;
     }
@@ -104,6 +118,17 @@ export function InlineThreadCard({ filePath, threadId, controller, onCloseReques
           )}
           <button
             type="button"
+            className={`parley-icon-btn parley-card-tag-edit${editingTags ? " is-active" : ""}`}
+            title="Add or edit tags"
+            aria-label="Edit thread tags"
+            aria-expanded={editingTags}
+            disabled={busyAction !== null}
+            onClick={() => setEditingTags((prev) => !prev)}
+          >
+            <TagIcon size={14} />
+          </button>
+          <button
+            type="button"
             className="parley-icon-btn"
             title="Resolve thread"
             aria-label="Resolve thread"
@@ -143,6 +168,30 @@ export function InlineThreadCard({ filePath, threadId, controller, onCloseReques
         </div>
       </div>
       <div className="parley-inline-thread-card-body">
+        {!editingTags && (thread.tags ?? []).length > 0 && (
+          <div className="parley-inline-card-tags">
+            <ThreadTagsRow
+              tags={thread.tags ?? []}
+              onFilterTag={(tag) => controller.setTagFilter(tag)}
+            />
+          </div>
+        )}
+        {editingTags && (
+          <div className="parley-inline-tag-editor">
+            <ThreadTagEditor
+              key={thread.id}
+              initialTags={thread.tags ?? []}
+              disabled={busyAction !== null}
+              onSave={(tags) =>
+                runHeaderAction("tags-save", async () => {
+                  await controller.setThreadTags(thread.id, tags);
+                  setEditingTags(false);
+                })
+              }
+              onCancel={() => setEditingTags(false)}
+            />
+          </div>
+        )}
         <ThreadCard summary={summary} isSelected={false} controller={controller} inline />
       </div>
     </>

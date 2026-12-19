@@ -9,6 +9,7 @@ import type { ParleyThreadsController } from "./ThreadsSidebar";
 import { DiffPreview } from "./DiffPreview";
 import { renderInlineMarkdown } from "./inlineMarkdown";
 import { SendTargetControl } from "./SendTargetControl";
+import { normalizeTags } from "../tags";
 import {
   AlertTriangleIcon,
   CheckIcon,
@@ -18,6 +19,7 @@ import {
   ReopenIcon,
   SaveIcon,
   SendIcon,
+  TagIcon,
   TrashIcon,
 } from "./icons";
 
@@ -112,12 +114,132 @@ export function AgentActivityBadge({
   );
 }
 
+export interface ThreadTagEditorProps {
+  readonly initialTags: readonly string[];
+  readonly disabled?: boolean;
+  onSave(tags: readonly string[]): void;
+  onCancel(): void;
+}
+
+export function ThreadTagEditor({
+  initialTags,
+  disabled = false,
+  onSave,
+  onCancel,
+}: ThreadTagEditorProps) {
+  const [draftTags, setDraftTags] = useState<string[]>(() => [...initialTags]);
+  const [draftTagInput, setDraftTagInput] = useState("");
+
+  const commitDraftInput = (): string[] => {
+    const v = draftTagInput.trim();
+    if (!v) return draftTags;
+    const next = normalizeTags([...draftTags, v]);
+    setDraftTags(next);
+    setDraftTagInput("");
+    return next;
+  };
+
+  return (
+    <div className="parley-tag-editor" onClick={(e) => e.stopPropagation()}>
+      <div className="parley-tag-editor-box">
+        {draftTags.map((tag) => (
+          <span key={tag} className="parley-tag-chip">
+            <span className="parley-tag-chip-hash" aria-hidden="true">#</span>
+            <span className="parley-tag-chip-label">{tag}</span>
+            <button
+              type="button"
+              className="parley-tag-chip-x"
+              aria-label={`Remove tag ${tag}`}
+              disabled={disabled}
+              onClick={() => setDraftTags((prev) => prev.filter((t) => t !== tag))}
+            >
+              <CloseIcon size={10} />
+            </button>
+          </span>
+        ))}
+        <input
+          type="text"
+          autoFocus
+          disabled={disabled}
+          className="parley-tag-editor-input"
+          placeholder={draftTags.length === 0 ? "Add tag… (Enter)" : "Add tag…"}
+          value={draftTagInput}
+          onChange={(e) => setDraftTagInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === ",") {
+              e.preventDefault();
+              e.stopPropagation();
+              commitDraftInput();
+            } else if (e.key === "Backspace" && draftTagInput.length === 0 && draftTags.length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setDraftTags((prev) => prev.slice(0, -1));
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              onCancel();
+            }
+          }}
+        />
+      </div>
+      <div className="parley-tag-editor-actions">
+        <button
+          type="button"
+          className="parley-btn"
+          disabled={disabled}
+          onClick={() => onSave(commitDraftInput())}
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          className="parley-btn"
+          disabled={disabled}
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ThreadTagsRow({
+  tags,
+  onFilterTag,
+}: {
+  readonly tags: readonly string[];
+  onFilterTag(tag: string): void;
+}) {
+  if (tags.length === 0) return null;
+  return (
+    <div className="parley-card-tags">
+      {tags.map((tag) => (
+        <button
+          key={tag}
+          type="button"
+          className="parley-card-tag-chip"
+          title={`Filter by tag #${tag}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onFilterTag(tag);
+          }}
+        >
+          <span className="parley-tag-chip-hash" aria-hidden="true">#</span>
+          {tag}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function ThreadCard({ summary, isSelected, controller, inline = false }: ThreadCardProps) {
   const thread = summary.thread;
   const [replyBody, setReplyBody] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [editingTags, setEditingTags] = useState(false);
 
   const isExpanded = inline || isSelected;
 
@@ -224,9 +346,19 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
     }
   };
 
-  const handleCardClick = () => {
-    if (!inline && !isSelected) {
-      controller.store.getState().setSelectedThread(thread.id);
+  const handleCardClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (inline || isSelected) {
+      return;
+    }
+    // Ignore clicks on nested interactive controls (tag chips, edit/re-anchor
+    // buttons, diff actions) so they don't also expand/jump the card.
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.("button, input, textarea, select, a")) {
+      return;
+    }
+    controller.store.getState().setSelectedThread(thread.id);
+    if (controller.store.getState().autosyncOpenThreads) {
+      void controller.jumpToThread(summary.file_path, thread);
     }
   };
 
@@ -246,6 +378,7 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
       {/* Sidebar card header: single-line quote-first row with a dedicated
           toggle button and sibling action buttons (no nested interactive controls). */}
       {!inline && (
+        <>
         <div className="parley-thread-card-header">
           <button
             type="button"
@@ -286,6 +419,19 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
           >
             {needsReanchor && <AlertTriangleIcon size={12} />}
             <span>{formatAnchorRange(thread.anchor)}</span>
+          </button>
+          <button
+            type="button"
+            className={`parley-icon-btn parley-card-tag-edit${editingTags ? " is-active" : ""}`}
+            title="Add or edit tags"
+            aria-label="Edit thread tags"
+            aria-expanded={editingTags}
+            onClick={(event) => {
+              event.stopPropagation();
+              setEditingTags((prev) => !prev);
+            }}
+          >
+            <TagIcon size={13} />
           </button>
           {thread.pending_state === "pending_agent" && (
             <>
@@ -366,6 +512,25 @@ export function ThreadCard({ summary, isSelected, controller, inline = false }: 
             </>
           )}
         </div>
+        <ThreadTagsRow
+          tags={thread.tags ?? []}
+          onFilterTag={(tag) => controller.setTagFilter(tag)}
+        />
+        </>
+      )}
+      {!inline && editingTags && (
+        <ThreadTagEditor
+          key={thread.id}
+          initialTags={thread.tags ?? []}
+          disabled={busyAction !== null}
+          onSave={(tags) => {
+            void runAction("tags-save", async () => {
+              await controller.setThreadTags(thread.id, tags);
+              setEditingTags(false);
+            });
+          }}
+          onCancel={() => setEditingTags(false)}
+        />
       )}
 
       {/* Collapsed sidebar preview: one contextual strip below the single-line header. */}

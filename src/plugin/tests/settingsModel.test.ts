@@ -281,3 +281,20 @@ describe("daemonLifecycle", () => {
     }
   });
 });
+
+describe("S2 persisted filter prefs", () => {
+  it("defaults", () => {
+    expect(DEFAULT_PARLEY_SETTINGS.sortOrder).toBe("updated_desc");
+    expect(DEFAULT_PARLEY_SETTINGS.groupByFile).toBe(false);
+    expect(DEFAULT_PARLEY_SETTINGS.selectedTags).toEqual([]);
+    expect(mergeParleySettings(null).sortOrder).toBe("updated_desc");
+  });
+  it("round-trips valid prefs and rejects invalid ones", () => {
+    const merged = mergeParleySettings({ sortOrder: "document", groupByFile: true, selectedTags: ["bug", 42, "docs"] });
+    expect(merged.sortOrder).toBe("document");
+    expect(merged.groupByFile).toBe(true);
+    expect(merged.selectedTags).toEqual(["bug", "docs"]);
+    expect(mergeParleySettings({ sortOrder: "bogus", groupByFile: "yes", selectedTags: "bug" }).sortOrder).toBe("updated_desc");
+    expect(mergeParleySettings({ sortOrder: "bogus" }).groupByFile).toBe(false);
+  });
+});

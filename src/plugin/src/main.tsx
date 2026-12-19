@@ -37,6 +37,7 @@ import {
   type ParleyStore,
   type SidebarScope,
   type StatusFilter,
+  type SortOrder,
 } from "./state/store";
 import {
   acceptThreadSuggestion,
@@ -1142,26 +1143,34 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
       return;
     }
 
+    const targetPath = file.path;
+
     // Same file: scroll in place. Different file: switch to the tab that
-    // already shows it, else open a new tab — never replace the current pane.
-    const existingLeaf =
-      this.app.workspace
-        .getLeavesOfType("markdown")
-        .find(
-          (leaf) => leaf.view instanceof MarkdownView && leaf.view.file?.path === filePath,
-        ) ??
-      // Non-markdown file views (image leaves are not type "markdown"): reuse
-      // the open leaf instead of opening a duplicate tab.
-      this.findLeafShowingFile(filePath);
+    // already shows it (including deferred background tabs), else open a new
+    // tab — never replace the current pane or duplicate an already-open tab.
+    const existingLeaf = this.findLeafShowingFile(targetPath);
+    let targetLeaf: WorkspaceLeaf;
     if (existingLeaf) {
+      targetLeaf = existingLeaf;
       await this.app.workspace.setActiveLeaf(existingLeaf, { focus: true });
+      if (typeof existingLeaf.loadIfDeferred === "function") {
+        await existingLeaf.loadIfDeferred();
+      }
     } else {
-      await this.app.workspace.getLeaf("tab").openFile(file);
+      targetLeaf = this.app.workspace.getLeaf("tab");
+      await targetLeaf.openFile(file);
     }
     this.store.getState().setSelectedThread(thread.id);
 
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (view && thread.anchor.kind === "markdown_text") {
+    const view =
+      targetLeaf.view instanceof MarkdownView && targetLeaf.view.editor
+        ? targetLeaf.view
+        : this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (
+      view?.editor &&
+      (!view.file || view.file.path === targetPath) &&
+      thread.anchor.kind === "markdown_text"
+    ) {
       // Anchor lines are 1-based; the editor uses 0-based lines. Anchor UTF-16
       // offsets are document-absolute, so the cursor lands on the anchor's
       // first line; scrollIntoView then guarantees the whole anchored range is
@@ -1264,6 +1273,39 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   setStatusFilter(filter: StatusFilter): void {
     this.store.getState().setStatusFilter(filter);
     void this.applySettingsUpdate({ ...this.currentSettings, statusFilter: filter });
+  }
+
+  setSearchQuery(query: string): void {
+    this.store.getState().setSearchQuery(query);
+  }
+
+  setSelectedTags(tags: readonly string[]): void {
+    this.store.getState().setSelectedTags(tags);
+    void this.applySettingsUpdate({ ...this.currentSettings, selectedTags: this.store.getState().selectedTags });
+  }
+
+  setSortOrder(order: SortOrder): void {
+    this.store.getState().setSortOrder(order);
+    void this.applySettingsUpdate({ ...this.currentSettings, sortOrder: order });
+  }
+
+  setGroupByFile(enabled: boolean): void {
+    this.store.getState().setGroupByFile(enabled);
+    void this.applySettingsUpdate({ ...this.currentSettings, groupByFile: enabled });
+  }
+
+  setTagFilter(tag: string): void {
+    this.setSelectedTags([tag]);
+  }
+
+  async setThreadTags(threadId: string, tags: readonly string[]): Promise<void> {
+    const client = await this.requireClient();
+    if (!client) return;
+    try {
+      await client.setThreadTags(this.requireVaultId(), threadId, tags);
+    } catch (err) {
+      new Notice(`Failed to update tags: ${this.errorMessage(err)}`);
+    }
   }
 
   /**
@@ -1922,19 +1964,63 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   }
 
   /**
-   * Finds any workspace leaf already showing a file, regardless of view type.
-   * Image leaves are not of type "markdown", so jumpToThread must not fall
-   * through to openFile for them (duplicate tab).
+   * Finds any workspace leaf already showing a file, regardless of view type
+   * or whether Obsidian has deferred the background tab (DeferredView has no
+   * `view.file`; its path lives in `leaf.getViewState().state.file`).
    */
   private findLeafShowingFile(filePath: string): WorkspaceLeaf | null {
-    const matches: WorkspaceLeaf[] = [];
+    const utilityViewTypes = new Set([
+      "backlink",
+      "outgoing-link",
+      "outline",
+      "localgraph",
+      "file-explorer",
+      "search",
+      "tag",
+      "bookmarks",
+    ]);
+    const activeLeaf = this.app.workspace.activeLeaf;
+    const loadedMarkdown: WorkspaceLeaf[] = [];
+    const loadedOther: WorkspaceLeaf[] = [];
+    const deferredMarkdown: WorkspaceLeaf[] = [];
+    const deferredOther: WorkspaceLeaf[] = [];
+
     this.app.workspace.iterateAllLeaves((leaf) => {
-      const view = leaf.view as unknown as { file?: { path?: string } };
-      if (view.file?.path === filePath) {
-        matches.push(leaf);
+      const view = leaf.view as unknown as { file?: { path?: string } } | undefined;
+      if (view?.file?.path === filePath) {
+        if (leaf.view instanceof MarkdownView) {
+          loadedMarkdown.push(leaf);
+        } else {
+          loadedOther.push(leaf);
+        }
+        return;
+      }
+      if (typeof leaf.getViewState !== "function") {
+        return;
+      }
+      const viewState = leaf.getViewState();
+      const stateFile = (viewState?.state as { file?: unknown } | undefined)?.file;
+      if (stateFile !== filePath) {
+        return;
+      }
+      if (viewState.type === "markdown") {
+        deferredMarkdown.push(leaf);
+      } else if (!utilityViewTypes.has(viewState.type)) {
+        deferredOther.push(leaf);
       }
     });
-    return matches[0] ?? null;
+
+    const pick = (list: readonly WorkspaceLeaf[]): WorkspaceLeaf | null => {
+      if (list.length === 0) return null;
+      return (activeLeaf && list.includes(activeLeaf) ? activeLeaf : list[0]) ?? null;
+    };
+
+    return (
+      pick(loadedMarkdown) ??
+      pick(loadedOther) ??
+      pick(deferredMarkdown) ??
+      pick(deferredOther)
+    );
   }
 
   /**
@@ -2349,6 +2435,9 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.store.getState().setAutosyncOpenThreads(this.currentSettings.autosyncOpenThreads);
     this.store.getState().setSidebarScope(this.currentSettings.sidebarScope);
     this.store.getState().setStatusFilter(this.currentSettings.statusFilter);
+    this.store.getState().setSortOrder(this.currentSettings.sortOrder);
+    this.store.getState().setGroupByFile(this.currentSettings.groupByFile);
+    this.store.getState().setSelectedTags(this.currentSettings.selectedTags);
   }
 
   /**

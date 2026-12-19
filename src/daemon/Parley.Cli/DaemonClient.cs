@@ -308,6 +308,17 @@ public sealed class DaemonClient : IDisposable
             cancellationToken);
     }
 
+    public Task<ThreadSummaryDto> SetThreadTagsAsync(string vaultId, string threadId, IReadOnlyList<string> tags, CancellationToken cancellationToken)
+    {
+        var path = $"/v1/vaults/{Uri.EscapeDataString(vaultId)}/threads/{Uri.EscapeDataString(threadId)}/tags";
+        return PostAsync(
+            path,
+            new SetThreadTagsRequest { Tags = tags },
+            ParleyJsonContext.Compact.SetThreadTagsRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto,
+            cancellationToken);
+    }
+
     private async Task<ClientWebSocket> ConnectEventWebSocketAsync(string vaultId, long? sinceSeq, CancellationToken cancellationToken)
     {
         var snapshot = Volatile.Read(ref endpoint);

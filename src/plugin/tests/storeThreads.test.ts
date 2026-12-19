@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommentThread, ThreadAnchor } from "../src/protocol";
-import { createParleyStore, selectFilteredThreads, selectStagedDrafts, sortByDocumentOrder } from "../src/state/store";
+import { createParleyStore, selectFilteredThreads, selectStagedDrafts, sortSummaries } from "../src/state/store";
 
 const fileAnchor: ThreadAnchor = {
   kind: "file",
@@ -20,6 +20,7 @@ function makeThread(overrides: Partial<CommentThread> = {}): CommentThread {
     anchor: fileAnchor,
     messages: [],
     suggestion: null,
+    tags: [],
     ...overrides,
   };
 }
@@ -288,7 +289,7 @@ describe("selectFilteredThreads", () => {
   });
 });
 
-describe("sortByDocumentOrder", () => {
+describe("sortSummaries document", () => {
   function textAnchor(startOffset: number, endOffset: number): ThreadAnchor {
     return {
       kind: "markdown_text",
@@ -328,7 +329,7 @@ describe("sortByDocumentOrder", () => {
     });
 
     // Input deliberately reversed and with a newer `updated_at` on the first item.
-    expect(sortByDocumentOrder([makeSummary("notes/a.md", top), makeSummary("notes/a.md", bottom)]).map((s) => s.thread.id)).toEqual([
+    expect(sortSummaries([makeSummary("notes/a.md", top), makeSummary("notes/a.md", bottom)], "document").map((s) => s.thread.id)).toEqual([
       "thr_top",
       "thr_bottom",
     ]);
@@ -345,7 +346,7 @@ describe("sortByDocumentOrder", () => {
       makeSummary("notes/a.md", aFirst),
     ];
 
-    expect(sortByDocumentOrder(summaries).map((s) => s.thread.id)).toEqual([
+    expect(sortSummaries(summaries, "document").map((s) => s.thread.id)).toEqual([
       "thr_a1",
       "thr_a2",
       "thr_b1",
@@ -356,16 +357,73 @@ describe("sortByDocumentOrder", () => {
     const fileLevel = makeThread({ id: "thr_file", anchor: fileAnchor, created_at: "2026-01-02T00:00:00Z" });
     const textA = makeThread({ id: "thr_texta", anchor: textAnchor(5, 8), created_at: "2026-01-01T00:00:00Z" });
 
-    expect(sortByDocumentOrder([makeSummary("notes/a.md", fileLevel), makeSummary("notes/a.md", textA)]).map((s) => s.thread.id)).toEqual([
+    expect(sortSummaries([makeSummary("notes/a.md", fileLevel), makeSummary("notes/a.md", textA)], "document").map((s) => s.thread.id)).toEqual([
       "thr_texta",
       "thr_file",
     ]);
 
     const tieA = makeThread({ id: "thr_tiea", anchor: textAnchor(5, 8), created_at: "2026-01-01T00:00:00Z" });
     const tieB = makeThread({ id: "thr_tieb", anchor: textAnchor(5, 8), created_at: "2026-01-03T00:00:00Z" });
-    expect(sortByDocumentOrder([makeSummary("notes/a.md", tieB), makeSummary("notes/a.md", tieA)]).map((s) => s.thread.id)).toEqual([
+    expect(sortSummaries([makeSummary("notes/a.md", tieB), makeSummary("notes/a.md", tieA)], "document").map((s) => s.thread.id)).toEqual([
       "thr_tiea",
       "thr_tieb",
     ]);
+  });
+});
+
+import { filterSummaries, deriveTagCounts, sortSummaries as _sort } from "../src/state/store";
+import { normalizeTags } from "../src/tags";
+
+function summary(filePath: string, thread: CommentThread) {
+  return { file_path: filePath, thread, surrounding_context: null, context_start_line: null, context_end_line: null, target_pty_session_id: null };
+}
+function msg(id: string, author: string, body: string): ThreadMessageLike {
+  return { id, role: "user", author_name: author, body, delivery_state: "sent", batch_id: null, created_at: "2026-01-01T00:00:00Z" };
+}
+type ThreadMessageLike = CommentThread["messages"][number];
+
+describe("normalizeTags (daemon vectors)", () => {
+  it("lowercases, strips all whitespace, drops empties, dedupes first occurrence", () => {
+    expect(normalizeTags([" Bug ", "BU G", "needs review", "", "   ", "bug"])).toEqual(["bug", "needsreview"]);
+  });
+  it("caps at 16 tags and 32 chars, dropping over-limit", () => {
+    expect(normalizeTags(Array.from({ length: 20 }, (_, i) => `t${i}`))).toHaveLength(16);
+    expect(normalizeTags(["x".repeat(33), "ok"])).toEqual(["ok"]);
+    expect(normalizeTags([null, undefined, "a"] as never)).toEqual(["a"]);
+  });
+});
+
+describe("filterSummaries search + tag OR", () => {
+  const t1 = makeThread({ id: "s1", tags: ["bug"], anchor: { kind: "markdown_text", status: "attached", exact: "Hello World", current_text: "Hello World", prefix: "", suffix: "", start_offset: 0, end_offset: 11, start_line: 1, end_line: 1 }, messages: [msg("m1", "Alice", "Discussing the migration")] });
+  const t2 = makeThread({ id: "s2", tags: ["docs"], messages: [msg("m2", "Bob", "hello there")] });
+  const all = [summary("notes/alpha.md", t1), summary("notes/beta.md", t2)];
+  const base = { summaries: all, sidebarScope: "vault" as const, activeFilePath: null, statusFilter: "open" as const };
+  it("matches quote, file, tag, author, body case-insensitively", () => {
+    expect(filterSummaries({ ...base, searchQuery: "hello world" }).map((s) => s.thread.id)).toEqual(["s1"]);
+    expect(filterSummaries({ ...base, searchQuery: "BETA" }).map((s) => s.thread.id)).toEqual(["s2"]);
+    expect(filterSummaries({ ...base, searchQuery: "BUG" }).map((s) => s.thread.id)).toEqual(["s1"]);
+    expect(filterSummaries({ ...base, searchQuery: "alice" }).map((s) => s.thread.id)).toEqual(["s1"]);
+    expect(filterSummaries({ ...base, searchQuery: "migration" }).map((s) => s.thread.id)).toEqual(["s1"]);
+  });
+  it("empty search passes all; tag filter is OR", () => {
+    expect(filterSummaries({ ...base, selectedTags: ["bug", "docs"] })).toHaveLength(2);
+    expect(filterSummaries({ ...base, selectedTags: ["docs"] }).map((s) => s.thread.id)).toEqual(["s2"]);
+    expect(filterSummaries({ ...base, selectedTags: ["nope"] })).toEqual([]);
+  });
+});
+
+describe("sortSummaries updated orders", () => {
+  const mk = (id: string, updated: string, created: string) => makeThread({ id, updated_at: updated, created_at: created });
+  const list = [summary("b.md", mk("old", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")), summary("a.md", mk("new", "2026-01-03T00:00:00Z", "2026-01-02T00:00:00Z")), summary("c.md", mk("mid", "2026-01-02T00:00:00Z", "2026-01-01T00:00:00Z"))];
+  it("desc then asc, tie-break created then id", () => {
+    expect(_sort(list, "updated_desc").map((s) => s.thread.id)).toEqual(["new", "mid", "old"]);
+    expect(_sort(list, "updated_asc").map((s) => s.thread.id)).toEqual(["old", "mid", "new"]);
+  });
+});
+
+describe("deriveTagCounts", () => {
+  it("frequency-desc then alphabetical", () => {
+    const list = [summary("a.md", makeThread({ id: "d1", tags: ["zeta", "alpha"] })), summary("b.md", makeThread({ id: "d2", tags: ["alpha"] })), summary("c.md", makeThread({ id: "d3", tags: ["mid"] }))];
+    expect(deriveTagCounts(list)).toEqual([{ tag: "alpha", count: 2 }, { tag: "mid", count: 1 }, { tag: "zeta", count: 1 }]);
   });
 });

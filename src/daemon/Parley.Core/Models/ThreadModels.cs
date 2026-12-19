@@ -265,6 +265,9 @@ public sealed record CommentThread
     [JsonPropertyName("updated_at")]
     public required DateTimeOffset UpdatedAt { get; init; }
 
+    [JsonPropertyName("tags")]
+    public IReadOnlyList<string> Tags { get; init; } = Array.Empty<string>();
+
     [JsonPropertyName("resolved_at")]
     public DateTimeOffset? ResolvedAt { get; init; }
 

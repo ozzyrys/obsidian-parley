@@ -88,6 +88,7 @@ function makeMarkdownThread(overrides: Partial<CommentThread> = {}): CommentThre
       created_at: "2026-01-01T00:00:00Z",
       resolved_at: null,
     },
+    tags: [],
     ...overrides,
   };
 }

@@ -1,19 +1,23 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type { CommentThread } from "../protocol";
 import type { AgentPreset } from "../settings";
 import {
+  deriveTagCounts,
   filterSummaries,
-  sortByDocumentOrder,
+  filterSummariesPreTag,
+  sortSummaries,
   stageDrafts,
   type ParleyStore,
   type SidebarScope,
+  type SortOrder,
   type StatusFilter,
 } from "../state/store";
 import { ReviewBatchBar } from "./ReviewBatchBar";
 import { ThreadCard } from "./ThreadCard";
 import { NewThreadComposer } from "./NewThreadComposer";
-import { FileSyncIcon, RefreshIcon } from "./icons";
+import { ArrowUpDownIcon, CheckIcon, ChevronDownIcon, FileSyncIcon, GroupByFileIcon, RefreshIcon } from "./icons";
+import { TagFilterPicker } from "./TagFilterPicker";
 
 export type BatchTarget =
   | { kind: "existing"; sessionId: string }
@@ -58,6 +62,14 @@ export interface ParleyThreadsController {
   setSidebarScope(scope: SidebarScope): void;
   /** Persists the sidebar status filter selection (settings + live store mirror). */
   setStatusFilter(filter: StatusFilter): void;
+  setSearchQuery(query: string): void;
+  setSelectedTags(tags: readonly string[]): void;
+  setSortOrder(order: SortOrder): void;
+  setGroupByFile(enabled: boolean): void;
+  /** Replaces a thread's tags (normalised client-side); relies on thread.updated. */
+  setThreadTags(threadId: string, tags: readonly string[]): Promise<void>;
+  /** Applies a single tag as the (sole) tag filter. */
+  setTagFilter(tag: string): void;
   /** Reverts a pending_agent thread back to draft via the daemon unsend endpoint. */
   unsendThread(threadId: string): Promise<void>;
   /** Unsends a pending thread and re-dispatches it to the batch's original terminal. */
@@ -100,6 +112,128 @@ const STATUS_FILTERS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All" },
 ];
 
+const SORT_OPTIONS: ReadonlyArray<{ value: SortOrder; shortLabel: string; label: string }> = [
+  { value: "updated_desc", shortLabel: "Newest", label: "Newest updated" },
+  { value: "updated_asc", shortLabel: "Oldest", label: "Oldest updated" },
+  { value: "document", shortLabel: "Doc", label: "Document order" },
+];
+
+function OrderMenu({
+  value,
+  onChange,
+}: {
+  readonly value: SortOrder;
+  onChange(order: SortOrder): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [highlight, setHighlight] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listboxId = "parley-order-listbox";
+
+  const currentIdx = Math.max(0, SORT_OPTIONS.findIndex((o) => o.value === value));
+  const current = SORT_OPTIONS[currentIdx] ?? SORT_OPTIONS[0];
+
+  useEffect(() => {
+    if (!open) return;
+    setHighlight(currentIdx);
+    const onDoc = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open, currentIdx]);
+
+  const choose = (order: SortOrder) => {
+    onChange(order);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!open) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setOpen(true);
+      }
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHighlight((h) => Math.min(h + 1, SORT_OPTIONS.length - 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHighlight((h) => Math.max(h - 1, 0));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const opt = SORT_OPTIONS[highlight];
+      if (opt) choose(opt.value);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+    }
+  };
+
+  return (
+    <div className="parley-order-menu-wrap" ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`parley-order-select-btn${open ? " is-open" : ""}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={listboxId}
+        aria-label={`Sort order: ${current?.label ?? ""}`}
+        title="Sort order"
+        onClick={() => setOpen((prev) => !prev)}
+        onKeyDown={onKeyDown}
+      >
+        <span className="parley-order-select-icon" aria-hidden="true">
+          <ArrowUpDownIcon size={12} />
+        </span>
+        <span className="parley-order-select-text">{current?.shortLabel}</span>
+        <span className="parley-order-select-chevron" aria-hidden="true">
+          <ChevronDownIcon size={12} />
+        </span>
+      </button>
+      {open && (
+        <div
+          className="parley-order-dropdown"
+          role="listbox"
+          id={listboxId}
+          aria-label="Sort order"
+        >
+          <div className="parley-tag-dropdown-header">Order</div>
+          {SORT_OPTIONS.map((opt, idx) => {
+            const selected = opt.value === value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                className={`parley-order-option${idx === highlight ? " is-highlighted" : ""}${selected ? " is-selected" : ""}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  choose(opt.value);
+                }}
+                onMouseEnter={() => setHighlight(idx)}
+              >
+                <span className="parley-tag-option-check" aria-hidden="true">
+                  {selected && <CheckIcon size={13} />}
+                </span>
+                <span className="parley-tag-option-label">{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
   // Subscribe only to stable slices; zustand v5 re-renders on every store
   // change when a selector returns a fresh reference (React error #185).
@@ -122,11 +256,22 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
     void controller.refreshAllThreads().finally(() => setRefreshing(false));
   };
 
+  const searchQuery = useStore(controller.store, (s) => s.searchQuery);
+  const selectedTags = useStore(controller.store, (s) => s.selectedTags);
+  const sortOrder = useStore(controller.store, (s) => s.sortOrder);
+  const groupByFile = useStore(controller.store, (s) => s.groupByFile);
+  const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(new Set());
+
   const filtered = useMemo(
-    () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter }),
-    [summaries, sidebarScope, activeFilePath, statusFilter],
+    () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, searchQuery, selectedTags }),
+    [summaries, sidebarScope, activeFilePath, statusFilter, searchQuery, selectedTags],
   );
-  const sorted = useMemo(() => sortByDocumentOrder(filtered), [filtered]);
+  const preTagFiltered = useMemo(
+    () => filterSummariesPreTag({ summaries, sidebarScope, activeFilePath, statusFilter, searchQuery }),
+    [summaries, sidebarScope, activeFilePath, statusFilter, searchQuery],
+  );
+  const availableTags = useMemo(() => deriveTagCounts(preTagFiltered), [preTagFiltered]);
+  const sorted = useMemo(() => sortSummaries(filtered, sortOrder), [filtered, sortOrder]);
 
   // The All tab always shows resolved threads as a separate section below
   // the active ones, behind a collapsible labeled divider (collapsed by default).
@@ -143,6 +288,15 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
     () => stageDrafts({ summaries, excludedDraftIds }),
     [summaries, excludedDraftIds],
   );
+  const groups = useMemo(() => {
+    const byPath = new Map<string, typeof unresolved>();
+    for (const s of unresolved) {
+      const list = byPath.get(s.file_path) ?? [];
+      list.push(s);
+      byPath.set(s.file_path, list);
+    }
+    return [...byPath.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [unresolved]);
 
   return (
     <div className="parley-threads-sidebar">
@@ -172,6 +326,19 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
         </button>
         <button
           type="button"
+          className={`parley-sidebar-group-toggle${groupByFile ? " is-active" : ""}`}
+          title="Group unresolved threads by file"
+          aria-label="Toggle grouping by file"
+          aria-pressed={groupByFile}
+          onClick={() => {
+            setCollapsedFiles(new Set());
+            controller.setGroupByFile(!groupByFile);
+          }}
+        >
+          <GroupByFileIcon />
+        </button>
+        <button
+          type="button"
           className={`parley-sidebar-refresh${refreshing ? " is-refreshing" : ""}`}
           disabled={refreshing}
           title="Load all threads across the vault"
@@ -183,6 +350,32 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
       </div>
 
       <div className="parley-sidebar-toolbar">
+        <div className="parley-search-row">
+          <TagFilterPicker
+            searchQuery={searchQuery}
+            availableTags={availableTags}
+            selectedTags={selectedTags}
+            onSearchChange={(q) => controller.setSearchQuery(q)}
+            onToggleTag={(tag) =>
+              controller.setSelectedTags(
+                selectedTags.includes(tag)
+                  ? selectedTags.filter((t) => t !== tag)
+                  : [...selectedTags, tag],
+              )
+            }
+            onRemoveTag={(tag) =>
+              controller.setSelectedTags(selectedTags.filter((t) => t !== tag))
+            }
+            onClearAll={() => {
+              controller.setSearchQuery("");
+              controller.setSelectedTags([]);
+            }}
+          />
+          <OrderMenu
+            value={sortOrder}
+            onChange={(order) => controller.setSortOrder(order)}
+          />
+        </div>
         <div className="parley-filter-row">
           <div className="parley-filter-pills">
             {STATUS_FILTERS.map((filter) => (
@@ -235,17 +428,35 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
             />
           )}
         {sorted.length === 0 ? (
-          <div className="parley-threads-empty">No threads match the current filter.</div>
+          <div className="parley-threads-empty">{summaries.length === 0 ? "No threads." : "No threads match the current filter."}</div>
         ) : (
           <>
-            {unresolved.map((summary) => (
-              <ThreadCard
-                key={summary.thread.id}
-                summary={summary}
-                isSelected={summary.thread.id === selectedThreadId}
-                controller={controller}
-              />
-            ))}
+            {groupByFile
+              ? groups.map(([filePath, group]) => {
+                  const collapsed = collapsedFiles.has(filePath);
+                  return (
+                    <div key={filePath}>
+                      <button
+                        type="button"
+                        className="parley-file-group-divider"
+                        aria-expanded={!collapsed}
+                        onClick={() => setCollapsedFiles((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(filePath)) next.delete(filePath); else next.add(filePath);
+                          return next;
+                        })}
+                      >
+                        <span>{collapsed ? "▸" : "▾"} {filePath} ({group.length})</span>
+                      </button>
+                      {!collapsed && group.map((summary) => (
+                        <ThreadCard key={summary.thread.id} summary={summary} isSelected={summary.thread.id === selectedThreadId} controller={controller} />
+                      ))}
+                    </div>
+                  );
+                })
+              : unresolved.map((summary) => (
+                  <ThreadCard key={summary.thread.id} summary={summary} isSelected={summary.thread.id === selectedThreadId} controller={controller} />
+                ))}
             {showResolvedSection && (
               <button
                 type="button"

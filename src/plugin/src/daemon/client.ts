@@ -22,6 +22,7 @@ import {
   type SkillInstallStatusDto,
   type SuggestionDecisionRequestDto,
   type ThreadSummaryDto,
+  type SetThreadTagsRequestDto,
 } from "../protocol";
 import type { DaemonLifecycle } from "../settingsModel";
 
@@ -268,6 +269,19 @@ export class ParleyDaemonClient {
       "POST",
       `/v1/vaults/${encodeURIComponent(vaultId)}/threads`,
       payload,
+    );
+  }
+
+  async setThreadTags(
+    vaultId: string,
+    threadId: string,
+    tags: readonly string[],
+  ): Promise<ThreadSummaryDto> {
+    const body: SetThreadTagsRequestDto = { tags };
+    return this.requestJson<ThreadSummaryDto>(
+      "POST",
+      `/v1/vaults/${encodeURIComponent(vaultId)}/threads/${encodeURIComponent(threadId)}/tags`,
+      body,
     );
   }
 

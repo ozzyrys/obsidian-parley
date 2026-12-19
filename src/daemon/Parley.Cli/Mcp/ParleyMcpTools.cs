@@ -165,6 +165,7 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
         [AIParameterName("region"), Description("Normalized 'x,y,w,h' coordinates when anchoring to an image region.")] string? region = null,
         [AIParameterName("suggested_replacement"), Description("Optional inline replacement text when anchoring to a markdown quote.")] string? suggestedReplacement = null,
         [AIParameterName("author_name"), Description("Agent display name.")] string authorName = "agent",
+        [AIParameterName("tags"), Description("Optional tags to attach to the thread; normalised by the daemon.")] IReadOnlyList<string>? tags = null,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(filePath))
@@ -193,7 +194,8 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
                 AuthorName = string.IsNullOrWhiteSpace(authorName) ? "agent" : authorName,
                 Body = body,
                 PendingState = PendingState.Idle,
-                SuggestedReplacement = suggestedReplacement
+                SuggestedReplacement = suggestedReplacement,
+                Tags = tags ?? Array.Empty<string>()
             };
 
             var created = await Client.CreateThreadAsync(VaultId, request, ct).ConfigureAwait(false);
@@ -226,6 +228,30 @@ public sealed class ParleyMcpTools(ParleyMcpSessionContext session)
             };
 
             var updated = await Client.ResolveThreadAsync(VaultId, threadId, request, ct).ConfigureAwait(false);
+            return JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+        }).ConfigureAwait(false);
+    }
+
+    [McpServerTool(Name = "tag_thread")]
+    [Description("Replace the tag set of an existing comment thread. Pass an empty array to clear all tags; the daemon normalises the tags.")]
+    public async Task<string> TagThreadAsync(
+        [AIParameterName("thread_id"), Description("Thread identifier (e.g. thr_...).")] string threadId,
+        [AIParameterName("tags"), Description("New tag set, replacing any existing tags.")] IReadOnlyList<string> tags,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new McpException("[validation_error] Parameter 'thread_id' is required.");
+        }
+
+        if (tags is null)
+        {
+            throw new McpException("[validation_error] Parameter 'tags' is required.");
+        }
+
+        return await InvokeDaemonAsync(async () =>
+        {
+            var updated = await Client.SetThreadTagsAsync(VaultId, threadId, tags, ct).ConfigureAwait(false);
             return JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         }).ConfigureAwait(false);
     }

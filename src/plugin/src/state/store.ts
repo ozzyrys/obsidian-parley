@@ -7,10 +7,12 @@ import type {
   ThreadAnchor,
   ThreadSummaryDto,
 } from "../protocol";
+import { normalizeTags } from "../tags";
 
 export type DaemonConnectionStatus = "disconnected" | "connecting" | "connected" | "error";
 export type SidebarScope = "active_file" | "vault";
 export type StatusFilter = "open" | "drafts" | "pending_agent" | "unread" | "all";
+export type SortOrder = "updated_desc" | "updated_asc" | "document";
 
 export interface StagedDrafts {
   readonly items: readonly ThreadSummaryDto[];
@@ -45,6 +47,10 @@ export interface ParleyClientState {
   readonly dispatchingThreadIds: Readonly<Record<string, true>>;
   readonly sidebarScope: SidebarScope;
   readonly statusFilter: StatusFilter;
+  readonly searchQuery: string;
+  readonly selectedTags: readonly string[];
+  readonly sortOrder: SortOrder;
+  readonly groupByFile: boolean;
   readonly autosyncOpenThreads: boolean;
   /** Transient image-region selection toggle (sidebar header button); never persisted. */
   readonly imageSelectionMode: boolean;
@@ -70,6 +76,10 @@ export interface ParleyClientState {
   clearThreadDispatching(threadId: string): void;
   setSidebarScope(scope: SidebarScope): void;
   setStatusFilter(filter: StatusFilter): void;
+  setSearchQuery(query: string): void;
+  setSelectedTags(tags: readonly string[]): void;
+  setSortOrder(order: SortOrder): void;
+  setGroupByFile(enabled: boolean): void;
   setAutosyncOpenThreads(enabled: boolean): void;
   setImageSelectionMode(enabled: boolean): void;
   toggleDraftStaged(threadId: string, staged?: boolean): void;
@@ -99,6 +109,10 @@ export function createParleyStore(): ParleyStore {
     dispatchingThreadIds: {},
     sidebarScope: "vault",
     statusFilter: "open",
+    searchQuery: "",
+    selectedTags: [],
+    sortOrder: "updated_desc",
+    groupByFile: false,
     autosyncOpenThreads: false,
     imageSelectionMode: false,
     excludedDraftIds: {},
@@ -256,6 +270,10 @@ export function createParleyStore(): ParleyStore {
     setSidebarScope: (scope) => set({ sidebarScope: scope }),
     setStatusFilter: (filter) => set({ statusFilter: filter }),
     setAutosyncOpenThreads: (enabled) => set({ autosyncOpenThreads: enabled }),
+    setSearchQuery: (query) => set({ searchQuery: query }),
+    setSelectedTags: (tags) => set({ selectedTags: normalizeTags(tags) }),
+    setSortOrder: (order) => set({ sortOrder: order }),
+    setGroupByFile: (enabled) => set({ groupByFile: enabled }),
     setImageSelectionMode: (enabled) => set({ imageSelectionMode: enabled }),
     toggleDraftStaged: (threadId, staged) =>
       set((prev) => {
@@ -392,60 +410,86 @@ export interface FilteredThreadsInput {
   readonly sidebarScope: SidebarScope;
   readonly activeFilePath: string | null;
   readonly statusFilter: StatusFilter;
+  readonly searchQuery?: string;
+  readonly selectedTags?: readonly string[];
+}
+
+function matchesStatus(s: ThreadSummaryDto, filter: StatusFilter): boolean {
+  switch (filter) {
+    case "open": return s.thread.status === "open";
+    case "drafts": return s.thread.pending_state === "draft" && s.thread.status === "open";
+    case "pending_agent": return s.thread.pending_state === "pending_agent" && s.thread.status === "open";
+    case "unread": return s.thread.unread && s.thread.status === "open";
+    case "all": return true;
+  }
+}
+
+function anchorText(s: ThreadSummaryDto): string {
+  const a = s.thread.anchor;
+  if (a.kind === "markdown_text") return `${a.exact} ${a.current_text} ${a.prefix} ${a.suffix}`;
+  if (a.kind === "excalidraw_elements") return a.text_preview ?? "";
+  return "";
+}
+
+export function matchesSearch(s: ThreadSummaryDto, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    anchorText(s), s.file_path, ...(s.thread.tags ?? []),
+    ...s.thread.messages.flatMap((m) => [m.author_name, m.body]),
+  ].join("\n").toLowerCase();
+  return haystack.includes(q);
+}
+
+/** Scope + status + search, WITHOUT tag filter (for tag derivation). */
+export function filterSummariesPreTag(input: FilteredThreadsInput): readonly ThreadSummaryDto[] {
+  const source = input.sidebarScope === "active_file" && input.activeFilePath !== null
+    ? input.summaries.filter((s) => s.file_path === input.activeFilePath) : input.summaries;
+  return source.filter((s) => matchesStatus(s, input.statusFilter) && matchesSearch(s, input.searchQuery ?? ""));
 }
 
 /** Pure form so React components can memoize over stable state slices. */
 export function filterSummaries(input: FilteredThreadsInput): readonly ThreadSummaryDto[] {
-  const source =
-    input.sidebarScope === "active_file" && input.activeFilePath !== null
-      ? input.summaries.filter((s) => s.file_path === input.activeFilePath)
-      : input.summaries;
-
-  return source.filter((s) => {
-    switch (input.statusFilter) {
-      case "open":
-        return s.thread.status === "open";
-      case "drafts":
-        return s.thread.pending_state === "draft" && s.thread.status === "open";
-      case "pending_agent":
-        return s.thread.pending_state === "pending_agent" && s.thread.status === "open";
-      case "unread":
-        return s.thread.unread && s.thread.status === "open";
-      case "all":
-        return true;
-    }
-  });
+  const preTag = filterSummariesPreTag(input);
+  const selected = input.selectedTags ?? [];
+  if (selected.length === 0) return preTag;
+  return preTag.filter((s) => (s.thread.tags ?? []).some((t) => selected.includes(t)));
 }
 
 export function selectFilteredThreads(state: ParleyClientState): readonly ThreadSummaryDto[] {
-  return filterSummaries({
-    summaries: state.vaultThreadSummaries,
-    sidebarScope: state.sidebarScope,
-    activeFilePath: state.activeFilePath,
-    statusFilter: state.statusFilter,
+  return filterSummaries({ summaries: state.vaultThreadSummaries, sidebarScope: state.sidebarScope, activeFilePath: state.activeFilePath, statusFilter: state.statusFilter, searchQuery: state.searchQuery, selectedTags: state.selectedTags });
+}
+
+export function sortSummaries(summaries: readonly ThreadSummaryDto[], order: SortOrder): readonly ThreadSummaryDto[] {
+  if (order === "document") return sortByDocumentOrderImpl(summaries);
+  const dir = order === "updated_asc" ? 1 : -1;
+  return [...summaries].sort((a, b) => {
+    const c = a.thread.updated_at.localeCompare(b.thread.updated_at);
+    if (c !== 0) return c * dir;
+    const created = a.thread.created_at.localeCompare(b.thread.created_at);
+    if (created !== 0) return created;
+    return a.thread.id.localeCompare(b.thread.id);
   });
 }
 
-/**
- * Document order: group by file path, then place text-anchored threads by
- * their offset in the document. Threads without a concrete offset (file-level
- * and future image/excalidraw anchors) sort last; ties break on creation time.
- */
-export function sortByDocumentOrder(
-  summaries: readonly ThreadSummaryDto[],
-): readonly ThreadSummaryDto[] {
+function sortByDocumentOrderImpl(summaries: readonly ThreadSummaryDto[]): readonly ThreadSummaryDto[] {
   const noOffset = Number.MAX_SAFE_INTEGER;
   return [...summaries].sort((a, b) => {
-    if (a.file_path !== b.file_path) {
-      return a.file_path < b.file_path ? -1 : 1;
-    }
-    const offsetOf = (s: ThreadSummaryDto): number =>
-      s.thread.anchor.kind === "markdown_text" ? s.thread.anchor.start_offset : noOffset;
-    const aOffset = offsetOf(a);
-    const bOffset = offsetOf(b);
-    if (aOffset !== bOffset) {
-      return aOffset - bOffset;
-    }
+    if (a.file_path !== b.file_path) return a.file_path < b.file_path ? -1 : 1;
+    const offsetOf = (s: ThreadSummaryDto): number => s.thread.anchor.kind === "markdown_text" ? s.thread.anchor.start_offset : noOffset;
+    const d = offsetOf(a) - offsetOf(b);
+    if (d !== 0) return d;
     return a.thread.created_at.localeCompare(b.thread.created_at);
   });
+}
+
+
+export interface TagCount { readonly tag: string; readonly count: number; }
+
+/** Frequency-desc then alphabetical, from pre-tag-filtered summaries. */
+export function deriveTagCounts(summaries: readonly ThreadSummaryDto[]): TagCount[] {
+  const counts = new Map<string, number>();
+  for (const s of summaries) for (const t of s.thread.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+  return [...counts.entries()].map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }

@@ -22,6 +22,7 @@ public interface IParleyWorkspaceService : IAsyncDisposable
     Task<ThreadSummaryDto> ReanchorThreadAsync(string vaultId, string threadId, ReanchorThreadRequest request, CancellationToken cancellationToken = default);
     Task<bool> DeleteThreadAsync(string vaultId, string threadId, CancellationToken cancellationToken = default);
     Task<ThreadSummaryDto> SetThreadUnreadAsync(string vaultId, string threadId, bool unread, CancellationToken cancellationToken = default);
+    Task<ThreadSummaryDto> SetThreadTagsAsync(string vaultId, string threadId, IReadOnlyList<string> tags, CancellationToken cancellationToken = default);
     Task<FileThreadsDocument> ReconcileBufferAsync(string vaultId, ReconcileBufferRequest request, CancellationToken cancellationToken = default);
     Task<bool> ReconcileDiskFileIfTrackedAsync(string vaultId, string relativeFilePath, CancellationToken cancellationToken = default);
     Task RenamePathAsync(string vaultId, RenameFileRequest request, CancellationToken cancellationToken = default);

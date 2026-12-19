@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { AgentDetectionResult } from "./agentDetection";
-import type { SidebarScope, StatusFilter } from "./state/store";
+import type { SidebarScope, SortOrder, StatusFilter } from "./state/store";
 
 export type { AgentDetectionResult };
 
@@ -56,6 +56,9 @@ export interface ParleyPluginSettings {
   readonly autosyncOpenThreads: boolean;
   readonly sidebarScope: SidebarScope;
   readonly statusFilter: StatusFilter;
+  readonly sortOrder: SortOrder;
+  readonly groupByFile: boolean;
+  readonly selectedTags: readonly string[];
   readonly sidePanelFontSize: number;
   readonly defaultPresetId: string;
   readonly agentPresets: readonly AgentPreset[];
@@ -120,6 +123,9 @@ export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   autosyncOpenThreads: false,
   sidebarScope: "vault",
   statusFilter: "open",
+  sortOrder: "updated_desc",
+  groupByFile: false,
+  selectedTags: [],
   sidePanelFontSize: DEFAULT_SIDE_PANEL_FONT_SIZE,
   defaultPresetId: "shell",
   agentPresets: BUILTIN_AGENT_PRESETS,
@@ -158,6 +164,8 @@ const SIDEBAR_STATUS_FILTER_VALUES: readonly string[] = [
   "unread",
   "all",
 ];
+
+const SORT_ORDER_VALUES: readonly string[] = ["updated_desc", "updated_asc", "document"];
 
 export function mergeParleySettings(
   raw: unknown,
@@ -213,6 +221,18 @@ export function mergeParleySettings(
     Number.isFinite(raw.sidePanelFontSize)
       ? clampSidePanelFontSize(raw.sidePanelFontSize)
       : DEFAULT_PARLEY_SETTINGS.sidePanelFontSize;
+  const sortOrder =
+    "sortOrder" in raw && typeof raw.sortOrder === "string" && SORT_ORDER_VALUES.includes(raw.sortOrder)
+      ? (raw.sortOrder as SortOrder)
+      : DEFAULT_PARLEY_SETTINGS.sortOrder;
+  const groupByFile =
+    "groupByFile" in raw && typeof raw.groupByFile === "boolean"
+      ? raw.groupByFile
+      : DEFAULT_PARLEY_SETTINGS.groupByFile;
+  const selectedTags =
+    "selectedTags" in raw && Array.isArray(raw.selectedTags)
+      ? raw.selectedTags.filter((t): t is string => typeof t === "string" && t.length > 0)
+      : DEFAULT_PARLEY_SETTINGS.selectedTags;
 
   const rawDefaultPresetId =
     "defaultPresetId" in raw &&
@@ -294,6 +314,9 @@ export function mergeParleySettings(
     sidebarScope,
     statusFilter,
     sidePanelFontSize,
+    sortOrder,
+    groupByFile,
+    selectedTags,
     defaultPresetId: resolvedDefaultId,
     agentPresets: allPresets,
   };

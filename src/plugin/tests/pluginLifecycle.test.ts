@@ -255,6 +255,7 @@ describe("draft comment editing and thread batch send", () => {
       anchor: { kind: "file", status: "attached" },
       messages: [draftMessage("original draft")],
       suggestion: null,
+      tags: [],
       ...overrides,
     };
   }
@@ -784,6 +785,7 @@ describe("jumpToThread anchor navigation", () => {
       anchor,
       messages: [],
       suggestion: null,
+      tags: [],
     };
   }
 
@@ -942,6 +944,50 @@ describe("jumpToThread anchor navigation", () => {
       expect(openFile).not.toHaveBeenCalled();
       expect(editor.setCursor).not.toHaveBeenCalled();
       expect(plugin.store.getState().selectedThreadId).toBe("thr_a");
+    } finally {
+      plugin.onunload();
+    }
+  });
+
+  it("reuses a deferred background markdown leaf and awaits loadIfDeferred instead of opening a duplicate tab", async () => {
+    const editor = makeEditor();
+    const openFile = vi.fn().mockResolvedValue(undefined);
+    const setActiveLeaf = vi.fn().mockResolvedValue(undefined);
+    const deferredLeaf: {
+      view: unknown;
+      isDeferred: boolean;
+      getViewState: () => { type: string; state: { file: string } };
+      loadIfDeferred: ReturnType<typeof vi.fn>;
+    } = {
+      view: {}, // DeferredView has no `file` and is not a MarkdownView
+      isDeferred: true,
+      getViewState: () => ({ type: "markdown", state: { file: filePath } }),
+      loadIfDeferred: vi.fn(async () => {
+        deferredLeaf.isDeferred = false;
+        deferredLeaf.view = Object.assign(new MarkdownView({} as never), {
+          file: new TFile(filePath),
+          editor,
+        });
+      }),
+    };
+    const plugin = makePlugin(
+      makeEditor(),
+      new TFile(filePath),
+      openFile,
+      [deferredLeaf],
+      setActiveLeaf,
+    );
+    try {
+      await plugin.jumpToThread(filePath, threadWithAnchor(textAnchor(5, 7)));
+      expect(setActiveLeaf).toHaveBeenCalledWith(deferredLeaf, { focus: true });
+      expect(deferredLeaf.loadIfDeferred).toHaveBeenCalledTimes(1);
+      expect(openFile).not.toHaveBeenCalled();
+      expect(editor.setCursor).toHaveBeenCalledWith({ line: 4, ch: 0 });
+      expect(editor.scrollIntoView).toHaveBeenCalledWith(
+        { from: { line: 4, ch: 0 }, to: { line: 6, ch: 0 } },
+        true,
+      );
+      expect(editor.focus).toHaveBeenCalledTimes(1);
     } finally {
       plugin.onunload();
     }

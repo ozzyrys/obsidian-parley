@@ -122,6 +122,9 @@ public sealed record CreateThreadRequest
 
     [JsonPropertyName("notify_user")]
     public bool NotifyUser { get; init; }
+
+    [JsonPropertyName("tags")]
+    public IReadOnlyList<string> Tags { get; init; } = Array.Empty<string>();
 }
 
 public sealed record AddCommentRequest
@@ -305,6 +308,12 @@ public sealed record SetThreadUnreadRequest
 {
     [JsonPropertyName("unread")]
     public required bool Unread { get; init; }
+}
+
+public sealed record SetThreadTagsRequest
+{
+    [JsonPropertyName("tags")]
+    public required IReadOnlyList<string> Tags { get; init; }
 }
 
 public sealed record SkillTargetStatusDto

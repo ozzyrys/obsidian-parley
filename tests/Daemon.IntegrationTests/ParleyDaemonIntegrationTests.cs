@@ -402,6 +402,58 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ThreadAddAndTag_ViaCli_SetReplaceAndClearTags()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        CliEnvironmentOptions cliOptions = new()
+        {
+            AppDataRoot = appDataRoot,
+            WorkingDirectory = vaultRoot,
+            AllowAutoSpawnDaemon = false
+        };
+
+        var (addExit, addOut, addErr) = await RunCliAsync(
+            [
+                "thread", "add", "--file", "notes.md",
+                "--quote", "The lease expires after 30 seconds.",
+                "--body", "Tighten wording.",
+                "--tags", " Bug ,needs review,bug",
+                "--json"
+            ],
+            cliOptions);
+        Assert.Equal(0, addExit);
+        Assert.Equal(string.Empty, addErr);
+
+        var created = JsonSerializer.Deserialize(addOut, ParleyJsonContext.Default.ThreadSummaryDto);
+        Assert.NotNull(created);
+        Assert.Equal(new[] { "bug", "needsreview" }, created!.Thread.Tags);
+
+        var (tagExit, tagOut, tagErr) = await RunCliAsync(
+            ["thread", "tag", created.Thread.Id, "--tags", "Docs,urgent", "--json"],
+            cliOptions);
+        Assert.Equal(0, tagExit);
+        Assert.Equal(string.Empty, tagErr);
+
+        var tagged = JsonSerializer.Deserialize(tagOut, ParleyJsonContext.Default.ThreadSummaryDto);
+        Assert.NotNull(tagged);
+        Assert.Equal(created.Thread.Id, tagged!.Thread.Id);
+        Assert.Equal(new[] { "docs", "urgent" }, tagged.Thread.Tags);
+
+        var (clearExit, clearOut, clearErr) = await RunCliAsync(
+            ["thread", "tag", created.Thread.Id, "--tags", "", "--json"],
+            cliOptions);
+        Assert.Equal(0, clearExit);
+        Assert.Equal(string.Empty, clearErr);
+
+        var cleared = JsonSerializer.Deserialize(clearOut, ParleyJsonContext.Default.ThreadSummaryDto);
+        Assert.NotNull(cleared);
+        Assert.Empty(cleared!.Thread.Tags);
+    }
+
+    [Fact]
     public async Task DeleteThread_RemovesLastThreadSidecar_EmitsEventAnd404sWhenAbsent()
     {
         var vault = await RegisterVaultViaRestAsync();
@@ -681,6 +733,52 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         var secondUpdate = await ReceiveUntilEventAsync(ws, "thread.updated", cts.Token);
         Assert.Equal(created.Thread.Id, secondUpdate.ThreadId);
         Assert.True(secondUpdate.Seq > firstUpdate.Seq);
+    }
+
+    [Fact]
+    public async Task ThreadTags_CreateNormalises_ReplaceViaPostTags_AndUnknownThreadReturns404()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        var created = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new()
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording.",
+                Tags = [" Urgent ", "URGENT", "needs review", "", "review"]
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.Equal(["urgent", "needsreview", "review"], created.Thread.Tags);
+
+        var replaced = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads/{created.Thread.Id}/tags",
+            new() { Tags = ["Follow Up", "followup", "done"] },
+            ParleyJsonContext.Compact.SetThreadTagsRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+
+        Assert.Equal(["followup", "done"], replaced.Thread.Tags);
+        Assert.Equal(created.Thread.Messages, replaced.Thread.Messages);
+
+        var unknownBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new SetThreadTagsRequest { Tags = ["x"] },
+            ParleyJsonContext.Compact.SetThreadTagsRequest);
+        using (HttpRequestMessage req = new(HttpMethod.Post, $"/v1/vaults/{vault.VaultId}/threads/thr_missing/tags")
+        {
+            Content = new ByteArrayContent(unknownBytes)
+        })
+        {
+            req.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+            req.Headers.Authorization = new("Bearer", server.BearerToken);
+            req.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
+            using var resp = await httpClient.SendAsync(req);
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+        }
     }
 
     [Fact]

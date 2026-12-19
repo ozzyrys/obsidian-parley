@@ -79,6 +79,7 @@ function draftThread(overrides: Partial<CommentThread> = {}): CommentThread {
     anchor: { kind: "file", status: "attached" },
     messages: [],
     suggestion: null,
+    tags: [],
     ...overrides,
   };
 }

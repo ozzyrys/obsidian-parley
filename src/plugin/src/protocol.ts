@@ -89,6 +89,7 @@ export interface CommentThread {
   readonly anchor: ThreadAnchor;
   readonly messages: readonly ThreadMessage[];
   readonly suggestion: ThreadSuggestion | null;
+  readonly tags: readonly string[];
 }
 
 export interface RuntimeLockInfo {
@@ -129,6 +130,7 @@ export interface CreateThreadPayload {
   readonly body?: string;
   readonly author_name?: string;
   readonly pending_state?: PendingState;
+  readonly tags?: readonly string[];
 }
 
 export interface FileThreadsDocumentDto {
@@ -181,6 +183,10 @@ export interface ReconcileBufferRequestDto {
 
 export interface SetThreadUnreadRequestDto {
   readonly unread: boolean;
+}
+
+export interface SetThreadTagsRequestDto {
+  readonly tags: readonly string[];
 }
 
 export interface SkillTargetStatusDto {

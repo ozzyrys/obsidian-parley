@@ -631,6 +631,15 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
             return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
         });
 
+        v1.MapPost("/vaults/{vaultId}/threads/{threadId}/tags", async (string vaultId, string threadId, HttpContext ctx) =>
+        {
+            var request = await ReadJsonBodyAsync(ctx, ParleyJsonContext.Default.SetThreadTagsRequest).ConfigureAwait(false);
+
+            var updated = await workspaceService.SetThreadTagsAsync(vaultId, threadId, request.Tags, ctx.RequestAborted).ConfigureAwait(false);
+
+            return Results.Json(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+        });
+
         v1.MapPost("/vaults/{vaultId}/threads/{threadId}/unsend", async (
             string vaultId,
             string threadId,

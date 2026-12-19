@@ -558,7 +558,8 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
                 ResolvedAt = null,
                 Anchor = resolvedAnchor,
                 Messages = hasInitialBody ? [initialMessage!] : [],
-                Suggestion = suggestion
+                Suggestion = suggestion,
+                Tags = TagNormalizer.Normalize(request.Tags)
             };
 
             var existing = await store.ReadFileThreadsAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
@@ -1575,6 +1576,47 @@ public sealed class ParleyWorkspaceService(ParleyStorageOptions? options = null,
             };
 
             var nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, updatedThread.UpdatedAt);
+            await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        eventSink.Publish(vault.VaultId, "thread.updated", filePath: normalizedRel, threadId: threadId);
+
+        return new()
+        {
+            FilePath = normalizedRel,
+            Thread = updatedThread
+        };
+    }
+
+    public async Task<ThreadSummaryDto> SetThreadTagsAsync(string vaultId, string threadId, IReadOnlyList<string> tags, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ParleyPaths.ValidateIdentifier(threadId, nameof(threadId));
+
+        var vault = await RequireVaultAsync(vaultId, cancellationToken).ConfigureAwait(false);
+        var normalizedRel = await RequireFilePathForThreadAsync(vault, threadId, cancellationToken).ConfigureAwait(false);
+
+        var gate = await store.AcquireFileGateAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+        CommentThread updatedThread;
+
+        try
+        {
+            var doc = await RequireStoredDocumentAsync(vault, normalizedRel, cancellationToken).ConfigureAwait(false);
+            var idx = FindThreadIndexOrThrow(doc, threadId);
+            var current = doc.Threads[idx];
+            var now = DateTimeOffset.UtcNow;
+
+            updatedThread = current with
+            {
+                Tags = TagNormalizer.Normalize(tags),
+                UpdatedAt = now
+            };
+
+            var nextDoc = ReplaceThreadInDocument(doc, idx, updatedThread, now);
             await store.WriteFileThreadsAsync(vault, normalizedRel, nextDoc, cancellationToken).ConfigureAwait(false);
         }
         finally

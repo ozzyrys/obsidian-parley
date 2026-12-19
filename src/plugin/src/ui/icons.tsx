@@ -140,6 +140,46 @@ export function FileSyncIcon(props: IconProps) {
   );
 }
 
+export function GroupByFileIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 5h16" />
+      <rect x="4" y="8" width="16" height="4" rx="1" />
+      <path d="M4 15h10" />
+      <rect x="4" y="18" width="16" height="3" rx="1" />
+    </Icon>
+  );
+}
+
+export function SearchIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="11" cy="11" r="7" />
+      <line x1="20" y1="20" x2="16.2" y2="16.2" />
+    </Icon>
+  );
+}
+
+export function ArrowUpDownIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m7 4-3 3 3 3" />
+      <path d="M4 7h11" />
+      <path d="m17 20 3-3-3-3" />
+      <path d="M20 17H9" />
+    </Icon>
+  );
+}
+
+export function TagIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+      <circle cx="7.5" cy="7.5" r=".75" fill="currentColor" stroke="none" />
+    </Icon>
+  );
+}
+
 /**
  * SVG markup for the image-region select icon, for non-React DOM injection
  * (the image view-header toggle built in main.tsx): a dashed selection rect

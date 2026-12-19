@@ -90,6 +90,7 @@ describe("ParleyDaemonClient HTTP semantics", () => {
             anchor: { kind: "file", status: "attached" },
             messages: [],
             suggestion: null,
+            tags: [],
           },
           surrounding_context: null,
           context_start_line: null,
@@ -377,5 +378,19 @@ describe("ensureRunning spawn args (daemon lifecycle)", () => {
       ["serve", "--lifecycle", "drain", "--app-data", dir],
       expect.anything(),
     );
+  });
+});
+
+describe("setThreadTags", () => {
+  it("POSTs replace-set body to tags endpoint", async () => {
+    const client = new ParleyDaemonClient(lock);
+    const summary = { file_path: "notes/a.md", thread: { id: "thr_a", tags: ["bug"] }, surrounding_context: null, context_start_line: null, context_end_line: null, target_pty_session_id: null };
+    requestUrlMock.mockResolvedValue(response(200, JSON.stringify(summary)));
+    await expect(client.setThreadTags("v_test", "thr_a", ["Bug", "docs"])).resolves.toEqual(summary);
+    expect(requestUrlMock).toHaveBeenCalledWith(expect.objectContaining({
+      method: "POST",
+      url: "http://127.0.0.1:9/v1/vaults/v_test/threads/thr_a/tags",
+      body: JSON.stringify({ tags: ["Bug", "docs"] }),
+    }));
   });
 });

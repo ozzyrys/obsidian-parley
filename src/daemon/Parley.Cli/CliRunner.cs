@@ -316,7 +316,7 @@ public static class CliRunner
     {
         if (args.Length == 0)
         {
-            throw new ParleyValidationException("Missing subcommand for 'parley thread' (expected: list, get, reply, suggest, resolve, reopen, add, delete).");
+            throw new ParleyValidationException("Missing subcommand for 'parley thread' (expected: list, get, reply, suggest, resolve, reopen, add, tag, delete).");
         }
 
         var subVerb = args[0];
@@ -331,6 +331,7 @@ public static class CliRunner
             "resolve" => RunThreadResolveAsync(subArgs, resolved: true, stdout, options, ct),
             "reopen" => RunThreadResolveAsync(subArgs, resolved: false, stdout, options, ct),
             "add" => RunThreadAddAsync(subArgs, stdout, options, ct),
+            "tag" => RunThreadTagAsync(subArgs, stdout, options, ct),
             "delete" => RunThreadDeleteAsync(subArgs, stdout, options, ct),
             _ => throw new ParleyValidationException($"Unknown subcommand 'parley thread {subVerb}'.")
         };
@@ -779,6 +780,7 @@ public static class CliRunner
         string? bodyFile = null;
         var readStdin = false;
         string? suggest = null;
+        string? tagsRaw = null;
         var author = "agent";
         string? vaultArg = null;
         var asJson = false;
@@ -831,6 +833,9 @@ public static class CliRunner
                     break;
                 case "--suggest":
                     suggest = RequireOptionValue(args, ref i, "--suggest");
+                    break;
+                case "--tags":
+                    tagsRaw = RequireOptionValue(args, ref i, "--tags");
                     break;
                 case "--author":
                     author = RequireOptionValue(args, ref i, "--author");
@@ -914,7 +919,10 @@ public static class CliRunner
             AuthorName = author,
             Body = resolvedBody,
             PendingState = PendingState.Idle,
-            SuggestedReplacement = suggest
+            SuggestedReplacement = suggest,
+            Tags = tagsRaw is null
+                ? Array.Empty<string>()
+                : tagsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         };
 
         var created = await client.CreateThreadAsync(vaultId, request, ct).ConfigureAwait(false);
@@ -927,6 +935,76 @@ public static class CliRunner
         else
         {
             await stdout.WriteLineAsync($"Created thread {created.Thread.Id} on {created.FilePath}.").ConfigureAwait(false);
+        }
+
+        return 0;
+    }
+
+    private static async Task<int> RunThreadTagAsync(string[] args, TextWriter stdout, CliEnvironmentOptions? options, CancellationToken ct)
+    {
+        string? threadId = null;
+        string? tagsRaw = null;
+        var tagsProvided = false;
+        string? vaultArg = null;
+        var asJson = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+
+            switch (arg)
+            {
+                case "--tags":
+                    tagsRaw = RequireOptionValue(args, ref i, "--tags");
+                    tagsProvided = true;
+                    break;
+                case "--vault":
+                    vaultArg = RequireOptionValue(args, ref i, "--vault");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (arg.StartsWith('-'))
+                    {
+                        throw new ParleyValidationException($"Unknown option '{arg}' for 'parley thread tag'.");
+                    }
+
+                    if (threadId is not null)
+                    {
+                        throw new ParleyValidationException($"Unexpected positional argument '{arg}'.");
+                    }
+
+                    threadId = arg;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(threadId))
+        {
+            throw new ParleyValidationException("Missing required <thread-id> argument for 'parley thread tag'.");
+        }
+
+        if (!tagsProvided)
+        {
+            throw new ParleyValidationException("Option '--tags <tag1,tag2>' is required for 'parley thread tag' (use '--tags \"\"' to clear tags).");
+        }
+
+        var tags = tagsRaw!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        using var client = await DaemonClient.ConnectAsync(options, ct).ConfigureAwait(false);
+        var vaultId = await client.ResolveVaultIdAsync(vaultArg, ct).ConfigureAwait(false);
+
+        var updated = await client.SetThreadTagsAsync(vaultId, threadId, tags, ct).ConfigureAwait(false);
+
+        if (asJson)
+        {
+            var json = JsonSerializer.Serialize(updated, ParleyJsonContext.Default.ThreadSummaryDto);
+            await stdout.WriteLineAsync(json).ConfigureAwait(false);
+        }
+        else
+        {
+            await stdout.WriteLineAsync($"Set tags on thread {updated.Thread.Id} ({updated.FilePath}).").ConfigureAwait(false);
         }
 
         return 0;
@@ -1055,7 +1133,8 @@ public static class CliRunner
         writer.WriteLine("  parley thread suggest <thread-id> [--replace <text> | --replace-file <path> | --stdin] [--body <rationale>] [--author <name>] [--json]");
         writer.WriteLine("  parley thread resolve <thread-id> [--body <closing-note>] [--json]");
         writer.WriteLine("  parley thread reopen <thread-id> [--json]");
-        writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--elements <id1,id2>] [--region <x,y,w,h>] [--body <text> | --body-file <path> | --stdin] [--suggest <replacement>] [--author <name>] [--json]");
+        writer.WriteLine("  parley thread add --file <relpath> [--quote <str>] [--prefix <str>] [--suffix <str>] [--line <int>] [--elements <id1,id2>] [--region <x,y,w,h>] [--body <text> | --body-file <path> | --stdin] [--suggest <replacement>] [--tags <tag1,tag2>] [--author <name>] [--json]");
+        writer.WriteLine("  parley thread tag <thread-id> --tags <tag1,tag2> [--vault <id-or-path>] [--json]");
         writer.WriteLine("  parley watch [--vault <id-or-path>] [--auto-claim] [--json] [--exec <command-template>] [--once] [--since-seq <seq>]");
         writer.WriteLine("  parley mcp [--vault <id-or-path>]");
         writer.WriteLine("  parley skill status|install|remove [--vault <path>] [--json]");

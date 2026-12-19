@@ -96,6 +96,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                     "suggest_edit",
                     "create_thread",
                     "resolve_thread",
+                    "tag_thread",
                     "ask_question",
                     "request_review",
                     "wait_for_batch"
@@ -106,7 +107,7 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                     Assert.Contains(expected, names);
                 }
 
-                Assert.Equal(10, names.Count);
+                Assert.Equal(11, names.Count);
             }
         }
         finally
@@ -138,8 +139,9 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                     ["get_thread"] = ["thread_id", "context_lines"],
                     ["reply_thread"] = ["thread_id", "body", "author_name"],
                     ["suggest_edit"] = ["thread_id", "replacement_text", "rationale", "author_name"],
-                    ["create_thread"] = ["file_path", "body", "quote", "prefix", "suffix", "line_hint", "elements", "region", "suggested_replacement", "author_name"],
+                    ["create_thread"] = ["file_path", "body", "quote", "prefix", "suffix", "line_hint", "elements", "region", "suggested_replacement", "author_name", "tags"],
                     ["resolve_thread"] = ["thread_id", "resolved", "closing_body", "author_name"],
+                    ["tag_thread"] = ["thread_id", "tags"],
                     ["ask_question"] = ["body", "thread_id", "file_path", "quote", "prefix", "suffix", "line_hint", "author_name"],
                     ["request_review"] = ["items", "author_name"],
                     ["wait_for_batch"] = ["headless_only", "context_lines"]
@@ -210,6 +212,99 @@ public sealed class ParleyMcpIntegrationTests : IAsyncLifetime
                 Assert.NotNull(parsed);
                 Assert.Equal(manifest.BatchId, parsed!.BatchId);
                 Assert.Single(parsed.Items);
+            }
+        }
+        finally
+        {
+            await StopMcpPairAsync(cts, serverTask);
+        }
+    }
+
+    [Fact]
+    public async Task CreateThread_WithTags_PersistsNormalisedTags()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task? serverTask = null;
+
+        try
+        {
+            (serverTask, var mcpClient) = await StartMcpPairAsync(cts.Token, CreateCliOptions());
+
+            await using (mcpClient)
+            {
+                Dictionary<string, object?> args = new()
+                {
+                    ["file_path"] = "notes.md",
+                    ["body"] = "Tighten wording.",
+                    ["quote"] = "The lease expires after 30 seconds.",
+                    ["tags"] = new object?[] { " Bug ", "needs review", "bug" }
+                };
+                var result = await mcpClient.CallToolAsync("create_thread", args, cancellationToken: cts.Token);
+
+                Assert.False(result.IsError == true);
+
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var parsed = JsonSerializer.Deserialize(block.Text, ParleyJsonContext.Default.ThreadSummaryDto);
+                Assert.NotNull(parsed);
+                Assert.Equal(new[] { "bug", "needsreview" }, parsed!.Thread.Tags);
+            }
+        }
+        finally
+        {
+            await StopMcpPairAsync(cts, serverTask);
+        }
+    }
+
+    [Fact]
+    public async Task TagThread_ReplaceSetsTagsAndReturnsUpdatedSummary()
+    {
+        var vault = await RegisterVaultViaRestAsync();
+        var mdPath = Path.Combine(vaultRoot, "notes.md");
+        await File.WriteAllTextAsync(mdPath, "# Notes\n\nThe lease expires after 30 seconds.\n");
+
+        var thread = await PostAuthedAsync(
+            $"/v1/vaults/{vault.VaultId}/threads",
+            new()
+            {
+                FilePath = "notes.md",
+                Quote = "The lease expires after 30 seconds.",
+                Body = "Tighten wording.",
+                AuthorRole = AuthorRole.User,
+                AuthorName = "alice",
+                PendingState = PendingState.Draft,
+                Tags = new[] { "initial" }
+            },
+            ParleyJsonContext.Compact.CreateThreadRequest,
+            ParleyJsonContext.Default.ThreadSummaryDto);
+        Assert.Equal(new[] { "initial" }, thread.Thread.Tags);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task? serverTask = null;
+
+        try
+        {
+            (serverTask, var mcpClient) = await StartMcpPairAsync(cts.Token, CreateCliOptions());
+
+            await using (mcpClient)
+            {
+                Dictionary<string, object?> args = new()
+                {
+                    ["thread_id"] = thread.Thread.Id,
+                    ["tags"] = new object?[] { " Docs ", "NEEDS-REVIEW", "docs" }
+                };
+                var result = await mcpClient.CallToolAsync("tag_thread", args, cancellationToken: cts.Token);
+
+                Assert.False(result.IsError == true);
+
+                var block = Assert.IsType<TextContentBlock>(Assert.Single(result.Content));
+                var parsed = JsonSerializer.Deserialize(block.Text, ParleyJsonContext.Default.ThreadSummaryDto);
+                Assert.NotNull(parsed);
+                Assert.Equal(thread.Thread.Id, parsed!.Thread.Id);
+                Assert.Equal(new[] { "docs", "needs-review" }, parsed.Thread.Tags);
             }
         }
         finally

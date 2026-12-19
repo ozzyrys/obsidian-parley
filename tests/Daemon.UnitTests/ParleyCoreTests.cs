@@ -1304,6 +1304,44 @@ public sealed class ParleyCoreTests : IDisposable
         Assert.Equal("TAIL", appliedDoc.Substring(oTailAnchor.StartOffset, oTailAnchor.EndOffset - oTailAnchor.StartOffset));
     }
 
+    [Theory]
+    [InlineData(new[] { "\uFEFFbug" }, new[] { "bug" })]
+    [InlineData(new[] { "Urgent", "URGENT", " urgent " }, new[] { "urgent" })]
+    [InlineData(new[] { "a b", "a\tb", "a\nb", "ab" }, new[] { "ab" })]
+    [InlineData(new[] { "", "   ", "\t", "keep" }, new[] { "keep" })]
+    [InlineData(new[] { "one", "two", "ONE", "three", "two" }, new[] { "one", "two", "three" })]
+    public void TagNormalizer_LowercasesStripsAllWhitespaceDedupesFirstOccurrenceAndDropsEmpties(string[] input, string[] expected)
+        => Assert.Equal(expected, TagNormalizer.Normalize(input));
+
+    [Fact]
+    public void TagNormalizer_CapsAt16TagsAnd32CharsDroppingOverLimitSilently()
+    {
+        var many = Enumerable.Range(0, 20).Select(i => $"tag{i}").ToArray();
+        var result = TagNormalizer.Normalize(many);
+        Assert.Equal(16, result.Count);
+        Assert.Equal("tag0", result[0]);
+        Assert.Equal("tag15", result[^1]);
+
+        var longTag = new string('x', 33);
+        Assert.Equal(["ok", new string('y', 32)], TagNormalizer.Normalize([longTag, "ok", new string('y', 32)]));
+        Assert.Empty(TagNormalizer.Normalize([longTag]));
+        Assert.Empty(TagNormalizer.Normalize(null));
+        Assert.Empty(TagNormalizer.Normalize([]));
+    }
+
+    [Fact]
+    public void CommentThread_OldSidecarWithoutTagsKey_DeserializesToEmptyTags()
+    {
+        const string oldJson = """
+            {"id":"thr_1","status":"open","pending_state":"idle","active_batch_id":null,"unread":false,
+             "created_at":"2026-01-01T00:00:00+00:00","updated_at":"2026-01-01T00:00:00+00:00","resolved_at":null,
+            "anchor":{"kind":"file","status":"attached"},"messages":[],"suggestion":null}
+            """;
+        var thread = JsonSerializer.Deserialize(oldJson, ParleyJsonContext.Default.CommentThread);
+        Assert.NotNull(thread);
+        Assert.Empty(thread!.Tags);
+    }
+
     private static CommentThread MakeThread(string id, DateTimeOffset ts, ThreadAnchor anchor) => new()
     {
         Id = id,
