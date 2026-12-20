@@ -2127,6 +2127,46 @@ button.parley-tag-picker-trigger:disabled {
   box-sizing: border-box;
 }
 
+button.parley-tag-chip-toggle,
+button.parley-tag-chip-toggle:hover,
+button.parley-tag-chip-toggle:focus {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.parley-tag-chip.is-included:hover {
+  border-color: color-mix(in srgb, var(--interactive-accent) 60%, var(--background-modifier-border));
+}
+
+.parley-tag-chip.is-excluded {
+  background-color: color-mix(in srgb, var(--color-red, #e05252) 15%, var(--background-secondary));
+  border-color: color-mix(in srgb, var(--color-red, #e05252) 42%, var(--background-modifier-border));
+}
+
+.parley-tag-chip.is-excluded:hover {
+  border-color: color-mix(in srgb, var(--color-red, #e05252) 68%, var(--background-modifier-border));
+}
+
+.parley-tag-chip.is-excluded .parley-tag-chip-hash,
+.parley-tag-chip-not {
+  color: var(--color-red, #e05252);
+  font-weight: var(--font-medium, 500);
+}
+
 .parley-tag-chip-hash {
   color: var(--interactive-accent);
   opacity: 0.85;
@@ -2228,6 +2268,20 @@ button.parley-tag-option.is-selected {
 button.parley-tag-option.is-selected.is-highlighted,
 button.parley-tag-option.is-selected.is-highlighted:hover {
   background-color: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-modifier-hover));
+}
+
+button.parley-tag-option.is-excluded {
+  font-weight: var(--font-medium, 500);
+}
+
+button.parley-tag-option.is-excluded .parley-tag-option-check,
+.parley-tag-option-not {
+  color: var(--color-red, #e05252);
+}
+
+button.parley-tag-option.is-excluded.is-highlighted,
+button.parley-tag-option.is-excluded.is-highlighted:hover {
+  background-color: color-mix(in srgb, var(--color-red, #e05252) 14%, var(--background-modifier-hover));
 }
 
 .parley-tag-option-check {

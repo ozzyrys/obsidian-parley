@@ -427,3 +427,51 @@ describe("deriveTagCounts", () => {
     expect(deriveTagCounts(list)).toEqual([{ tag: "alpha", count: 2 }, { tag: "mid", count: 1 }, { tag: "zeta", count: 1 }]);
   });
 });
+
+describe("tag exclude filters", () => {
+  it("filters out excluded tags while keeping untagged threads", () => {
+    const store = createParleyStore();
+    store.getState().setVaultThreadSummaries([
+      summary("a.md", makeThread({ id: "t_bug", tags: ["bug"] })),
+      summary("a.md", makeThread({ id: "t_both", tags: ["bug", "wontfix"] })),
+      summary("a.md", makeThread({ id: "t_docs", tags: ["docs"] })),
+      summary("a.md", makeThread({ id: "t_none", tags: [] })),
+    ]);
+    store.getState().setStatusFilter("all");
+    store.getState().setSidebarScope("vault");
+    store.getState().setExcludedTags(["wontfix"]);
+    expect(selectFilteredThreads(store.getState()).map((s) => s.thread.id)).toEqual([
+      "t_bug",
+      "t_docs",
+      "t_none",
+    ]);
+  });
+
+  it("combines include (OR) and exclude (NOT)", () => {
+    const store = createParleyStore();
+    store.getState().setVaultThreadSummaries([
+      summary("a.md", makeThread({ id: "t_bug", tags: ["bug"] })),
+      summary("a.md", makeThread({ id: "t_both", tags: ["bug", "wontfix"] })),
+      summary("a.md", makeThread({ id: "t_docs", tags: ["docs"] })),
+    ]);
+    store.getState().setStatusFilter("all");
+    store.getState().setSidebarScope("vault");
+    store.getState().setTagFilters(["bug", "docs"], ["wontfix"]);
+    expect(selectFilteredThreads(store.getState()).map((s) => s.thread.id)).toEqual([
+      "t_bug",
+      "t_docs",
+    ]);
+  });
+
+  it("keeps selectedTags and excludedTags disjoint", () => {
+    const store = createParleyStore();
+    store.getState().setSelectedTags(["bug", "docs"]);
+    store.getState().setExcludedTags(["bug"]);
+    expect(store.getState().selectedTags).toEqual(["docs"]);
+    expect(store.getState().excludedTags).toEqual(["bug"]);
+
+    store.getState().setTagFilters(["bug"], ["bug", "wontfix"]);
+    expect(store.getState().selectedTags).toEqual(["bug"]);
+    expect(store.getState().excludedTags).toEqual(["wontfix"]);
+  });
+});

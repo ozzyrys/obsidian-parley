@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TagCount } from "../state/store";
-import { CheckIcon, CloseIcon, SearchIcon } from "./icons";
+import { CheckIcon, CloseIcon, MinusIcon, SearchIcon } from "./icons";
 
 export interface TagFilterPickerProps {
   readonly searchQuery: string;
   readonly availableTags: readonly TagCount[];
   readonly selectedTags: readonly string[];
+  readonly excludedTags: readonly string[];
   onSearchChange(query: string): void;
+  /** Cycles a tag filter from the dropdown: unselected → include → exclude → unselected. */
   onToggleTag(tag: string): void;
+  /** Toggles an active chip between include (`#tag`) and exclude (`#not tag`). */
+  onFlipTagMode(tag: string): void;
   onRemoveTag(tag: string): void;
   onClearAll(): void;
 }
@@ -47,17 +51,22 @@ export function parseSearchDraft(raw: string): ParsedSearchDraft {
 function firstPreferredHighlight(
   matches: readonly TagCount[],
   selectedTags: readonly string[],
+  excludedTags: readonly string[],
 ): number {
-  const unselectedIdx = matches.findIndex((m) => !selectedTags.includes(m.tag));
-  return unselectedIdx >= 0 ? unselectedIdx : 0;
+  const inactiveIdx = matches.findIndex(
+    (m) => !selectedTags.includes(m.tag) && !excludedTags.includes(m.tag),
+  );
+  return inactiveIdx >= 0 ? inactiveIdx : 0;
 }
 
 export function TagFilterPicker({
   searchQuery,
   availableTags,
   selectedTags,
+  excludedTags,
   onSearchChange,
   onToggleTag,
+  onFlipTagMode,
   onRemoveTag,
   onClearAll,
 }: TagFilterPickerProps) {
@@ -90,7 +99,7 @@ export function TagFilterPicker({
 
   useEffect(() => {
     if (!open) return;
-    setHighlight(firstPreferredHighlight(matches, selectedTags));
+    setHighlight(firstPreferredHighlight(matches, selectedTags, excludedTags));
     // Reset only when opening or changing the `#` query; avoid resetting on
     // unrelated parent re-renders while the user navigates the list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -194,9 +203,12 @@ export function TagFilterPicker({
     if (
       e.key === "Backspace" &&
       rawDraft.length === 0 &&
-      selectedTags.length > 0
+      (selectedTags.length > 0 || excludedTags.length > 0)
     ) {
-      const last = selectedTags[selectedTags.length - 1];
+      const last =
+        excludedTags.length > 0
+          ? excludedTags[excludedTags.length - 1]
+          : selectedTags[selectedTags.length - 1];
       if (last !== undefined) {
         e.preventDefault();
         onRemoveTag(last);
@@ -204,17 +216,17 @@ export function TagFilterPicker({
     }
   };
 
+  const hasActiveTags = selectedTags.length > 0 || excludedTags.length > 0;
   const hasContent =
-    rawDraft.length > 0 || searchQuery.length > 0 || selectedTags.length > 0;
-  const hasAnyTags = availableTags.length > 0 || selectedTags.length > 0;
-  const placeholder =
-    selectedTags.length > 0
-      ? hasAnyTags
-        ? "Search or #tag…"
-        : "Search threads…"
-      : hasAnyTags
-        ? "Search threads or #tag…"
-        : "Search threads…";
+    rawDraft.length > 0 || searchQuery.length > 0 || hasActiveTags;
+  const hasAnyTags = availableTags.length > 0 || hasActiveTags;
+  const placeholder = hasActiveTags
+    ? hasAnyTags
+      ? "Search or #tag…"
+      : "Search threads…"
+    : hasAnyTags
+      ? "Search threads or #tag…"
+      : "Search threads…";
 
   return (
     <div className="parley-tag-picker" ref={rootRef}>
@@ -231,13 +243,56 @@ export function TagFilterPicker({
           <SearchIcon size={13} />
         </span>
         {selectedTags.map((tag) => (
-          <span key={tag} className="parley-tag-chip">
-            <span className="parley-tag-chip-hash" aria-hidden="true">#</span>
-            <span className="parley-tag-chip-label">{tag}</span>
+          <span key={`inc-${tag}`} className="parley-tag-chip is-included">
+            <button
+              type="button"
+              className="parley-tag-chip-toggle"
+              title={`Filtering for #${tag} — click to exclude`}
+              aria-label={`Toggle tag filter ${tag}: included, click to exclude`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFlipTagMode(tag);
+                inputRef.current?.focus();
+              }}
+            >
+              <span className="parley-tag-chip-hash" aria-hidden="true">#</span>
+              <span className="parley-tag-chip-label">{tag}</span>
+            </button>
             <button
               type="button"
               className="parley-tag-chip-x"
               aria-label={`Remove tag filter ${tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveTag(tag);
+                inputRef.current?.focus();
+              }}
+            >
+              <CloseIcon size={10} />
+            </button>
+          </span>
+        ))}
+        {excludedTags.map((tag) => (
+          <span key={`exc-${tag}`} className="parley-tag-chip is-excluded">
+            <button
+              type="button"
+              className="parley-tag-chip-toggle"
+              title={`Excluding #${tag} — click to include`}
+              aria-label={`Toggle tag filter ${tag}: excluded, click to include`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFlipTagMode(tag);
+                inputRef.current?.focus();
+              }}
+            >
+              <span className="parley-tag-chip-hash" aria-hidden="true">#</span>
+              <span className="parley-tag-chip-not">not</span>
+              <span className="parley-tag-chip-label">{tag}</span>
+            </button>
+            <button
+              type="button"
+              className="parley-tag-chip-x"
+              aria-label={`Remove excluded tag filter ${tag}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onRemoveTag(tag);
@@ -323,6 +378,7 @@ export function TagFilterPicker({
           ) : (
             matches.map((t, idx) => {
               const selected = selectedTags.includes(t.tag);
+              const excluded = excludedTags.includes(t.tag);
               return (
                 <button
                   key={t.tag}
@@ -332,8 +388,15 @@ export function TagFilterPicker({
                   type="button"
                   role="option"
                   id={`${listboxId}-opt-${t.tag}`}
-                  aria-selected={selected}
-                  className={`parley-tag-option${idx === activeHighlight ? " is-highlighted" : ""}${selected ? " is-selected" : ""}`}
+                  aria-selected={selected || excluded}
+                  className={`parley-tag-option${idx === activeHighlight ? " is-highlighted" : ""}${selected ? " is-selected" : ""}${excluded ? " is-excluded" : ""}`}
+                  title={
+                    excluded
+                      ? `Excluded (#not ${t.tag}) — click to remove`
+                      : selected
+                        ? `Included (#${t.tag}) — click to exclude`
+                        : `Click to filter for #${t.tag}`
+                  }
                   onMouseDown={(e) => {
                     e.preventDefault();
                     pickTag(t.tag);
@@ -341,10 +404,11 @@ export function TagFilterPicker({
                   onMouseEnter={() => setHighlight(idx)}
                 >
                   <span className="parley-tag-option-check" aria-hidden="true">
-                    {selected && <CheckIcon size={13} />}
+                    {selected ? <CheckIcon size={13} /> : excluded ? <MinusIcon size={13} /> : null}
                   </span>
                   <span className="parley-tag-option-label">
                     <span className="parley-tag-option-hash" aria-hidden="true">#</span>
+                    {excluded && <span className="parley-tag-option-not">not </span>}
                     {t.tag}
                   </span>
                   <span className="parley-tag-count">{t.count}</span>

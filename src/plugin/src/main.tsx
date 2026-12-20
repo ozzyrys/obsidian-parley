@@ -1280,8 +1280,17 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   }
 
   setSelectedTags(tags: readonly string[]): void {
-    this.store.getState().setSelectedTags(tags);
-    void this.applySettingsUpdate({ ...this.currentSettings, selectedTags: this.store.getState().selectedTags });
+    this.setTagFilters(tags, this.store.getState().excludedTags);
+  }
+
+  setTagFilters(selectedTags: readonly string[], excludedTags: readonly string[]): void {
+    this.store.getState().setTagFilters(selectedTags, excludedTags);
+    const next = this.store.getState();
+    void this.applySettingsUpdate({
+      ...this.currentSettings,
+      selectedTags: next.selectedTags,
+      excludedTags: next.excludedTags,
+    });
   }
 
   setSortOrder(order: SortOrder): void {
@@ -1295,7 +1304,7 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
   }
 
   setTagFilter(tag: string): void {
-    this.setSelectedTags([tag]);
+    this.setTagFilters([tag], []);
   }
 
   async setThreadTags(threadId: string, tags: readonly string[]): Promise<void> {
@@ -2437,7 +2446,10 @@ export default class ParleyPlugin extends Plugin implements ParleyTerminalContro
     this.store.getState().setStatusFilter(this.currentSettings.statusFilter);
     this.store.getState().setSortOrder(this.currentSettings.sortOrder);
     this.store.getState().setGroupByFile(this.currentSettings.groupByFile);
-    this.store.getState().setSelectedTags(this.currentSettings.selectedTags);
+    this.store.getState().setTagFilters(
+      this.currentSettings.selectedTags,
+      this.currentSettings.excludedTags,
+    );
   }
 
   /**

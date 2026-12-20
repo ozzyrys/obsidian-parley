@@ -49,6 +49,7 @@ export interface ParleyClientState {
   readonly statusFilter: StatusFilter;
   readonly searchQuery: string;
   readonly selectedTags: readonly string[];
+  readonly excludedTags: readonly string[];
   readonly sortOrder: SortOrder;
   readonly groupByFile: boolean;
   readonly autosyncOpenThreads: boolean;
@@ -78,6 +79,8 @@ export interface ParleyClientState {
   setStatusFilter(filter: StatusFilter): void;
   setSearchQuery(query: string): void;
   setSelectedTags(tags: readonly string[]): void;
+  setExcludedTags(tags: readonly string[]): void;
+  setTagFilters(selectedTags: readonly string[], excludedTags: readonly string[]): void;
   setSortOrder(order: SortOrder): void;
   setGroupByFile(enabled: boolean): void;
   setAutosyncOpenThreads(enabled: boolean): void;
@@ -111,6 +114,7 @@ export function createParleyStore(): ParleyStore {
     statusFilter: "open",
     searchQuery: "",
     selectedTags: [],
+    excludedTags: [],
     sortOrder: "updated_desc",
     groupByFile: false,
     autosyncOpenThreads: false,
@@ -271,7 +275,23 @@ export function createParleyStore(): ParleyStore {
     setStatusFilter: (filter) => set({ statusFilter: filter }),
     setAutosyncOpenThreads: (enabled) => set({ autosyncOpenThreads: enabled }),
     setSearchQuery: (query) => set({ searchQuery: query }),
-    setSelectedTags: (tags) => set({ selectedTags: normalizeTags(tags) }),
+    setSelectedTags: (tags) =>
+      set((prev) => {
+        const nextSelected = normalizeTags(tags);
+        const nextExcluded = prev.excludedTags.filter((t) => !nextSelected.includes(t));
+        return { selectedTags: nextSelected, excludedTags: nextExcluded };
+      }),
+    setExcludedTags: (tags) =>
+      set((prev) => {
+        const nextExcluded = normalizeTags(tags);
+        const nextSelected = prev.selectedTags.filter((t) => !nextExcluded.includes(t));
+        return { selectedTags: nextSelected, excludedTags: nextExcluded };
+      }),
+    setTagFilters: (selectedTags, excludedTags) => {
+      const nextSelected = normalizeTags(selectedTags);
+      const nextExcluded = normalizeTags(excludedTags).filter((t) => !nextSelected.includes(t));
+      set({ selectedTags: nextSelected, excludedTags: nextExcluded });
+    },
     setSortOrder: (order) => set({ sortOrder: order }),
     setGroupByFile: (enabled) => set({ groupByFile: enabled }),
     setImageSelectionMode: (enabled) => set({ imageSelectionMode: enabled }),
@@ -412,6 +432,7 @@ export interface FilteredThreadsInput {
   readonly statusFilter: StatusFilter;
   readonly searchQuery?: string;
   readonly selectedTags?: readonly string[];
+  readonly excludedTags?: readonly string[];
 }
 
 function matchesStatus(s: ThreadSummaryDto, filter: StatusFilter): boolean {
@@ -452,12 +473,26 @@ export function filterSummariesPreTag(input: FilteredThreadsInput): readonly Thr
 export function filterSummaries(input: FilteredThreadsInput): readonly ThreadSummaryDto[] {
   const preTag = filterSummariesPreTag(input);
   const selected = input.selectedTags ?? [];
-  if (selected.length === 0) return preTag;
-  return preTag.filter((s) => (s.thread.tags ?? []).some((t) => selected.includes(t)));
+  const excluded = input.excludedTags ?? [];
+  if (selected.length === 0 && excluded.length === 0) return preTag;
+  return preTag.filter((s) => {
+    const tags = s.thread.tags ?? [];
+    if (selected.length > 0 && !tags.some((t) => selected.includes(t))) return false;
+    if (excluded.length > 0 && tags.some((t) => excluded.includes(t))) return false;
+    return true;
+  });
 }
 
 export function selectFilteredThreads(state: ParleyClientState): readonly ThreadSummaryDto[] {
-  return filterSummaries({ summaries: state.vaultThreadSummaries, sidebarScope: state.sidebarScope, activeFilePath: state.activeFilePath, statusFilter: state.statusFilter, searchQuery: state.searchQuery, selectedTags: state.selectedTags });
+  return filterSummaries({
+    summaries: state.vaultThreadSummaries,
+    sidebarScope: state.sidebarScope,
+    activeFilePath: state.activeFilePath,
+    statusFilter: state.statusFilter,
+    searchQuery: state.searchQuery,
+    selectedTags: state.selectedTags,
+    excludedTags: state.excludedTags,
+  });
 }
 
 export function sortSummaries(summaries: readonly ThreadSummaryDto[], order: SortOrder): readonly ThreadSummaryDto[] {

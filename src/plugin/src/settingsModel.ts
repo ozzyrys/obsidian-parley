@@ -59,6 +59,7 @@ export interface ParleyPluginSettings {
   readonly sortOrder: SortOrder;
   readonly groupByFile: boolean;
   readonly selectedTags: readonly string[];
+  readonly excludedTags: readonly string[];
   readonly sidePanelFontSize: number;
   readonly defaultPresetId: string;
   readonly agentPresets: readonly AgentPreset[];
@@ -126,6 +127,7 @@ export const DEFAULT_PARLEY_SETTINGS: ParleyPluginSettings = {
   sortOrder: "updated_desc",
   groupByFile: false,
   selectedTags: [],
+  excludedTags: [],
   sidePanelFontSize: DEFAULT_SIDE_PANEL_FONT_SIZE,
   defaultPresetId: "shell",
   agentPresets: BUILTIN_AGENT_PRESETS,
@@ -233,6 +235,12 @@ export function mergeParleySettings(
     "selectedTags" in raw && Array.isArray(raw.selectedTags)
       ? raw.selectedTags.filter((t): t is string => typeof t === "string" && t.length > 0)
       : DEFAULT_PARLEY_SETTINGS.selectedTags;
+  const excludedTags =
+    "excludedTags" in raw && Array.isArray(raw.excludedTags)
+      ? raw.excludedTags.filter(
+          (t): t is string => typeof t === "string" && t.length > 0 && !selectedTags.includes(t),
+        )
+      : DEFAULT_PARLEY_SETTINGS.excludedTags;
 
   const rawDefaultPresetId =
     "defaultPresetId" in raw &&
@@ -317,6 +325,7 @@ export function mergeParleySettings(
     sortOrder,
     groupByFile,
     selectedTags,
+    excludedTags,
     defaultPresetId: resolvedDefaultId,
     agentPresets: allPresets,
   };

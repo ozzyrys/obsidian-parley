@@ -64,6 +64,7 @@ export interface ParleyThreadsController {
   setStatusFilter(filter: StatusFilter): void;
   setSearchQuery(query: string): void;
   setSelectedTags(tags: readonly string[]): void;
+  setTagFilters(selectedTags: readonly string[], excludedTags: readonly string[]): void;
   setSortOrder(order: SortOrder): void;
   setGroupByFile(enabled: boolean): void;
   /** Replaces a thread's tags (normalised client-side); relies on thread.updated. */
@@ -258,13 +259,23 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
 
   const searchQuery = useStore(controller.store, (s) => s.searchQuery);
   const selectedTags = useStore(controller.store, (s) => s.selectedTags);
+  const excludedTags = useStore(controller.store, (s) => s.excludedTags);
   const sortOrder = useStore(controller.store, (s) => s.sortOrder);
   const groupByFile = useStore(controller.store, (s) => s.groupByFile);
   const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(new Set());
 
   const filtered = useMemo(
-    () => filterSummaries({ summaries, sidebarScope, activeFilePath, statusFilter, searchQuery, selectedTags }),
-    [summaries, sidebarScope, activeFilePath, statusFilter, searchQuery, selectedTags],
+    () =>
+      filterSummaries({
+        summaries,
+        sidebarScope,
+        activeFilePath,
+        statusFilter,
+        searchQuery,
+        selectedTags,
+        excludedTags,
+      }),
+    [summaries, sidebarScope, activeFilePath, statusFilter, searchQuery, selectedTags, excludedTags],
   );
   const preTagFiltered = useMemo(
     () => filterSummariesPreTag({ summaries, sidebarScope, activeFilePath, statusFilter, searchQuery }),
@@ -355,20 +366,45 @@ export function ThreadsSidebar({ controller }: ThreadsSidebarProps) {
             searchQuery={searchQuery}
             availableTags={availableTags}
             selectedTags={selectedTags}
+            excludedTags={excludedTags}
             onSearchChange={(q) => controller.setSearchQuery(q)}
-            onToggleTag={(tag) =>
-              controller.setSelectedTags(
-                selectedTags.includes(tag)
-                  ? selectedTags.filter((t) => t !== tag)
-                  : [...selectedTags, tag],
-              )
-            }
+            onToggleTag={(tag) => {
+              if (selectedTags.includes(tag)) {
+                controller.setTagFilters(
+                  selectedTags.filter((t) => t !== tag),
+                  [...excludedTags, tag],
+                );
+              } else if (excludedTags.includes(tag)) {
+                controller.setTagFilters(
+                  selectedTags,
+                  excludedTags.filter((t) => t !== tag),
+                );
+              } else {
+                controller.setTagFilters([...selectedTags, tag], excludedTags);
+              }
+            }}
+            onFlipTagMode={(tag) => {
+              if (selectedTags.includes(tag)) {
+                controller.setTagFilters(
+                  selectedTags.filter((t) => t !== tag),
+                  [...excludedTags, tag],
+                );
+              } else if (excludedTags.includes(tag)) {
+                controller.setTagFilters(
+                  [...selectedTags, tag],
+                  excludedTags.filter((t) => t !== tag),
+                );
+              }
+            }}
             onRemoveTag={(tag) =>
-              controller.setSelectedTags(selectedTags.filter((t) => t !== tag))
+              controller.setTagFilters(
+                selectedTags.filter((t) => t !== tag),
+                excludedTags.filter((t) => t !== tag),
+              )
             }
             onClearAll={() => {
               controller.setSearchQuery("");
-              controller.setSelectedTags([]);
+              controller.setTagFilters([], []);
             }}
           />
           <OrderMenu
