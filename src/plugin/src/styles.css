@@ -486,8 +486,20 @@ button.parley-icon-btn-danger:hover:not(:disabled) {
 }
 
 .parley-inline-suggestion-actions {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
   margin-left: 4px;
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small, 13px);
+  font-weight: var(--font-normal, 400);
+  font-style: normal;
+  line-height: var(--line-height-normal, 1.5);
+  letter-spacing: normal;
+  text-transform: none;
+  text-decoration: none;
+  color: var(--text-normal);
+  vertical-align: middle;
 }
 
 .parley-inline-suggestion-actions button.parley-suggest-action-btn {
@@ -1442,14 +1454,26 @@ select.parley-select option {
 /* ------------------------------------------------------------------ */
 
 .parley-inline-thread-card {
-  display: block;
+  /* Atomic inline-level stops ancestor text-decoration (e.g. completed task strikethrough) from propagating into the card. */
+  display: inline-block;
+  width: 100%;
   margin: 8px 0;
   max-width: 720px;
   border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
   background-color: var(--background-primary);
   box-shadow: var(--shadow-s, 0 2px 8px rgba(0, 0, 0, 0.08));
-  font-size: 0.9em;
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small, 13px);
+  font-weight: var(--font-normal, 400);
+  font-style: normal;
+  line-height: var(--line-height-normal, 1.5);
+  letter-spacing: normal;
+  text-transform: none;
+  text-decoration: none;
+  text-align: left;
+  color: var(--text-normal);
+  white-space: normal;
   overflow: hidden;
 }
 
@@ -1596,8 +1620,9 @@ select.parley-select option {
 
 /* Same card shell as the inline thread card so both read as one family. */
 .parley-new-thread-composer {
-  display: flex;
+  display: inline-flex;
   flex-direction: column;
+  width: 100%;
   gap: 6px;
   margin: 6px 0;
   max-width: 720px;
@@ -1606,7 +1631,17 @@ select.parley-select option {
   border-radius: 6px;
   background-color: var(--background-primary);
   padding: 8px;
-  font-size: 0.9em;
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-small, 13px);
+  font-weight: var(--font-normal, 400);
+  font-style: normal;
+  line-height: var(--line-height-normal, 1.5);
+  letter-spacing: normal;
+  text-transform: none;
+  text-decoration: none;
+  text-align: left;
+  color: var(--text-normal);
+  white-space: normal;
 }
 
 .parley-composer-quote {
