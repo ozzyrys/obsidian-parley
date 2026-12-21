@@ -27,7 +27,7 @@
     "builtin-modules": "^4.0.0",
     "esbuild": "^0.25.0",
     "obsidian": "^1.8.7",
-    "typescript": "^5.8.2",
+    "typescript": "^7.1.2",
     "vitest": "^3.0.7"
   }
 }
