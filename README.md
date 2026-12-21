@@ -12,10 +12,25 @@ Review notes and images with AI agents inside Obsidian. Keep discussion in sidec
 
 Packages target **Obsidian Desktop 1.8.0+** on **Windows x64** and **Linux x64**. There are no macOS, mobile, or ARM packages; macOS is unverified.
 
-1. If a package is listed under [Releases](https://github.com/ozzyrys/parley/releases), download `parley-win-x64.zip` or `parley-linux-x64.tar.gz` and `SHA256SUMS`. Otherwise, check the artifacts on a successful [Release packages workflow run](https://github.com/ozzyrys/parley/actions/workflows/release.yml) and unpack the outer artifact ZIPs first. The workflow does not publish GitHub Releases.
+### Quick install (vault-local)
+
+Run from inside your vault folder (or pass `-Vault <path>` / `--vault <path>`):
+
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://github.com/ozzyrys/obsidian-parley/releases/latest/download/install.ps1 | iex
+  ```
+- **Linux:**
+  ```sh
+  curl -fsSL https://github.com/ozzyrys/obsidian-parley/releases/latest/download/install.sh | sh
+  ```
+
+Both scripts download the latest GitHub Release, verify `SHA256SUMS`, and install into `<vault>/.obsidian/plugins/parley/` without touching `PATH` or existing plugin settings. To install the daemon globally instead (shared across vaults), pass `-Global` (optional `-AddToPath`) on Windows or `--global` on Linux.
+### Manual install
+
+1. Download `parley-win-x64.zip` or `parley-linux-x64.tar.gz` and `SHA256SUMS` from [Releases](https://github.com/ozzyrys/obsidian-parley/releases) (or from a [Release packages workflow run](https://github.com/ozzyrys/obsidian-parley/actions/workflows/release.yml) for pre-release builds).
 2. Compare the archive's SHA-256 with its entry in `SHA256SUMS` (`Get-FileHash` in PowerShell, or `sha256sum -c SHA256SUMS --ignore-missing` on Linux).
 3. Extract the `parley` folder into `<vault>/.obsidian/plugins/` and enable Parley in **Settings → Community plugins**. The self-contained daemon does not require a separate .NET runtime. Install and configure any agent CLI separately.
-
 To build locally, use the toolchain in [CONTRIBUTING.md](CONTRIBUTING.md), run `npm --prefix src/plugin ci`, then run `pwsh -NoProfile -File publish.ps1 -SelfContained` on Windows or append `-Runtime linux-x64` on Linux. The installable folder is `dist/parley/`.
 
 ## Features

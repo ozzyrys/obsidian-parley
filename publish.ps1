@@ -110,8 +110,12 @@ try {
   New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
   $pluginDir = Join-Path $repoRoot "src/plugin"
-  foreach ($file in @("main.js", "manifest.json", "styles.css")) {
-    $src = Join-Path $pluginDir $file
+  $pluginAssets = @(
+    (Join-Path $pluginDir "main.js"),
+    (Join-Path $repoRoot "manifest.json"),
+    (Join-Path $pluginDir "styles.css")
+  )
+  foreach ($src in $pluginAssets) {
     if (-not (Test-Path $src)) {
       throw "Missing plugin artifact: $src"
     }

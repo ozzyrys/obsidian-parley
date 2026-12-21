@@ -152,8 +152,12 @@ export class ParleyDaemonClient {
     }
 
     if (!existsSync(options.binaryPath)) {
+      const installCmd =
+        process.platform === "win32"
+          ? "irm https://github.com/ozzyrys/obsidian-parley/releases/latest/download/install.ps1 | iex"
+          : "curl -fsSL https://github.com/ozzyrys/obsidian-parley/releases/latest/download/install.sh | sh";
       throw new Error(
-        `Parley daemon binary not found at '${options.binaryPath}'. Configure "Daemon binary path" in Parley settings or place the binary there.`,
+        `Parley daemon binary not found at '${options.binaryPath}' or on PATH. Run from your vault folder: ${installCmd} — or configure "Daemon binary path" in Parley settings.`,
       );
     }
 

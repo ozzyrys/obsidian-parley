@@ -298,7 +298,7 @@ describe("ensureRunning binary pre-check (SEC-1)", () => {
         lifecycle: "drain",
       }),
     ).rejects.toThrow(
-      `Parley daemon binary not found at '${missing}'. Configure "Daemon binary path" in Parley settings or place the binary there.`,
+      `Parley daemon binary not found at '${missing}' or on PATH. Run from your vault folder:`,
     );
     expect(spawnMock).not.toHaveBeenCalled();
   });

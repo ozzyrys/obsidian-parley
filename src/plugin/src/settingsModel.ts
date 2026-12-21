@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { AgentDetectionResult } from "./agentDetection";
 import type { SidebarScope, SortOrder, StatusFilter } from "./state/store";
@@ -334,15 +335,36 @@ export function mergeParleySettings(
 export function resolveDaemonBinaryPath(options: {
   readonly configuredPath?: string;
   readonly vaultBasePath?: string | null;
+  readonly pathEnv?: string | null;
+  readonly exists?: (filePath: string) => boolean;
 }): string {
   const configured = options.configuredPath?.trim() ?? "";
   const vaultBasePath = options.vaultBasePath?.trim() ?? "";
   const exeName = process.platform === "win32" ? "parley.exe" : "parley";
   const defaultRelative = path.join(".obsidian", "plugins", "parley", exeName);
 
-  if (vaultBasePath.length === 0) {
-    return configured.length > 0 ? configured : defaultRelative;
+  if (configured.length > 0) {
+    return vaultBasePath.length > 0 ? path.resolve(vaultBasePath, configured) : configured;
   }
 
-  return path.resolve(vaultBasePath, configured.length > 0 ? configured : defaultRelative);
+  const defaultPath =
+    vaultBasePath.length > 0 ? path.resolve(vaultBasePath, defaultRelative) : defaultRelative;
+  const checkExists = options.exists ?? existsSync;
+  if (checkExists(defaultPath)) {
+    return defaultPath;
+  }
+
+  const rawPath = options.pathEnv !== undefined ? options.pathEnv : process.env.PATH;
+  if (rawPath) {
+    for (const dir of rawPath.split(path.delimiter)) {
+      const trimmed = dir.trim();
+      if (trimmed.length === 0) continue;
+      const candidate = path.join(trimmed, exeName);
+      if (checkExists(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  return defaultPath;
 }

@@ -306,3 +306,54 @@ describe("S2 persisted filter prefs", () => {
     expect(mergeParleySettings({ sortOrder: "bogus" }).groupByFile).toBe(false);
   });
 });
+
+describe("resolveDaemonBinaryPath", () => {
+  const exeName = process.platform === "win32" ? "parley.exe" : "parley";
+
+  it("prefers bundled vault binary over PATH when present", () => {
+    const vaultPath = path.resolve("/tmp/vault");
+    const bundled = path.resolve(vaultPath, ".obsidian", "plugins", "parley", exeName);
+    const onPathDir = path.resolve("/tmp/global-bin");
+    const onPath = path.join(onPathDir, exeName);
+    const resolved = resolveDaemonBinaryPath({
+      vaultBasePath: vaultPath,
+      pathEnv: onPathDir,
+      exists: (p) => p === bundled || p === onPath,
+    });
+    expect(resolved).toBe(bundled);
+  });
+
+  it("falls back to PATH when bundled vault binary is missing", () => {
+    const vaultPath = path.resolve("/tmp/vault");
+    const onPathDir = path.resolve("/tmp/global-bin");
+    const onPath = path.join(onPathDir, exeName);
+    const resolved = resolveDaemonBinaryPath({
+      vaultBasePath: vaultPath,
+      pathEnv: `${path.resolve("/tmp/empty")}${path.delimiter}${onPathDir}`,
+      exists: (p) => p === onPath,
+    });
+    expect(resolved).toBe(onPath);
+  });
+
+  it("returns default vault path when neither bundled nor PATH binary exists", () => {
+    const vaultPath = path.resolve("/tmp/vault");
+    const expected = path.resolve(vaultPath, ".obsidian", "plugins", "parley", exeName);
+    const resolved = resolveDaemonBinaryPath({
+      vaultBasePath: vaultPath,
+      pathEnv: path.resolve("/tmp/empty"),
+      exists: () => false,
+    });
+    expect(resolved).toBe(expected);
+  });
+
+  it("always respects an explicit configuredPath", () => {
+    const vaultPath = path.resolve("/tmp/vault");
+    const resolved = resolveDaemonBinaryPath({
+      configuredPath: "custom/parley-bin",
+      vaultBasePath: vaultPath,
+      pathEnv: path.resolve("/tmp/global-bin"),
+      exists: () => true,
+    });
+    expect(resolved).toBe(path.resolve(vaultPath, "custom/parley-bin"));
+  });
+});
