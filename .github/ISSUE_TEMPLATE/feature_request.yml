@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to Parley.
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow and the problem you encounter.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: Describe the behavior you want and any alternatives you've tried.
+    validations:
+      required: true

@@ -105,35 +105,59 @@ When asked to review a vault file and leave inline comments:
 
     public async Task<SkillInstallStatusDto> InstallOrUpdateAsync(CancellationToken cancellationToken = default)
     {
-        var content = SkillTemplate.Replace(SkillVersionPlaceholder, binaryVersion);
+        await InstallOrUpdateTargetsAsync(preserveCustom: false, cancellationToken).ConfigureAwait(false);
+        return GetStatus();
+    }
+
+    public Task AutoInstallOrUpdateAsync(CancellationToken cancellationToken = default)
+        => InstallOrUpdateTargetsAsync(preserveCustom: true, cancellationToken);
+
+    private async Task InstallOrUpdateTargetsAsync(bool preserveCustom, CancellationToken cancellationToken)
+    {
+        string? content = null;
 
         foreach (var (_, relativePath) in Targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var fullPath = Path.Combine(vaultRoot, relativePath);
 
-            if (File.Exists(fullPath))
+            var exists = File.Exists(fullPath);
+            if (exists)
             {
                 try
                 {
                     var existingVersion = ParseSkillVersion(await File.ReadAllTextAsync(fullPath, cancellationToken));
 
-                    if (string.Equals(existingVersion, binaryVersion, StringComparison.Ordinal))
+                    if ((preserveCustom && existingVersion is null) ||
+                        string.Equals(existingVersion, binaryVersion, StringComparison.Ordinal))
                     {
                         continue;
                     }
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException || (preserveCustom && ex is UnauthorizedAccessException))
                 {
-                    // Unreadable: overwrite below.
+                    if (preserveCustom)
+                    {
+                        continue;
+                    }
                 }
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-            await File.WriteAllTextAsync(fullPath, content, cancellationToken).ConfigureAwait(false);
-        }
+            content ??= SkillTemplate.Replace(SkillVersionPlaceholder, binaryVersion);
 
-        return GetStatus();
+            // Publish only complete files, without replacing a new custom file on first install.
+            var temporaryPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await File.WriteAllTextAsync(temporaryPath, content, cancellationToken).ConfigureAwait(false);
+                File.Move(temporaryPath, fullPath, overwrite: !preserveCustom || exists);
+            }
+            finally
+            {
+                File.Delete(temporaryPath);
+            }
+        }
     }
 
     public Task<SkillInstallStatusDto> RemoveAllAsync(CancellationToken cancellationToken = default)
@@ -164,8 +188,13 @@ When asked to review a vault file and leave inline comments:
     {
         foreach (var trimmed in content.Split('\n').Select(l => l.Trim()).Where(t => t.StartsWith(VersionCommentPrefix, StringComparison.Ordinal)))
         {
-            var end = trimmed.IndexOf("-->", StringComparison.Ordinal);
-            var version = trimmed[VersionCommentPrefix.Length..(end > 0 ? end : trimmed.Length)].Trim();
+            var end = trimmed.IndexOf("-->", VersionCommentPrefix.Length, StringComparison.Ordinal);
+            if (end < 0)
+            {
+                continue;
+            }
+
+            var version = trimmed[VersionCommentPrefix.Length..end].Trim();
 
             return version.Length > 0 ? version : null;
         }

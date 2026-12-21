@@ -28,3 +28,12 @@ TestResults/
 coverage/
 *.trx
 .tmp/*
+
+# Local development records and agent instructions
+/.private/
+/AGENTS.md
+/docs/progress/
+/docs/proposals/
+/docs/reviews/
+/docs/assets/
+/.serena/

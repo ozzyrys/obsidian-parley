@@ -1319,15 +1319,19 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
         };
 
         // 1. Registering the vault auto-installs <vault>/.agents/skills/parley/SKILL.md.
-        string registeredVaultId;
-        var registerBytes = JsonSerializer.SerializeToUtf8Bytes(
-            new RegisterVaultRequest { VaultPath = skillVaultRoot },
-            ParleyJsonContext.Compact.RegisterVaultRequest);
-        using (HttpRequestMessage registerReq = new(HttpMethod.Post, "/v1/vaults/register")
+        var registeredVaultId = await RegisterSkillVaultAsync();
+        var expectedSkillPath = Path.Combine(skillVaultRoot, ".agents", "skills", "parley", "SKILL.md");
+        Assert.True(File.Exists(expectedSkillPath));
+
+        async Task<string> RegisterSkillVaultAsync()
         {
-            Content = new ByteArrayContent(registerBytes)
-        })
-        {
+            var registerBytes = JsonSerializer.SerializeToUtf8Bytes(
+                new RegisterVaultRequest { VaultPath = skillVaultRoot },
+                ParleyJsonContext.Compact.RegisterVaultRequest);
+            using HttpRequestMessage registerReq = new(HttpMethod.Post, "/v1/vaults/register")
+            {
+                Content = new ByteArrayContent(registerBytes)
+            };
             registerReq.Content.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
             registerReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
             registerReq.Headers.TryAddWithoutValidation("Origin", "app://obsidian.md");
@@ -1335,11 +1339,8 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, registerResp.StatusCode);
             var registerBody = await registerResp.Content.ReadAsStringAsync();
             using var registerDoc = JsonDocument.Parse(registerBody);
-            registeredVaultId = registerDoc.RootElement.GetProperty("vault_id").GetString()!;
+            return registerDoc.RootElement.GetProperty("vault_id").GetString()!;
         }
-
-        var expectedSkillPath = Path.Combine(skillVaultRoot, ".agents", "skills", "parley", "SKILL.md");
-        Assert.True(File.Exists(expectedSkillPath));
 
         // 2. GET status reports 1 target installed & up-to-date.
         using (HttpRequestMessage statusReq = new(HttpMethod.Get, $"/v1/vaults/{registeredVaultId}/skills/status"))
@@ -1375,7 +1376,12 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             Assert.False(File.Exists(expectedSkillPath));
         }
 
-        // 4. POST install reinstalls it.
+        // 4. Registration preserves a custom skill, but explicit installation replaces it.
+        const string customSkill = "# My custom Parley skill";
+        Directory.CreateDirectory(Path.GetDirectoryName(expectedSkillPath)!);
+        await File.WriteAllTextAsync(expectedSkillPath, customSkill);
+        await RegisterSkillVaultAsync();
+        Assert.Equal(customSkill, await File.ReadAllTextAsync(expectedSkillPath));
         using (HttpRequestMessage installReq = new(HttpMethod.Post, $"/v1/vaults/{registeredVaultId}/skills/install"))
         {
             installReq.Headers.Authorization = new("Bearer", skillServer.BearerToken);
@@ -1389,7 +1395,7 @@ public sealed class ParleyDaemonIntegrationTests : IAsyncLifetime
             var target = Assert.Single(status!.Targets);
             Assert.True(target.Installed);
             Assert.True(target.UpToDate);
-            Assert.True(File.Exists(expectedSkillPath));
+            Assert.Contains($"<!-- skill-version: {status.BinaryVersion} -->", await File.ReadAllTextAsync(expectedSkillPath), StringComparison.Ordinal);
         }
 
         // 5. Unknown vault returns 404.

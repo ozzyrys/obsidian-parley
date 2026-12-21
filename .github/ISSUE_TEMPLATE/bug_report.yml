@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a reproducible problem with Parley.
+body:
+  - type: markdown
+    attributes:
+      value: Do not include private vault content, credentials, or security reports. See [SECURITY.md](https://github.com/ozzyrys/parley/security/policy).
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Parley version or commit, Obsidian version, OS and architecture, and agent CLI/version if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Use a disposable vault and synthetic notes if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include relevant redacted logs or screenshots if useful.
+    validations:
+      required: true

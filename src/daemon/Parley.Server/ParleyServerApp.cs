@@ -387,7 +387,7 @@ public sealed class ParleyServerApp(WebApplication app, RuntimeLockManager lockM
                 try
                 {
                     AgentSkillInstaller skillInstaller = new(GetBinaryVersion(), entry.CanonicalPath);
-                    await skillInstaller.InstallOrUpdateAsync(CancellationToken.None).ConfigureAwait(false);
+                    await skillInstaller.AutoInstallOrUpdateAsync().ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

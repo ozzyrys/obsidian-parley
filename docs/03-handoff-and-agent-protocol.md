@@ -218,7 +218,7 @@ When asked to review a vault file and leave inline comments:
 
 ## 5. Headless / Structured Protocol Extensions (Phases 5 & 6)
 
-The daemon's internal `ICommentService` and event bus are transport-agnostic, enabling three headless/structured extensions without changing `.threads.json` or Obsidian UI code. **§5.1 and §5.2 implemented in Phase 5 (2026-11-14)** — see [`../progress/14-phase5-watch-and-mcp.md`](../progress/14-phase5-watch-and-mcp.md); §5.3 remains deferred to Phase 6.
+The daemon's internal `ICommentService` and event bus are transport-agnostic. The CLI watcher and MCP server (§5.1–5.2) are implemented. The ACP session mode (§5.3) is a proposal.
 
 ### 5.1 `parley watch` — Continuous Autonomous Loop Mode
 **Status: implemented (Phase 5).** For background reviewer agents or custom automation scripts that should react to batches without PTY stdin paste injection:

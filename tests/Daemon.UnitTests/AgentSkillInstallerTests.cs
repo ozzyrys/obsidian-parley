@@ -102,6 +102,35 @@ public sealed class AgentSkillInstallerTests : IDisposable
     }
 
     [Fact]
+    public async Task AutoInstall_NewerVersion_UpdatesStampedSkill()
+    {
+        await NewInstaller("1.0.0").InstallOrUpdateAsync();
+        var path = VaultSkillPath(tempVault);
+
+        await NewInstaller("2.0.0").AutoInstallOrUpdateAsync();
+
+        var content = await File.ReadAllTextAsync(path);
+        Assert.Contains("<!-- skill-version: 2.0.0 -->", content, StringComparison.Ordinal);
+        Assert.DoesNotContain("<!-- skill-version: 1.0.0 -->", content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AutoInstall_LockedCustomSkill_SkipsWrite()
+    {
+        var path = VaultSkillPath(tempVault);
+        const string customSkill = "# My custom Parley skill";
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, customSkill);
+
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await NewInstaller("1.0.0").AutoInstallOrUpdateAsync();
+        }
+
+        Assert.Equal(customSkill, await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
     public async Task Remove_DeletesFilesAndEmptyParleyDir_PreservesSiblings()
     {
         await NewInstaller("1.0.0").InstallOrUpdateAsync();

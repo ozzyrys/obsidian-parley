@@ -1,0 +1,47 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: src/plugin
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: src/plugin/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  daemon-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet build Parley.slnx -c Release
+      - run: dotnet test tests/Daemon.UnitTests/Daemon.UnitTests.csproj -c Release --no-build
+      - run: dotnet test tests/Daemon.IntegrationTests/Daemon.IntegrationTests.csproj -c Release --no-build
+
+  daemon-posix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: docker info
+      - run: dotnet test tests/Daemon.PosixIntegrationTests/Daemon.PosixIntegrationTests.csproj -c Release

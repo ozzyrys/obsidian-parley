@@ -1,5 +1,7 @@
 # 00 — Architecture Overview
 
+These documents describe the architecture and design targets, including planned capabilities. See the [README](../README.md) for the current release and supported platforms.
+
 > **Canonical Identifiers**: Plugin Name: **Parley** (Obsidian plugin ID: `parley`) · Single-file .NET CLI & Daemon: **`parley`** · OS AppData namespace: **`Parley`** (`parley` on Linux XDG) · Environment prefix: **`PARLEY_*`** · Vault Agent Skill: **`parley`**.
 
 ## 1. Problem Statement
@@ -107,7 +109,7 @@ flowchart LR
 ## 4. Technology Stack
 
 ### Backend / Daemon / CLI / MCP (`src/daemon`)
-- **Runtime**: C# / .NET 11 (`net11.0`), compiled per target RID (`win-x64`, `win-arm64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`) with `PublishSingleFile=true`, `SelfContained=true`, and `PublishReadyToRun=true`.
+- **Runtime**: C# / .NET 11 (`net11.0`). Release packages use self-contained single-file binaries for `win-x64` and `linux-x64`.
 - **Transport**: ASP.NET Core Kestrel bound strictly to `127.0.0.1:0` (ephemeral port) with per-instance random bearer token persisted to `runtime.json`.
 - **Serialization**: `System.Text.Json` source-generated serialization contexts (`JsonSerializerContext`) with explicit `[JsonPropertyName]` on every wire and storage DTO. No reflection conventions or implicit casing assumptions.
 - **Diff & Anchoring**: `DiffPlex` for line/word diff generation and fuzzy `TextQuoteSelector` recovery when vault notes are edited externally.
@@ -118,8 +120,8 @@ flowchart LR
 - **Language & UI**: TypeScript (strict), React 19, `zustand` for client state synchronized with daemon WebSocket events.
 - **Editor & Canvas Integration**:
   - `@codemirror/state` and `@codemirror/view` marked `external` in `esbuild` so Obsidian's host CM6 singletons are shared cleanly.
-  - Excalidraw integration via Obsidian Excalidraw plugin's runtime API (`ExcalidrawAutomate`) and scene JSON inspection.
-  - Custom SVG/HTML normalized-coordinate overlay layer for raster/vector image leaves.
+  - The CLI and MCP support Excalidraw element IDs. Native selection in the Excalidraw editor is a design target.
+  - The image overlay anchors rectangles to normalized coordinates in standalone raster images.
 - **Terminal**: `@xterm/xterm`, `@xterm/addon-fit`, and `@xterm/addon-webgl` attached to binary WebSocket streams from the daemon.
 - **Bundling**: `esbuild` producing `main.js` and `styles.css` targeting Obsidian Desktop (`isDesktopOnly: true` in `manifest.json`).
 

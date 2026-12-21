@@ -15,7 +15,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = $PSScriptRoot
-if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+$defaultOutput = [string]::IsNullOrWhiteSpace($OutputDir)
+if ($defaultOutput) {
   $OutputDir = Join-Path $repoRoot "dist/parley"
 }
 
@@ -104,10 +105,9 @@ try {
     Write-Output "3/4 Skipping daemon probe (-SkipProbe)."
   }
 
-  # 4) Write package ready for Obsidian (preserve data.json if targeting an existing plugin folder)
+  # 4) Replace only the shipped files. Never clean a user-supplied directory.
   Write-Output "4/4 Writing package to $OutputDir..."
   New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
-  Get-ChildItem $OutputDir -Force | Where-Object { $_.Name -ne "data.json" } | Remove-Item -Recurse -Force
 
   $pluginDir = Join-Path $repoRoot "src/plugin"
   foreach ($file in @("main.js", "manifest.json", "styles.css")) {
@@ -118,6 +118,14 @@ try {
     Copy-Item $src -Destination $OutputDir -Force
   }
   Copy-Item $exePath -Destination $OutputDir -Force
+  Copy-Item (Join-Path $repoRoot "LICENSE"), (Join-Path $repoRoot "THIRD-PARTY-NOTICES.txt") -Destination $OutputDir -Force
+  if ($defaultOutput) {
+    $otherBinary = if ($exeName -eq "parley.exe") { "parley" } else { "parley.exe" }
+    $stalePath = Join-Path $OutputDir $otherBinary
+    if (Test-Path -LiteralPath $stalePath -PathType Leaf) {
+      Remove-Item -LiteralPath $stalePath -Force
+    }
+  }
 
   Write-Output ""
   Write-Output "Published Parley plugin package to: $OutputDir"

@@ -1,0 +1,75 @@
+name: Release packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            runtime: win-x64
+            archive: parley-win-x64.zip
+          - runner: ubuntu-latest
+            runtime: linux-x64
+            archive: parley-linux-x64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      PARLEY_RUNTIME: ${{ matrix.runtime }}
+      PARLEY_ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: src/plugin/package-lock.json
+      - run: npm --prefix src/plugin ci
+      - name: Build and probe self-contained package
+        shell: pwsh
+        run: |
+          ./publish.ps1 -Runtime $env:PARLEY_RUNTIME -SelfContained
+      - name: Archive Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/parley -DestinationPath $env:PARLEY_ARCHIVE
+      - name: Archive Linux package
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x dist/parley/parley
+          tar -czf "$PARLEY_ARCHIVE" -C dist parley
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.runtime }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
+  checksums:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: Generate SHA256SUMS
+        working-directory: release
+        run: sha256sum parley-win-x64.zip parley-linux-x64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: release/SHA256SUMS
+          if-no-files-found: error
