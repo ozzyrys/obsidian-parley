@@ -3,7 +3,7 @@ name: Release packages
 on:
   workflow_dispatch:
   push:
-    tags: ['[0-9]*.[0-9]*.[0-9]*']
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
 
 permissions:
   contents: read
