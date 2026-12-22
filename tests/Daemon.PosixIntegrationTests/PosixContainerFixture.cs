@@ -204,6 +204,8 @@ public sealed class PosixContainerFixture : IAsyncLifetime
         psi.ArgumentList.Add("--nologo");
         psi.ArgumentList.Add("-v");
         psi.ArgumentList.Add("q");
+        // Prevent VBCSCompiler/MSBuild build servers from inheriting redirected stdout/stderr pipes and stalling ReadToEndAsync.
+        psi.ArgumentList.Add("--disable-build-servers");
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start dotnet publish for '{projectPath}'.");
         var stdoutTask = process.StandardOutput.ReadToEndAsync();
