@@ -59,17 +59,11 @@ Run agent CLIs — Codex, Pi, OMP, agy, Claude Code, Copilot — in Obsidian ter
 
 ![Agent terminal in the right pane](media/feature-terminal.png)
 
-### Tags and search
+### Tags, search, and resolved history
 
-Tag threads and find them fast with search and `#tag` filters in the Threads panel.
+Tag threads, filter by `#tag` or text in the Threads panel, and browse finished threads inside the collapsible Resolved section without cluttering the open list.
 
-![Searching threads with tags visible](media/feature-tags-search.png)
-
-### Resolved history
-
-Finished threads move into a collapsed Resolved section, keeping the open list focused without losing the record.
-
-![Resolved threads expanded in the Threads panel](media/feature-resolved.png)
+![Tag search menu and expanded resolved threads in the Threads panel](media/feature-tags-search.png)
 
 ## Privacy and vault changes
 
